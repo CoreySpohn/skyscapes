@@ -15,7 +15,9 @@ PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 
 # First release of each sibling that uses the (east, north, away) sky chart.
 SKY_FLOORS = {
-    "orbix": Version("6.0.0"),  # next release: isotropic inclination
+    "hwoutils": Version("4.0.0"),
+    "optixstuff": Version("8.0.0"),
+    "orbix": Version("7.0.0"),
     "photomancy": Version("0.4.0"),
     "coronagraphoto": Version("4.2.0"),
     "coronalyze": Version("1.2.0"),
@@ -39,8 +41,20 @@ def _floor(requirement):
     return max(lowers) if lowers else None
 
 
+def test_runtime_floors_are_declared():
+    """The runtime dependencies on the sibling libraries carry the tested floors."""
+    floors = {
+        req.name: _floor(req)
+        for group, req in _requirements()
+        if group == "dependencies" and req.name in {"hwoutils", "optixstuff", "orbix"}
+    }
+    assert floors == {
+        name: SKY_FLOORS[name] for name in ("hwoutils", "optixstuff", "orbix")
+    }
+
+
 def test_orbix_floor_is_declared_for_install_and_test():
-    """Runtime and test extra share one orbix floor, at or above 6.0.0."""
+    """Runtime and test extra share one orbix floor, at or above 7.0.0."""
     groups = {
         group: _floor(req) for group, req in _requirements() if req.name == "orbix"
     }
