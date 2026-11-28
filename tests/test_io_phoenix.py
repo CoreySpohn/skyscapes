@@ -340,7 +340,7 @@ def test_castelli_kurucz_phoenix_overlap_bin_flux():
     )
     ck = from_castelli_kurucz(10000, 4.0, fetch=lambda _: ck_path, **kwargs)
     ph = from_phoenix(10000, 4.0, fetch=lambda _: ph_path, **kwargs)
-    bands = Band(1000.0, 5000.0).channels(8)
+    bands = Band(1000.0, 5000.0).split(8)
 
     @eqx.filter_jit
     def evaluate(star, rule):
