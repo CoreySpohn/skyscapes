@@ -187,11 +187,14 @@ def from_scenes(cls, scenes, *, capacity=None, batch_shape=None, device=None):
     if any(s.batch_shape for s in scenes):
         raise ValueError("from_scenes requires unbatched scenes")
     if any(
-        s.disk is not None or s.local_zodi is not None or s.field_sources is not None
+        s.disk is not None
+        or s.local_zodi is not None
+        or s.field_sources is not None
+        or s.field_galaxies is not None
         for s in scenes
     ):
         raise ValueError(
-            "Scenes with a disk or local zodi, or with field sources, "
+            "Scenes with a disk or local zodi, or with field sources or galaxies, "
             "cannot enter a batch"
         )
     if len({s.ra_deg is None for s in scenes}) > 1:

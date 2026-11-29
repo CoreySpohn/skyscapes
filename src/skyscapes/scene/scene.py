@@ -28,7 +28,7 @@ from .._tables import ProductTable, is_table
 from ..disk import AbstractDisk
 from . import _system_batch
 from ._system_batch import _PAD_ORBIT
-from .field import FieldSources
+from .field import FieldGalaxies, FieldSources
 from .local_zodi import AbstractLocalZodi
 from .planet import Planet
 from .sources import Sources
@@ -190,6 +190,12 @@ class Scene(eqx.Module):
             is rendered off axis like a planet's and is not scaled by the host
             star's ``flux_scale``. Unbatched scenes only; the host sky frame
             must then carry a proper motion.
+        field_galaxies: Optional resolved background galaxies with Sersic
+            profiles (:class:`~skyscapes.scene.FieldGalaxies`). They are rendered
+            through the extended-source path, their light is reported in the
+            field-source rate (not the exozodi) and the host star's
+            ``flux_scale`` does not scale it. Unbatched scenes only; the host sky
+            frame must carry a proper motion.
     """
 
     star: AbstractStar
@@ -205,6 +211,7 @@ class Scene(eqx.Module):
     )
     body_index: tuple[int, ...] = eqx.field(static=True, default=())
     field_sources: FieldSources | None = None
+    field_galaxies: FieldGalaxies | None = None
 
     def photon_radiance(self, wavelength_nm, time_d, *, grid, star=None):
         """Disk photon radiance on grid, using the scene's midplane angles.
@@ -303,6 +310,7 @@ class Scene(eqx.Module):
         body_index=None,
         valid=None,
         field_sources=None,
+        field_galaxies=None,
     ):
         """Compose photometry and a fixed Jacobi hierarchy.
 
@@ -323,6 +331,7 @@ class Scene(eqx.Module):
             valid: Boolean mask of real planet slots, shape ``B + (K,)``; None
                 marks all valid.
             field_sources: Optional unbound point sources, or None.
+            field_galaxies: Optional resolved background galaxies, or None.
         """
         self.star = star
         self._source_layout = None
@@ -337,6 +346,7 @@ class Scene(eqx.Module):
         self.disk = disk
         self.local_zodi = local_zodi
         self.field_sources = field_sources
+        self.field_galaxies = field_galaxies
         self.midplane_inc_deg = as_float_leaf(midplane_inc_deg)
         self.midplane_position_angle_deg = as_float_leaf(midplane_position_angle_deg)
         self.body_index = (
@@ -355,10 +365,11 @@ class Scene(eqx.Module):
             or self.disk is not None
             or self.local_zodi is not None
             or self.field_sources is not None
+            or self.field_galaxies is not None
         ):
             raise ValueError(
                 "Batched scenes require one stacked Planet group, no disk, no "
-                "local zodi and no field sources"
+                "local zodi and no field sources or galaxies"
             )
         if (
             len(self.body_index) != count
@@ -497,6 +508,7 @@ class Scene(eqx.Module):
         midplane_position_angle_deg=0.0,
         local_zodi=None,
         field_sources=None,
+        field_galaxies=None,
     ):
         """Build a Jacobi chain from elements and masses in scene planet order.
 
@@ -545,6 +557,7 @@ class Scene(eqx.Module):
                 through east [deg].
             local_zodi: Optional local zodiacal light model, or None.
             field_sources: Optional unbound point sources, or None.
+            field_galaxies: Optional resolved background galaxies, or None.
 
         Returns:
             The assembled scene.
@@ -598,6 +611,7 @@ class Scene(eqx.Module):
             midplane_inc_deg=midplane_inc_deg,
             midplane_position_angle_deg=midplane_position_angle_deg,
             field_sources=field_sources,
+            field_galaxies=field_galaxies,
         )
 
     @classmethod
@@ -624,6 +638,7 @@ class Scene(eqx.Module):
         midplane_position_angle_deg=0.0,
         local_zodi=None,
         field_sources=None,
+        field_galaxies=None,
     ):
         """Build a Jacobi chain from one snapshot in the (east, north, away) frame.
 
@@ -658,6 +673,7 @@ class Scene(eqx.Module):
             midplane_position_angle_deg: Disk major-axis angle north through east [deg].
             local_zodi: Optional local zodiacal light model.
             field_sources: Optional unbound point sources.
+            field_galaxies: Optional resolved background galaxies.
 
         Returns:
             The assembled scene with planets in their input order.
@@ -736,6 +752,7 @@ class Scene(eqx.Module):
             midplane_inc_deg=midplane_inc_deg,
             midplane_position_angle_deg=midplane_position_angle_deg,
             field_sources=field_sources,
+            field_galaxies=field_galaxies,
         )
 
     @classmethod
@@ -937,9 +954,74 @@ class Scene(eqx.Module):
             ValueError: If the scene has no field sources, the sky frame has no
                 proper motion, or the scene is unplaced.
         """
-        field = self.field_sources
-        if field is None:
+        if self.field_sources is None:
             raise ValueError("this scene has no field sources")
+        return self._field_tracks(
+            self.field_sources, time_d, ephemeris=ephemeris, observer_AU=observer_AU
+        )
+
+    def field_galaxy_offsets(
+        self, time_d, *, ephemeris=None, observer_AU=None
+    ) -> Array:
+        """Star-relative (east, north) centres of the field galaxies [arcsec].
+
+        The centre of a galaxy moves exactly as a field point source does
+        (:meth:`field_offsets`), with the galaxy's own proper motion and
+        parallax, usually zero.
+
+        Args:
+            time_d: Observation times, days from the scene epoch, scalar or ``(T,)``.
+            ephemeris: Optional ephemeris from :meth:`ephemeris` solved at these
+                dates; None solves it here.
+            observer_AU: Heliocentric equatorial observer position [AU], shape
+                ``(T, 3)`` or ``(3,)``; None uses the Earth.
+
+        Returns:
+            Centres [arcsec], shape ``(2, G, T)``; padded slots hold their stored
+            offsets, masked where they are read.
+
+        Raises:
+            ValueError: If the scene has no field galaxies, the sky frame has no
+                proper motion, or the scene is unplaced.
+        """
+        if self.field_galaxies is None:
+            raise ValueError("this scene has no field galaxies")
+        return self._field_tracks(
+            self.field_galaxies, time_d, ephemeris=ephemeris, observer_AU=observer_AU
+        )
+
+    def field_galaxy_radiance(self, flux, centres_arcsec, *, grid):
+        """Photon radiance of the field galaxies on a sky grid.
+
+        Each galaxy contributes its total photon flux density times its unit
+        profile (:meth:`FieldGalaxies.surface_density`) sampled at the pixel
+        centres of ``grid``; the sum over galaxies is returned. The sampling is
+        a point sample like the disk's, so integrate it over the pixels
+        (``Image.integrated``) to get flux. It is not part of
+        :meth:`photon_radiance`, which is the disk's and is labelled exozodi.
+
+        Args:
+            flux: Node photon flux density of each galaxy
+                (``Sources.field_galaxies`` at one node) [ph s^-1 m^-2 nm^-1],
+                shape ``(G,)``.
+            centres_arcsec: Galaxy centres east and north of the host star at
+                the observation time, from :meth:`field_galaxy_offsets` at one
+                time [arcsec], shape ``(2, G)``.
+            grid: Sky pixel grid on which the radiance is sampled.
+
+        Returns:
+            Image of the photon radiance [ph s^-1 m^-2 nm^-1 sr^-1] on ``grid``.
+        """
+        from ..disk.base import _sky_coordinates, radiance_image
+
+        east, north = _sky_coordinates(grid, jnp.result_type(centres_arcsec, flux))
+        density = self.field_galaxies.surface_density(
+            east, north, centres_arcsec[0], centres_arcsec[1]
+        )
+        return radiance_image(jnp.einsum("g,gyx->yx", flux, density), grid)
+
+    def _field_tracks(self, field, time_d, *, ephemeris, observer_AU) -> Array:
+        """Offsets ``(2, F, T)`` of any stacked group with the field leaves."""
         frame = self.sky_frame
         if frame.pm_east_mas_per_yr is None:
             raise ValueError(
@@ -1115,6 +1197,8 @@ class Scene(eqx.Module):
             models = (*models, self.local_zodi)
         if self.field_sources is not None:
             models = (*models, self.field_sources.spectrum)
+        if self.field_galaxies is not None:
+            models = (*models, self.field_galaxies.spectrum)
         return spectral_breaks(*models)
 
     def spectral_tables(self) -> tuple:
@@ -1140,6 +1224,8 @@ class Scene(eqx.Module):
             tables.append(self.local_zodi)
         if self.field_sources is not None and is_table(self.field_sources.spectrum):
             tables.append(self.field_sources.spectrum)
+        if self.field_galaxies is not None and is_table(self.field_galaxies.spectrum):
+            tables.append(self.field_galaxies.spectrum)
         return tuple(tables)
 
     @_batch_method
@@ -1191,6 +1277,11 @@ class Scene(eqx.Module):
             field = self.field_sources.node_flux_density(
                 quadrature, resolution, jnp.atleast_1d(time_d), dist_pc=dist_pc
             )
+        galaxies = None
+        if self.field_galaxies is not None:
+            galaxies = self.field_galaxies.node_flux_density(
+                quadrature, resolution, jnp.atleast_1d(time_d), dist_pc=dist_pc
+            )
         luminosity = getattr(self.star, "luminosity_Lsun", None)
         bands = self.calibration_bands()
         return Sources(
@@ -1207,6 +1298,7 @@ class Scene(eqx.Module):
             calibration=self._calibration(resolution, bands, dist_pc),
             calibration_bands=bands,
             field_sources=field,
+            field_galaxies=galaxies,
         )
 
     def _node_star_and_planets(self, quadrature, resolution, time_d, ephemeris):
@@ -1435,5 +1527,10 @@ class Scene(eqx.Module):
             lines.append(
                 f"  field_sources: {type(self.field_sources.spectrum).__name__}, "
                 f"capacity={self.field_sources.capacity}"
+            )
+        if self.field_galaxies is not None:
+            lines.append(
+                f"  field_galaxies: {type(self.field_galaxies.spectrum).__name__}, "
+                f"capacity={self.field_galaxies.capacity}"
             )
         return "\n".join(lines)

@@ -41,6 +41,11 @@ class Sources(eqx.Module):
             times its own ``flux_scale`` [ph s^-1 m^-2 nm^-1], shape
             ``(W, Q, F, T)``; zero on padded slots; None for a scene without
             field sources. Positions stay out of it, as planet positions do.
+        field_galaxies: Node-effective total photon flux density of each
+            resolved field galaxy, times its own ``flux_scale``
+            [ph s^-1 m^-2 nm^-1], shape ``(W, Q, G, T)``; zero on padded slots;
+            None for a scene without field galaxies. The profile and centre
+            stay out of it.
     """
 
     unscaled_star: Array
@@ -52,6 +57,7 @@ class Sources(eqx.Module):
     calibration: Array
     calibration_bands: tuple = eqx.field(static=True)
     field_sources: Array | None = None
+    field_galaxies: Array | None = None
 
     @property
     def star(self) -> Array:
