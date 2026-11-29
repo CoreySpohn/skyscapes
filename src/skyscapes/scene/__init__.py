@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .field import FieldGalaxies, FieldSources
 from .local_zodi import AbstractLocalZodi, AYOZodi, LeinertZodi, PrecomputedZodi
 from .planet import Planet
 from .scene import Scene
@@ -14,6 +15,8 @@ __all__ = [
     "AbstractLocalZodi",
     "AbstractStar",
     "BlackbodyStar",
+    "FieldGalaxies",
+    "FieldSources",
     "FlatStar",
     "LeinertZodi",
     "Planet",

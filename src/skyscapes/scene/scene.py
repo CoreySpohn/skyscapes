@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import G, Msun2kg
-from hwoutils.conversions import contrast_to_delta_mag
+from hwoutils.conversions import contrast_to_delta_mag, days_to_years, mas_to_arcsec
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import as_float_leaf, is_traced
 from hwoutils.precision import like
@@ -28,6 +28,7 @@ from .._tables import ProductTable, is_table
 from ..disk import AbstractDisk
 from . import _system_batch
 from ._system_batch import _PAD_ORBIT
+from .field import FieldGalaxies, FieldSources
 from .local_zodi import AbstractLocalZodi
 from .planet import Planet
 from .sources import Sources
@@ -184,6 +185,17 @@ class Scene(eqx.Module):
             east [deg]. ExoVista headers map to (90 + PA) modulo 360.
         body_index: Static permutation mapping flattened scene planet indices to
             zero-based chain planet indices. Defaults to the identity.
+        field_sources: Optional unbound point sources, background stars and
+            compact galaxies (:class:`~skyscapes.scene.FieldSources`). Their light
+            is rendered off axis like a planet's and is not scaled by the host
+            star's ``flux_scale``. Unbatched scenes only; the host sky frame
+            must then carry a proper motion.
+        field_galaxies: Optional resolved background galaxies with Sersic
+            profiles (:class:`~skyscapes.scene.FieldGalaxies`). They are rendered
+            through the extended-source path, their light is reported in the
+            field-source rate (not the exozodi) and the host star's
+            ``flux_scale`` does not scale it. Unbatched scenes only; the host sky
+            frame must carry a proper motion.
     """
 
     star: AbstractStar
@@ -198,6 +210,8 @@ class Scene(eqx.Module):
         default_factory=lambda: jnp.asarray(0.0)
     )
     body_index: tuple[int, ...] = eqx.field(static=True, default=())
+    field_sources: FieldSources | None = None
+    field_galaxies: FieldGalaxies | None = None
 
     def photon_radiance(self, wavelength_nm, time_d, *, grid, star=None):
         """Disk photon radiance on grid, using the scene's midplane angles.
@@ -295,6 +309,8 @@ class Scene(eqx.Module):
         local_zodi=None,
         body_index=None,
         valid=None,
+        field_sources=None,
+        field_galaxies=None,
     ):
         """Compose photometry and a fixed Jacobi hierarchy.
 
@@ -314,6 +330,8 @@ class Scene(eqx.Module):
                 uses the identity.
             valid: Boolean mask of real planet slots, shape ``B + (K,)``; None
                 marks all valid.
+            field_sources: Optional unbound point sources, or None.
+            field_galaxies: Optional resolved background galaxies, or None.
         """
         self.star = star
         self._source_layout = None
@@ -327,6 +345,8 @@ class Scene(eqx.Module):
         )
         self.disk = disk
         self.local_zodi = local_zodi
+        self.field_sources = field_sources
+        self.field_galaxies = field_galaxies
         self.midplane_inc_deg = as_float_leaf(midplane_inc_deg)
         self.midplane_position_angle_deg = as_float_leaf(midplane_position_angle_deg)
         self.body_index = (
@@ -344,10 +364,12 @@ class Scene(eqx.Module):
             len(self.planets) != 1
             or self.disk is not None
             or self.local_zodi is not None
+            or self.field_sources is not None
+            or self.field_galaxies is not None
         ):
             raise ValueError(
-                "Batched scenes require one stacked Planet group, no disk and no "
-                "local zodi"
+                "Batched scenes require one stacked Planet group, no disk, no "
+                "local zodi and no field sources or galaxies"
             )
         if (
             len(self.body_index) != count
@@ -477,12 +499,16 @@ class Scene(eqx.Module):
         epoch=_DEFAULT_EPOCH,
         ra_deg=None,
         dec_deg=None,
+        pm_east_mas_per_yr=None,
+        pm_north_mas_per_yr=None,
         order=None,
         valid=None,
         disk=None,
         midplane_inc_deg=0.0,
         midplane_position_angle_deg=0.0,
         local_zodi=None,
+        field_sources=None,
+        field_galaxies=None,
     ):
         """Build a Jacobi chain from elements and masses in scene planet order.
 
@@ -517,6 +543,9 @@ class Scene(eqx.Module):
             epoch: Scene reference epoch, host-side metadata.
             ra_deg: Right ascension [deg, ICRS], or None for an unplaced scene.
             dec_deg: Declination [deg, ICRS], or None for an unplaced scene.
+            pm_east_mas_per_yr: Proper motion of the system east, including
+                cos(dec) [mas/yr, ICRS], or None; given with ``pm_north_mas_per_yr``.
+            pm_north_mas_per_yr: Proper motion of the system north [mas/yr], or None.
             order: Scene planet indices in inner-to-outer chain order; None
                 sorts by semi-major axis.
             valid: Boolean mask of real planet slots, shape ``(K_total,)`` in
@@ -527,6 +556,8 @@ class Scene(eqx.Module):
             midplane_position_angle_deg: Disk major-axis position angle north
                 through east [deg].
             local_zodi: Optional local zodiacal light model, or None.
+            field_sources: Optional unbound point sources, or None.
+            field_galaxies: Optional resolved background galaxies, or None.
 
         Returns:
             The assembled scene.
@@ -565,13 +596,22 @@ class Scene(eqx.Module):
             count=count,
             star_mass_Msun=star_mass_Msun,
             planet_mass_Msun=planet_mass_Msun,
-            frame=SkyFrame(dist_pc, epoch, ra_deg, dec_deg),
+            frame=SkyFrame(
+                dist_pc,
+                epoch,
+                ra_deg,
+                dec_deg,
+                pm_east_mas_per_yr,
+                pm_north_mas_per_yr,
+            ),
             valid=valid,
             build_dynamics=build_dynamics,
             disk=disk,
             local_zodi=local_zodi,
             midplane_inc_deg=midplane_inc_deg,
             midplane_position_angle_deg=midplane_position_angle_deg,
+            field_sources=field_sources,
+            field_galaxies=field_galaxies,
         )
 
     @classmethod
@@ -589,12 +629,16 @@ class Scene(eqx.Module):
         epoch=_DEFAULT_EPOCH,
         ra_deg=None,
         dec_deg=None,
+        pm_east_mas_per_yr=None,
+        pm_north_mas_per_yr=None,
         order=None,
         valid=None,
         disk=None,
         midplane_inc_deg=0.0,
         midplane_position_angle_deg=0.0,
         local_zodi=None,
+        field_sources=None,
+        field_galaxies=None,
     ):
         """Build a Jacobi chain from one snapshot in the (east, north, away) frame.
 
@@ -617,6 +661,9 @@ class Scene(eqx.Module):
             epoch: Scene reference epoch.
             ra_deg: Optional right ascension [deg, ICRS].
             dec_deg: Optional declination [deg, ICRS], supplied with ra_deg.
+            pm_east_mas_per_yr: Optional proper motion of the system east,
+                including cos(dec) [mas/yr, ICRS], supplied with the north one.
+            pm_north_mas_per_yr: Optional proper motion of the system north [mas/yr].
             order: Scene planet indices in inner-to-outer chain order. The default
                 stably sorts by bound star-relative osculating semimajor axis.
                 Traced states or masses require an explicit order.
@@ -625,6 +672,8 @@ class Scene(eqx.Module):
             midplane_inc_deg: Disk midplane inclination [deg], zero face-on.
             midplane_position_angle_deg: Disk major-axis angle north through east [deg].
             local_zodi: Optional local zodiacal light model.
+            field_sources: Optional unbound point sources.
+            field_galaxies: Optional resolved background galaxies.
 
         Returns:
             The assembled scene with planets in their input order.
@@ -688,13 +737,22 @@ class Scene(eqx.Module):
             count=count,
             star_mass_Msun=star_mass_Msun,
             planet_mass_Msun=planet_mass_Msun,
-            frame=SkyFrame(dist_pc, epoch, ra_deg, dec_deg),
+            frame=SkyFrame(
+                dist_pc,
+                epoch,
+                ra_deg,
+                dec_deg,
+                pm_east_mas_per_yr,
+                pm_north_mas_per_yr,
+            ),
             valid=valid,
             build_dynamics=build_dynamics,
             disk=disk,
             local_zodi=local_zodi,
             midplane_inc_deg=midplane_inc_deg,
             midplane_position_angle_deg=midplane_position_angle_deg,
+            field_sources=field_sources,
+            field_galaxies=field_galaxies,
         )
 
     @classmethod
@@ -864,6 +922,160 @@ class Scene(eqx.Module):
         eph = self.ephemeris(time_d) if ephemeris is None else ephemeris
         return jnp.stack(eph.offset_arcsec(0, "barycenter"), axis=0)
 
+    def field_offsets(self, time_d, *, ephemeris=None, observer_AU=None) -> Array:
+        """Star-relative (east, north) offsets of the field sources [arcsec].
+
+        ``time_d`` is days from the scene epoch. With ``dt`` in Julian years,
+        the host's parallax ``plx_h``, the observer's parallax factor ``P`` in
+        AU (``SkyFrame.parallax_factor``) and the star's reflex about the system
+        barycentre, each source ``j`` is at::
+
+            offset_j(t) = offset_j + (pm_j - pm_host) dt + (plx_j - plx_h) P(t)
+                          - reflex(t)
+
+        The proper motion and parallax of the host belong to the sky frame; the
+        relative motion is computed here, never stored. The result is relative
+        to the host star, the frame of :meth:`positions`. This is the first-order
+        tangent-plane form; ``ra_deg`` and ``dec_deg`` are the host's and shared
+        by every source.
+
+        Args:
+            time_d: Observation times, days from the scene epoch, scalar or ``(T,)``.
+            ephemeris: Optional ephemeris from :meth:`ephemeris` solved at these
+                dates; None solves it here.
+            observer_AU: Heliocentric equatorial observer position [AU], shape
+                ``(T, 3)`` or ``(3,)``; None uses the Earth.
+
+        Returns:
+            Offsets [arcsec], shape ``(2, F, T)``. These are what the sky shows
+            at ``time_d``, not the stored barycentric offset: at ``time_d = 0``
+            they already include the parallax shift on the epoch date and
+            minus the star's reflex. A padded slot sits at
+            ``-pm_host dt - plx_host P - reflex`` (finite) and contributes
+            exactly zero light where it is read.
+
+        Raises:
+            ValueError: If the scene has no field sources, the sky frame has no
+                proper motion, or the scene is unplaced.
+        """
+        if self.field_sources is None:
+            raise ValueError("this scene has no field sources")
+        return self._field_tracks(
+            self.field_sources, time_d, ephemeris=ephemeris, observer_AU=observer_AU
+        )
+
+    def field_galaxy_offsets(
+        self, time_d, *, ephemeris=None, observer_AU=None
+    ) -> Array:
+        """Star-relative (east, north) centres of the field galaxies [arcsec].
+
+        The centre of a galaxy moves exactly as a field point source does
+        (:meth:`field_offsets`), with the galaxy's own proper motion and
+        parallax, usually zero.
+
+        Args:
+            time_d: Observation times, days from the scene epoch, scalar or ``(T,)``.
+            ephemeris: Optional ephemeris from :meth:`ephemeris` solved at these
+                dates; None solves it here.
+            observer_AU: Heliocentric equatorial observer position [AU], shape
+                ``(T, 3)`` or ``(3,)``; None uses the Earth.
+
+        Returns:
+            Centres [arcsec], shape ``(2, G, T)``; padded slots hold their stored
+            offsets, masked where they are read.
+
+        Raises:
+            ValueError: If the scene has no field galaxies, the sky frame has no
+                proper motion, or the scene is unplaced.
+        """
+        if self.field_galaxies is None:
+            raise ValueError("this scene has no field galaxies")
+        return self._field_tracks(
+            self.field_galaxies, time_d, ephemeris=ephemeris, observer_AU=observer_AU
+        )
+
+    def field_galaxy_radiance(self, flux, centres_arcsec, *, grid):
+        """Photon radiance of the field galaxies on a sky grid.
+
+        Each galaxy contributes its total photon flux density times its unit
+        profile (:meth:`FieldGalaxies.surface_density`) sampled at the pixel
+        centres of ``grid``; the sum over galaxies is returned. The profile is
+        point-sampled, and a point sample of a cuspy profile makes the sampled
+        total depend on where the centre falls within a cell (by tens of
+        percent for a compact n = 4 galaxy). Each galaxy's samples are therefore
+        scaled by one factor so that their sum, integrated over the pixels,
+        equals the analytic flux inside the grid's footprint
+        (:meth:`FieldGalaxies.footprint_fraction`): the total is independent of
+        the centre's sub-cell phase and of the sampling, and only the shape of
+        the core keeps a sampling error. The factor is capped at 10, which
+        bounds a galaxy so compact that no sample falls on it (such a galaxy is
+        a point source). It is differentiable in every leaf and zero on padded
+        slots. It is not part of :meth:`photon_radiance`, which is the disk's
+        and is labelled exozodi.
+
+        Args:
+            flux: Node photon flux density of each galaxy
+                (``Sources.field_galaxies`` at one node) [ph s^-1 m^-2 nm^-1],
+                shape ``(G,)``.
+            centres_arcsec: Galaxy centres east and north of the host star at
+                the observation time, from :meth:`field_galaxy_offsets` at one
+                time [arcsec], shape ``(2, G)``.
+            grid: Sky pixel grid on which the radiance is sampled.
+
+        Returns:
+            Image of the photon radiance [ph s^-1 m^-2 nm^-1 sr^-1] on ``grid``.
+        """
+        from ..disk.base import _sky_coordinates, radiance_image
+
+        galaxies = self.field_galaxies
+        east, north = _sky_coordinates(grid, jnp.result_type(centres_arcsec, flux))
+        density = galaxies.surface_density(
+            east, north, centres_arcsec[0], centres_arcsec[1]
+        )
+        sampled = jnp.sum(density, axis=(-2, -1)) * grid.cell_area("sr")
+        target = galaxies.footprint_fraction(
+            east, north, centres_arcsec[0], centres_arcsec[1]
+        )
+        positive = sampled > 0
+        factor = jnp.where(
+            positive, jnp.minimum(target / jnp.where(positive, sampled, 1.0), 10.0), 1.0
+        )
+        scaled = jnp.einsum("g,g,gyx->yx", flux, factor, density)
+        return radiance_image(scaled, grid)
+
+    def _field_tracks(self, field, time_d, *, ephemeris, observer_AU) -> Array:
+        """Offsets ``(2, F, T)`` of any stacked group with the field leaves."""
+        frame = self.sky_frame
+        if frame.pm_east_mas_per_yr is None:
+            raise ValueError(
+                "field sources need the host proper motion: build the scene with "
+                "pm_east_mas_per_yr= and pm_north_mas_per_yr= (zero is a value to "
+                "give, not a default)"
+            )
+        if frame.ra_deg is None:
+            raise ValueError(
+                "field sources move by parallax along the sightline, but the scene "
+                "has no sky position; build it with ra_deg= and dec_deg="
+            )
+        time = jnp.atleast_1d(jnp.asarray(time_d))
+        east_au, north_au = frame.parallax_factor(time, observer_AU=observer_AU)
+        reflex = self.star_reflex(time, ephemeris=ephemeris)
+        dt = days_to_years(time)
+        dplx = field.parallax_mas[:, None] - frame.parallax_mas
+        offset = []
+        for axis, factor, pm_host in (
+            (0, east_au, frame.pm_east_mas_per_yr),
+            (1, north_au, frame.pm_north_mas_per_yr),
+        ):
+            pm = (field.pm_east_mas_per_yr, field.pm_north_mas_per_yr)[axis]
+            base = (field.east_arcsec, field.north_arcsec)[axis]
+            offset.append(
+                base[:, None]
+                + mas_to_arcsec((pm[:, None] - pm_host) * dt + dplx * factor)
+                - reflex[axis]
+            )
+        return jnp.stack(offset, axis=0)
+
     @_batch_method
     def star_radial_velocity(self, time_d: Array, *, ephemeris=None) -> Array:
         """Stellar barycentric radial velocity [m/s], positive receding, ``(T,)``.
@@ -1006,6 +1218,10 @@ class Scene(eqx.Module):
             models = (*models, self.disk)
         if self.local_zodi is not None:
             models = (*models, self.local_zodi)
+        if self.field_sources is not None:
+            models = (*models, self.field_sources.spectrum)
+        if self.field_galaxies is not None:
+            models = (*models, self.field_galaxies.spectrum)
         return spectral_breaks(*models)
 
     def spectral_tables(self) -> tuple:
@@ -1029,6 +1245,10 @@ class Scene(eqx.Module):
                 tables.append(ProductTable(planet.physical_model, self.star))
         if self.local_zodi is not None and is_table(self.local_zodi):
             tables.append(self.local_zodi)
+        if self.field_sources is not None and is_table(self.field_sources.spectrum):
+            tables.append(self.field_sources.spectrum)
+        if self.field_galaxies is not None and is_table(self.field_galaxies.spectrum):
+            tables.append(self.field_galaxies.spectrum)
         return tuple(tables)
 
     @_batch_method
@@ -1075,6 +1295,16 @@ class Scene(eqx.Module):
                 ),
                 out_axes=-1,
             )(jnp.atleast_1d(time_d))
+        field = None
+        if self.field_sources is not None:
+            field = self.field_sources.node_flux_density(
+                quadrature, resolution, jnp.atleast_1d(time_d), dist_pc=dist_pc
+            )
+        galaxies = None
+        if self.field_galaxies is not None:
+            galaxies = self.field_galaxies.node_flux_density(
+                quadrature, resolution, jnp.atleast_1d(time_d), dist_pc=dist_pc
+            )
         luminosity = getattr(self.star, "luminosity_Lsun", None)
         bands = self.calibration_bands()
         return Sources(
@@ -1090,6 +1320,8 @@ class Scene(eqx.Module):
             else like(luminosity, dist_pc),
             calibration=self._calibration(resolution, bands, dist_pc),
             calibration_bands=bands,
+            field_sources=field,
+            field_galaxies=galaxies,
         )
 
     def _node_star_and_planets(self, quadrature, resolution, time_d, ephemeris):
@@ -1314,4 +1546,14 @@ class Scene(eqx.Module):
             lines.append(indent("local_zodi: " + repr(self.local_zodi)))
         else:
             lines.append("  local_zodi: None")
+        if self.field_sources is not None:
+            lines.append(
+                f"  field_sources: {type(self.field_sources.spectrum).__name__}, "
+                f"capacity={self.field_sources.capacity}"
+            )
+        if self.field_galaxies is not None:
+            lines.append(
+                f"  field_galaxies: {type(self.field_galaxies.spectrum).__name__}, "
+                f"capacity={self.field_galaxies.capacity}"
+            )
         return "\n".join(lines)

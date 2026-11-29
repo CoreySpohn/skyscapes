@@ -157,6 +157,7 @@ explanation/source_models
 explanation/physical_models
 explanation/local_zodi_geometry
 explanation/scene_geometry
+explanation/field_sources
 ```
 
 ```{toctree}

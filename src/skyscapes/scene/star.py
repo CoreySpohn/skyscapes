@@ -19,7 +19,7 @@ so the band integral is exact in the table however rough it is.
 """
 
 from abc import abstractmethod
-from typing import Literal
+from typing import ClassVar, Literal
 
 import equinox as eqx
 import interpax
@@ -67,9 +67,14 @@ class AbstractStar(eqx.Module):
 
     Attributes:
         flux_scale: Dimensionless factor on all light from the star, default one.
+        apparent_spectrum: Class trait, True when the model returns the flux at
+            the observer whatever ``dist_pc`` it is given. A model that dilutes
+            its spectrum by ``dist_pc`` sets it False; a field source, whose
+            distance is not the host's, refuses such a model.
     """
 
     flux_scale: eqx.AbstractVar[Array]
+    apparent_spectrum: ClassVar[bool] = True
 
     def __check_init__(self):
         """Require a finite ``flux_scale``."""
@@ -264,11 +269,14 @@ class BlackbodyStar(AbstractStar):
         radius_m: Stellar radius in meters.
         flux_scale: Dimensionless factor on the flux, default one; see
             :class:`AbstractStar`.
+        apparent_spectrum: False; the spectrum is diluted by the observer
+            distance, so it cannot be a field source.
     """
 
     teff_K: float
     radius_m: float
     flux_scale: Array = eqx.field(default=1.0, converter=jnp.asarray, kw_only=True)
+    apparent_spectrum: ClassVar[bool] = False
 
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
         """Small-angle diameter, 2 R / d, in arcseconds.
