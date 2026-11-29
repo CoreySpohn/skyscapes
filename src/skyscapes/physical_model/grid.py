@@ -67,8 +67,8 @@ class GridPhysicalModel(AbstractPhysicalModel):
             Contrast, shape ``(K, T)``.
         """
         # Promote all interp inputs to a common dtype. Loaded ExoVista
-        # contrast cubes are float32; under ``with jax.enable_x64():``
-        # the orbit propagator returns float64 phase angles, and
+        # contrast cubes are float32; when the orbit propagator runs at
+        # float64 (a host build) it returns float64 phase angles, and
         # interpax raises ``TypeError: switch branches must have equal
         # output types`` on the mismatch. Casting here keeps the load
         # representation cheap (float32) and pays the promotion only at
