@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from hwoutils.constants import arcsec2rad, h
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
+from hwoutils.leaves import as_float_leaf
 from hwoutils.map_coordinates import map_coordinates
 from hwoutils.numerics import eps
 from hwoutils.testing import ulps
@@ -50,9 +51,11 @@ def solar_star(magnitude=4.83, luminosity=1.0):
 class _JanskyFlatStar(AbstractStar):
     """A smooth host flat in flux density per frequency, carrying a luminosity."""
 
-    jansky: float
-    luminosity_Lsun: float
-    flux_scale: jax.Array = eqx.field(default=1.0, converter=jnp.asarray, kw_only=True)
+    jansky: jax.Array = eqx.field(converter=as_float_leaf)
+    luminosity_Lsun: jax.Array = eqx.field(converter=as_float_leaf)
+    flux_scale: jax.Array = eqx.field(
+        default=1.0, converter=as_float_leaf, kw_only=True
+    )
 
     def angular_diameter_arcsec(self, dist_pc):
         return jnp.asarray(0.0)

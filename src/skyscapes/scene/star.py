@@ -205,9 +205,9 @@ class FlatStar(AbstractStar):
             :class:`AbstractStar`.
     """
 
-    flux_phot_per_nm_m2: float
-    fixed_diameter_arcsec: float = 0.0
-    flux_scale: Array = eqx.field(default=1.0, converter=jnp.asarray, kw_only=True)
+    flux_phot_per_nm_m2: Array = eqx.field(converter=as_float_leaf)
+    fixed_diameter_arcsec: Array = eqx.field(default=0.0, converter=as_float_leaf)
+    flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
 
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
         """Return the stored apparent diameter in arcseconds, ignoring dist_pc.
@@ -266,9 +266,9 @@ class BlackbodyStar(AbstractStar):
             :class:`AbstractStar`.
     """
 
-    teff_K: float
-    radius_m: float
-    flux_scale: Array = eqx.field(default=1.0, converter=jnp.asarray, kw_only=True)
+    teff_K: Array = eqx.field(converter=as_float_leaf)
+    radius_m: Array = eqx.field(converter=as_float_leaf)
+    flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
 
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
         """Small-angle diameter, 2 R / d, in arcseconds.

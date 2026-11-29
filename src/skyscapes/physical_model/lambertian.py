@@ -1,5 +1,6 @@
 """Gray Lambertian physical model -- analytic phase, no wavelength dependence."""
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -9,6 +10,7 @@ from hwoutils.conversions import (
     spherical_to_geometric_albedo,
     wavenumber_cm_to_nm,
 )
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 
 from .._dtype import _working_dtype
@@ -190,7 +192,7 @@ class LambertianPhysicalModel(AbstractPhysicalModel):
         Ag: Geometric albedo, shape ``(K,)``.
     """
 
-    Ag: Array
+    Ag: Array = eqx.field(converter=as_float_leaf)
 
     def contrast(
         self,

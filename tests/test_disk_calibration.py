@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 from hwoutils.constants import c, h, k_B, pc2m
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
+from hwoutils.leaves import as_float_leaf
 from hwoutils.numerics import eps
 from numpy.polynomial.legendre import leggauss
 from optixstuff.grids import PixelGrid, SkyOrientation
@@ -43,13 +44,17 @@ MAIN_BANDS = [Band(500.0, 555.0), Band(735.0, 785.0)]
 class _LuminousFlat(FlatStar):
     """A flat-spectrum host with a luminosity, so the bolometric rule can read it."""
 
-    luminosity_Lsun: float = eqx.field(default=1.0, kw_only=True)
+    luminosity_Lsun: jax.Array = eqx.field(
+        default=1.0, converter=as_float_leaf, kw_only=True
+    )
 
 
 class _LuminousBlackbody(BlackbodyStar):
     """A blackbody host with a luminosity, so the bolometric rule can read it."""
 
-    luminosity_Lsun: float = eqx.field(default=1.0, kw_only=True)
+    luminosity_Lsun: jax.Array = eqx.field(
+        default=1.0, converter=as_float_leaf, kw_only=True
+    )
 
 
 def _dust(rule, **kwargs):

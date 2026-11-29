@@ -27,7 +27,7 @@ from typing import ClassVar
 import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import HostGrid
+from hwoutils.leaves import HostGrid, as_float_leaf
 from jaxtyping import Array
 from optixstuff.spectral import Knots
 
@@ -54,7 +54,7 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
         n_nu: Length of ``nu_grid`` (static for JIT).
     """
 
-    reflectivity: Array
+    reflectivity: Array = eqx.field(converter=as_float_leaf)
     nu_grid: HostGrid = eqx.field(static=True, converter=as_host_grid)
     n_nu: int = eqx.field(static=True)
 

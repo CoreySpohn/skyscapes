@@ -1,8 +1,8 @@
 """Sum of scattered-light components on a caller's sky grid."""
 
 import equinox as eqx
-import jax.numpy as jnp
 import numpy as np
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 from optixstuff.spectral import spectral_breaks
 
@@ -20,7 +20,7 @@ class CompositeDisk(AbstractDisk):
     """
 
     components: tuple[AbstractDisk, ...]
-    flux_scale: Array = eqx.field(default=1.0, converter=jnp.asarray, kw_only=True)
+    flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
 
     def spectral_breaks_nm(self) -> np.ndarray:
         """Union of all component spectral breaks [nm].

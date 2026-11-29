@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 
 from ...._dtype import _working_dtype
@@ -23,8 +25,8 @@ class PowerLawTPProfile(AbstractTPProfile):
         T_alpha: Power-law exponent, shape ``(K,)``.
     """
 
-    T_eq_K: Array
-    T_alpha: Array
+    T_eq_K: Array = eqx.field(converter=as_float_leaf)
+    T_alpha: Array = eqx.field(converter=as_float_leaf)
 
     def compute_Tarr(
         self, rt_engine, T_eq_K_scalar: Array, T_alpha_scalar: Array
@@ -56,7 +58,7 @@ class PolynomialTPProfile(AbstractTPProfile):
             shape ``(K, n + 1)``.
     """
 
-    coefficients: Array
+    coefficients: Array = eqx.field(converter=as_float_leaf)
 
     def temperature(self, pressure_bar: Array, k: int = 0) -> Array:
         """Temperature [K] of planet ``k`` at ``pressure_bar``.

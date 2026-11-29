@@ -7,15 +7,32 @@ import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import JOHNSON_V_VEGA_ZERO_POINT_JY, arcsec2rad, pc2AU
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2, mag_to_flux_jy
+from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import like
 from optixstuff.spectral import Band, same_wavelength
-from zodi import DensityDust, SurfaceBrightnessDust
+from zodi import AbstractDustAmplitude, DensityDust, SurfaceBrightnessDust
 
 from skyscapes.habitable_zone import eeid_AU
 
 # Half-width of the Johnson V calibration top hat: 506 to 594 nm around the
 # 550.0 nm the Johnson zero point is keyed on.
 _V_HALF_WIDTH_NM = 44.0
+
+
+def as_leaf_amplitude(amplitude):
+    """Return the amplitude with its level as a working-precision leaf.
+
+    Args:
+        amplitude: Dust amplitude record.
+
+    Returns:
+        The same record with ``level`` converted by ``as_float_leaf``; anything
+        that is not a dust amplitude is returned unchanged for the disk's own
+        check to refuse.
+    """
+    if not isinstance(amplitude, AbstractDustAmplitude):
+        return amplitude
+    return replace(amplitude, level=as_float_leaf(amplitude.level))
 
 
 def default_calibration_band(passband):

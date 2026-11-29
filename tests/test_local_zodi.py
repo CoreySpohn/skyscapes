@@ -8,6 +8,7 @@ import pytest
 import zodi
 from hwoutils import constants as const
 from hwoutils.numerics import eps
+from hwoutils.testing import ulps
 from orbix.observatory import ecliptic_pointing
 from orbix.system import SkyFrame
 from zodi.tables import TABLE19_WAVELENGTH_UM
@@ -242,7 +243,8 @@ def test_flux_scale_is_applied_once_in_the_base(kind):
     grad = eqx.filter_grad(lambda m: jnp.sum(m.photon_radiance(wave, FRAME, TIME_D)))(
         model
     )
-    np.testing.assert_allclose(grad.flux_scale, jnp.sum(hook), rtol=1e-14)
+    rtol = max(1e-14, float(ulps(4, hook.dtype.type(1))))
+    np.testing.assert_allclose(grad.flux_scale, jnp.sum(hook), rtol=rtol)
     assert float(_zodi(kind, -1.0).flux_scale) == -1.0
     with pytest.raises(ValueError, match="finite"):
         _zodi(kind, jnp.nan)

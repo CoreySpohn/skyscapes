@@ -119,9 +119,11 @@ class AYOZodi(AbstractLocalZodi):
         flux_scale: Dimensionless factor on the local zodi alone, default one.
     """
 
-    surface_brightness_mag_arcsec2: float = 22.0
-    reference_wavelength_nm: float = 550.0
-    flux_scale: Array = eqx.field(default=1.0, converter=jnp.asarray, kw_only=True)
+    surface_brightness_mag_arcsec2: Array = eqx.field(
+        default=22.0, converter=as_float_leaf
+    )
+    reference_wavelength_nm: Array = eqx.field(default=550.0, converter=as_float_leaf)
+    flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
 
     def spectral_breaks_nm(self) -> np.ndarray:
         """Table 19 color breakpoints [nm]; the spectrum is piecewise in them.
@@ -163,7 +165,7 @@ class LeinertZodi(AbstractLocalZodi):
         flux_scale: Dimensionless factor on the local zodi alone, default one.
     """
 
-    flux_scale: Array = eqx.field(default=1.0, converter=jnp.asarray, kw_only=True)
+    flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
 
     def spectral_breaks_nm(self) -> np.ndarray:
         """Table 19 color breakpoints [nm]; the spectrum is piecewise in them.

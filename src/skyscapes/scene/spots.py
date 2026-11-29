@@ -1,7 +1,13 @@
 """Imported stellar spot histories, independent of an optical response."""
 
 import equinox as eqx
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
+
+
+def _optional_leaf(x):
+    """Keep None, make anything else a working-precision leaf."""
+    return None if x is None else as_float_leaf(x)
 
 
 class StarSpots(eqx.Module):
@@ -32,10 +38,14 @@ class StarSpots(eqx.Module):
         penumbra_temperature_K: Penumbra temperature [K], or None when unknown.
     """
 
-    times_d: Array
-    latitude_deg: Array
-    longitude_deg: Array
-    area_m2: Array
-    area_ratio: Array
-    umbra_temperature_K: float | None = None
-    penumbra_temperature_K: float | None = None
+    times_d: Array = eqx.field(converter=as_float_leaf)
+    latitude_deg: Array = eqx.field(converter=as_float_leaf)
+    longitude_deg: Array = eqx.field(converter=as_float_leaf)
+    area_m2: Array = eqx.field(converter=as_float_leaf)
+    area_ratio: Array = eqx.field(converter=as_float_leaf)
+    umbra_temperature_K: Array | None = eqx.field(
+        default=None, converter=_optional_leaf
+    )
+    penumbra_temperature_K: Array | None = eqx.field(
+        default=None, converter=_optional_leaf
+    )
