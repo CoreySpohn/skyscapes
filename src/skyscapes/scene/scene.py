@@ -947,8 +947,12 @@ class Scene(eqx.Module):
                 ``(T, 3)`` or ``(3,)``; None uses the Earth.
 
         Returns:
-            Offsets [arcsec], shape ``(2, F, T)``; padded slots hold their
-            stored offsets, masked where they are read.
+            Offsets [arcsec], shape ``(2, F, T)``. These are what the sky shows
+            at ``time_d``, not the stored barycentric offset: at ``time_d = 0``
+            they already include the parallax shift on the epoch date and
+            minus the star's reflex. A padded slot sits at
+            ``-pm_host dt - plx_host P - reflex`` (finite) and contributes
+            exactly zero light where it is read.
 
         Raises:
             ValueError: If the scene has no field sources, the sky frame has no
