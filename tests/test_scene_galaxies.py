@@ -367,3 +367,136 @@ def test_profile_gradient_in_radius_and_total_flux():
     np.testing.assert_allclose(
         float(jax.grad(weighted)(2.0)), float(profile(0.3)), rtol=1e-12, atol=0
     )
+
+
+def _sweep(n, radius_cells, *, q=1.0, pa=0.0):
+    """Rendered and raw sampled totals over 16 sub-cell phases of the centre."""
+    from optixstuff.grids import PixelGrid, SkyOrientation
+
+    from skyscapes.disk.base import _sky_coordinates
+
+    step, size = 0.01, 200
+    grid = PixelGrid.regular(
+        (size, size), step, "arcsec", orientation=SkyOrientation(0.0)
+    )
+    scene = _scene(galaxies=_galaxies(radius=radius_cells * step, n=n, q=q, pa=pa))
+    east, north = _sky_coordinates(grid, jnp.zeros(()).dtype)
+    rendered, raw = [], []
+    for dx in (0.0, 0.25, 0.5, 0.75):
+        for dy in (0.0, 0.25, 0.5, 0.75):
+            centre = jnp.asarray([[dx * step], [dy * step]])
+            image = scene.field_galaxy_radiance(jnp.ones(1), centre, grid=grid)
+            rendered.append(float(jnp.sum(image.data)) * grid.cell_area("sr"))
+            density = scene.field_galaxies.surface_density(
+                east, north, centre[0], centre[1]
+            )
+            raw.append(float(jnp.sum(density)) * grid.cell_area("sr"))
+    return np.asarray(rendered), np.asarray(raw)
+
+
+@pytest.mark.parametrize(("n", "radius_cells"), [(1.0, 4), (4.0, 4), (4.0, 8)])
+def test_total_flux_is_independent_of_the_centre_phase(n, radius_cells):
+    """Fails if the rendered total depends on the centre's sub-cell phase.
+
+    Truth: the analytic enclosed flux, P(2n, b_n (r / R_e)^(1/n)), inside the
+    circle of radius 1.0 arcsec (half the 2 arcsec grid; the grid also holds
+    the corners, so the true total is between that value and 1). Target:
+    within 1 percent of it for all 16 centre phases (4 by 4 offsets of 0, 1/4,
+    1/2 and 3/4 of a cell) at R_e of 4 and 8 cells, n = 1 and 4. The same
+    sweep of the raw point samples (before the correction) must violate the
+    target for the compact n = 4 galaxy, which is why the correction exists.
+    """
+    rendered, raw = _sweep(n, radius_cells)
+    b = float(sersic_b(n))
+    truth = float(gammainc(2.0 * n, b * (1.0 / (radius_cells * 0.01)) ** (1.0 / n)))
+    assert np.max(np.abs(rendered / truth - 1.0)) < 0.01
+    if n == 4.0 and radius_cells == 4:
+        assert np.max(np.abs(raw / truth - 1.0)) > 0.01
+
+
+def _grid(size=100, step=0.01):
+    from optixstuff.grids import PixelGrid, SkyOrientation
+
+    return PixelGrid.regular(
+        (size, size), step, "arcsec", orientation=SkyOrientation(0.0)
+    )
+
+
+def test_footprint_fraction_of_a_galaxy_cut_by_the_edge():
+    """Fails if the enclosed fraction ignores the footprint edge or its orientation.
+
+    Truth: the raw point samples of a smooth galaxy (n = 1, R_e = 8 cells, axis
+    ratio 0.5, position angle 30 degrees) on a grid 4 R_e wider than its
+    centre's distance to the edge, summed over the pixels, taken as the flux
+    inside the footprint (the sampled sum of a smooth profile is exact to about
+    3e-4 here); the angular rule adds under 1e-3, so the tolerance is 3e-3.
+    A centre off the grid has a smaller fraction, one well inside has one.
+    """
+    from skyscapes.disk.base import _sky_coordinates
+
+    grid = _grid()
+    east, north = _sky_coordinates(grid, jnp.zeros(()).dtype)
+    galaxies = _galaxies(radius=0.08, n=1.0, q=0.5, pa=30.0)
+    cell = grid.cell_area("sr")
+    fractions = []
+    for centre in ((0.0, 0.0), (0.45, 0.0), (0.0, -0.5), (0.9, 0.3)):
+        c_east, c_north = jnp.asarray([centre[0]]), jnp.asarray([centre[1]])
+        sampled = float(
+            jnp.sum(galaxies.surface_density(east, north, c_east, c_north)) * cell
+        )
+        got = float(galaxies.footprint_fraction(east, north, c_east, c_north)[0])
+        assert got == pytest.approx(sampled, abs=3e-3)
+        fractions.append(got)
+    assert fractions[0] > 0.999 and 0.1 < fractions[2] < 0.9 and fractions[3] < 0.5
+
+
+def test_padded_galaxy_slots_add_exactly_nothing():
+    """Fails if a padded slot contributes light or a nonfinite value.
+
+    Truth: a padded slot's profile is exactly zero, so any flux assigned to it
+    leaves the image bitwise unchanged; the image stays finite.
+    """
+    grid = _grid(60)
+    scene = _scene(galaxies=_galaxies(radius=0.05, n=2.0, capacity=3))
+    centres = jnp.zeros((2, 3))
+    base = scene.field_galaxy_radiance(jnp.asarray([1.0, 0.0, 0.0]), centres, grid=grid)
+    other = scene.field_galaxy_radiance(
+        jnp.asarray([1.0, 1e9, 7.0]), centres, grid=grid
+    )
+    np.testing.assert_array_equal(np.asarray(base.data), np.asarray(other.data))
+    assert bool(jnp.all(jnp.isfinite(base.data)))
+    assert float(jnp.max(base.data)) > 0
+
+
+@pytest.mark.float64_only(reason="central difference needs float64 round-off")
+def test_rendered_radiance_gradient_in_index_radius_and_centre():
+    """Fails if the footprint correction breaks a gradient.
+
+    Truth: central differences of a fixed weighted sum of the rendered
+    radiance with respect to the Sersic index (h = 1e-6), the effective radius
+    (h = 1e-7 arcsec) and the centre's east offset (h = 1e-7 arcsec) of an
+    n = 2 galaxy of R_e = 5 cells with its centre at a sub-cell phase; each
+    matched to 1e-5 relative (truncation h^2 terms are below 1e-9).
+    """
+    grid = _grid(60)
+    weights = jnp.sin(jnp.arange(3600.0).reshape(60, 60) / 17.0)
+
+    def weighted(params):
+        galaxies = eqx.tree_at(
+            lambda g: (g.sersic_index, g.half_light_radius_arcsec),
+            _galaxies(radius=0.05, n=2.0),
+            (params[0:1], params[1:2]),
+        )
+        centre = jnp.stack([params[2:3], jnp.asarray([0.002])])
+        image = _scene(galaxies=galaxies).field_galaxy_radiance(
+            jnp.ones(1), centre, grid=grid
+        )
+        return jnp.sum(weights * image.data)
+
+    params = jnp.asarray([2.0, 0.05, 0.003])
+    grad = jax.grad(weighted)(params)
+    for i, h in enumerate((1e-6, 1e-7, 1e-7)):
+        step = jnp.zeros(3).at[i].set(h)
+        slope = (weighted(params + step) - weighted(params - step)) / (2 * h)
+        assert abs(float(slope)) > 0
+        np.testing.assert_allclose(float(grad[i]), float(slope), rtol=1e-5, atol=0)

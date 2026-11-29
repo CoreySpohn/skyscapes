@@ -999,10 +999,19 @@ class Scene(eqx.Module):
 
         Each galaxy contributes its total photon flux density times its unit
         profile (:meth:`FieldGalaxies.surface_density`) sampled at the pixel
-        centres of ``grid``; the sum over galaxies is returned. The sampling is
-        a point sample like the disk's, so integrate it over the pixels
-        (``Image.integrated``) to get flux. It is not part of
-        :meth:`photon_radiance`, which is the disk's and is labelled exozodi.
+        centres of ``grid``; the sum over galaxies is returned. The profile is
+        point-sampled, and a point sample of a cuspy profile makes the sampled
+        total depend on where the centre falls within a cell (by tens of
+        percent for a compact n = 4 galaxy). Each galaxy's samples are therefore
+        scaled by one factor so that their sum, integrated over the pixels,
+        equals the analytic flux inside the grid's footprint
+        (:meth:`FieldGalaxies.footprint_fraction`): the total is independent of
+        the centre's sub-cell phase and of the sampling, and only the shape of
+        the core keeps a sampling error. The factor is capped at 10, which
+        bounds a galaxy so compact that no sample falls on it (such a galaxy is
+        a point source). It is differentiable in every leaf and zero on padded
+        slots. It is not part of :meth:`photon_radiance`, which is the disk's
+        and is labelled exozodi.
 
         Args:
             flux: Node photon flux density of each galaxy
@@ -1018,11 +1027,21 @@ class Scene(eqx.Module):
         """
         from ..disk.base import _sky_coordinates, radiance_image
 
+        galaxies = self.field_galaxies
         east, north = _sky_coordinates(grid, jnp.result_type(centres_arcsec, flux))
-        density = self.field_galaxies.surface_density(
+        density = galaxies.surface_density(
             east, north, centres_arcsec[0], centres_arcsec[1]
         )
-        return radiance_image(jnp.einsum("g,gyx->yx", flux, density), grid)
+        sampled = jnp.sum(density, axis=(-2, -1)) * grid.cell_area("sr")
+        target = galaxies.footprint_fraction(
+            east, north, centres_arcsec[0], centres_arcsec[1]
+        )
+        positive = sampled > 0
+        factor = jnp.where(
+            positive, jnp.minimum(target / jnp.where(positive, sampled, 1.0), 10.0), 1.0
+        )
+        scaled = jnp.einsum("g,g,gyx->yx", flux, factor, density)
+        return radiance_image(scaled, grid)
 
     def _field_tracks(self, field, time_d, *, ephemeris, observer_AU) -> Array:
         """Offsets ``(2, F, T)`` of any stacked group with the field leaves."""

@@ -248,10 +248,28 @@ class FieldGalaxies(eqx.Module):
     The spectrum is apparent, as for field sources. Only the amplitude
     ``spectrum.flux_scale`` scales the galaxy; the host star's does not.
 
-    A galaxy whose effective radius is far below a scene-grid cell is a point
-    source; give it as a :class:`FieldSources` entry. The renderer samples the
-    profile at the centres of cells finer than the scene cells, so a radius
-    below that fine cell loses or aliases its flux.
+    ``half_light_radius_arcsec`` is the Sersic effective radius along the
+    major axis; the circularized radius of the same ellipse is
+    ``R_e sqrt(q)``. The values ``half_light_radius_arcsec``, ``sersic_index``
+    and ``axis_ratio`` are validated only when concrete, not when traced, so a
+    fit that frees them should bound them (``R_e > 0``, ``q`` in (0, 1] and
+    ``n >= 0.5``, where the ``b_n`` expansion holds); a traced value outside
+    those bounds gives a wrong or nonfinite profile without an error.
+
+    A renderer samples the profile at pixel centres. ``Scene.field_galaxy_radiance``
+    then scales each galaxy's samples so that their sum is the analytic flux
+    inside the grid's footprint, which makes the total flux independent of the
+    centre's sub-cell phase (within 1 percent for ``n`` of 1 and 4 and ``R_e``
+    of 4 and 8 pixels of the sampling grid, where the raw point samples of the
+    ``n = 4`` galaxy at 4 pixels range from 0.96 to 6.8 times the flux). The
+    shape of the core keeps a sampling error: against a rendering sampled 16
+    times finer, the peak of the rendered image differs by 0.2 percent for
+    ``n = 1`` at one source cell of ``R_e`` and 0.1 percent for ``n = 4`` at two
+    source cells with the 4 times refined sampling of ``coronagraphoto``, and
+    the error grows as ``R_e`` falls below one source cell. A galaxy whose
+    ``R_e`` is below about half a source cell is a point source for the
+    coronagraph: give it as a :class:`FieldSources` entry. No error is raised
+    for it, because the radius may be a traced value.
 
     Attributes:
         east_arcsec: East offset of the centre at the scene epoch [arcsec], ``(G,)``.
@@ -460,3 +478,81 @@ class FieldGalaxies(eqx.Module):
         )
         density = jnp.exp(log_density) / arcsec2rad**2
         return jnp.where(lift(self.valid), density, 0.0)
+
+    def footprint_fraction(
+        self, east_grid, north_grid, centre_east_arcsec, centre_north_arcsec
+    ) -> Array:
+        """Analytic fraction of each galaxy's flux inside a pixel grid's footprint.
+
+        ``east_grid`` and ``north_grid`` are the sky coordinates of the pixel
+        centres of a grid (shape ``(ny, nx)``), which are linear in the pixel
+        index; the footprint is the box of the pixel edges. For each of 128
+        equally spaced angles in the galaxy's own elliptical frame, the ray from
+        the centre crosses the box between two elliptical radii, and the flux
+        in that interval is a difference of regularised incomplete gamma
+        functions ``P(2n, b_n x^(1/n))``. The mean over angles is the enclosed
+        fraction: exactly one for a galaxy well inside, below one for a galaxy
+        cut by the edge. The angular rule is a midpoint rule; its error is
+        confined to galaxies cut by the edge and is under 1e-3 of the flux.
+
+        Args:
+            east_grid: East coordinates of the pixel centres [arcsec], ``(ny, nx)``.
+            north_grid: North coordinates of the pixel centres [arcsec], ``(ny, nx)``.
+            centre_east_arcsec: Centres east of the host star [arcsec], ``(G,)``.
+            centre_north_arcsec: Centres north of the host star [arcsec], ``(G,)``.
+
+        Returns:
+            Enclosed fractions in [0, 1], shape ``(G,)``; padded slots are zero.
+        """
+        ny, nx = east_grid.shape
+        origin = jnp.stack([east_grid[0, 0], north_grid[0, 0]])
+        step_x = jnp.stack([east_grid[0, 1] - origin[0], north_grid[0, 1] - origin[1]])
+        step_y = jnp.stack([east_grid[1, 0] - origin[0], north_grid[1, 0] - origin[1]])
+        inverse = jnp.linalg.inv(jnp.stack([step_x, step_y], axis=1))
+        angle = jnp.deg2rad(self.position_angle_deg)
+        major = jnp.stack([jnp.sin(angle), jnp.cos(angle)], axis=-1)  # (G, 2)
+        minor = jnp.stack([-jnp.cos(angle), jnp.sin(angle)], axis=-1)
+        phi = (jnp.arange(128) + 0.5) * (2 * jnp.pi / 128)
+        # Sky displacement per unit elliptical radius, (G, 128, 2), in pixels.
+        direction = (
+            self.half_light_radius_arcsec[:, None, None]
+            * (
+                jnp.cos(phi)[None, :, None] * major[:, None, :]
+                + self.axis_ratio[:, None, None]
+                * jnp.sin(phi)[None, :, None]
+                * minor[:, None, :]
+            )
+        ) @ inverse.T
+        start = (
+            jnp.stack([centre_east_arcsec, centre_north_arcsec], axis=-1) - origin
+        ) @ inverse.T  # (G, 2) pixel coordinates of the centre
+        low = jnp.asarray([-0.5, -0.5], start.dtype)
+        high = jnp.asarray([nx - 0.5, ny - 0.5], start.dtype)
+        big = jnp.asarray(1e30, start.dtype)
+        moving = direction != 0
+        safe = jnp.where(moving, direction, 1.0)
+        t_low = jnp.clip((low - start[:, None, :]) / safe, -big, big)
+        t_high = jnp.clip((high - start[:, None, :]) / safe, -big, big)
+        inside = (start[:, None, :] >= low) & (start[:, None, :] <= high)
+        near = jnp.where(
+            moving, jnp.minimum(t_low, t_high), jnp.where(inside, -big, big)
+        )
+        far = jnp.where(
+            moving, jnp.maximum(t_low, t_high), jnp.where(inside, big, -big)
+        )
+        x_in = jnp.maximum(jnp.max(near, axis=-1), 0.0)
+        x_out = jnp.min(far, axis=-1)
+        index = self.sersic_index[:, None]
+        b = sersic_b(index)
+
+        def enclosed(x):
+            # P(2n, b x^(1/n)), with the zero radius kept off the infinite
+            # slope of x^(1/n) so that the gradient stays finite.
+            positive = x > 0
+            value = jax.scipy.special.gammainc(
+                2 * index, b * jnp.where(positive, x, 1.0) ** (1.0 / index)
+            )
+            return jnp.where(positive, value, 0.0)
+
+        along = jnp.where(x_out > x_in, enclosed(x_out) - enclosed(x_in), 0.0)
+        return jnp.where(self.valid, jnp.mean(along, axis=-1), 0.0)
