@@ -38,7 +38,7 @@ from hwoutils.conversions import (
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import canonical, is_traced
 from hwoutils.numerics import same
-from hwoutils.precision import float_dtype
+from hwoutils.precision import float_dtype, host_build
 from optixstuff.grids import PixelGrid, SkyOrientation
 
 from .._sample_time import SampleOrigin, with_sample_origin
@@ -571,12 +571,10 @@ def from_exovista(
     dtype = float_dtype()
     if any(is_traced(x) for x in jax.tree.leaves((star, local_zodi))):
         raise ValueError("Load the ExoVista file outside JAX transformations.")
+
     # Phase-table grouping must use the original FITS states and timestamps.
     # Orbix owns the state conversion and solve; build on the CPU in float64.
-    with (
-        jax.default_device(jax.devices("cpu")[0]),
-        jax.enable_x64(),  # precision-ok: one-time build, built_fields narrowed
-    ):
+    def build():
         scene = Scene.from_cartesian(
             star=star,
             planets=tuple(item[0] for item in loaded),
@@ -604,6 +602,10 @@ def from_exovista(
                 row[np.searchsorted(times, samples)]
                 for row, samples in zip(beta, table_times, strict=True)
             ]
+        return scene, phase_samples
+
+    with jax.default_device(jax.devices("cpu")[0]):
+        scene, phase_samples = host_build(build, what="ExoVista scene")
 
     # Move only fields constructed on the CPU to the caller's device and dtype.
     def built_fields(s):
