@@ -575,7 +575,7 @@ def from_exovista(
     # Orbix owns the state conversion and solve; build on the CPU in float64.
     with (
         jax.default_device(jax.devices("cpu")[0]),
-        jax.enable_x64(),  # precision-ok: one-time FITS build, canonical narrows it
+        jax.enable_x64(),  # precision-ok: one-time build, built_fields narrowed
     ):
         scene = Scene.from_cartesian(
             star=star,
