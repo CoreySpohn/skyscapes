@@ -191,7 +191,8 @@ def from_scenes(cls, scenes, *, capacity=None, batch_shape=None, device=None):
         for s in scenes
     ):
         raise ValueError(
-            "Scenes with a disk, local zodi or field sources cannot enter a batch"
+            "Scenes with a disk or local zodi, or with field sources, "
+            "cannot enter a batch"
         )
     if len({s.ra_deg is None for s in scenes}) > 1:
         raise ValueError(
