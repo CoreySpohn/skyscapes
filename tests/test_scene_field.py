@@ -88,23 +88,27 @@ def _field(east=0.0, north=0.0, pm=(0.0, 0.0), plx=PARALLAX_MAS, **kw):
 
 
 @vv.case("field-source-astrometry", "code-verification", srq="proper-motion sign")
-def test_field_source_moves_by_minus_the_host_proper_motion():
-    """Fails if the host motion is added, or mas is read as arcsec.
+def test_field_source_moves_by_its_own_minus_the_host_proper_motion():
+    """Fails if the host motion is added, the source motion is dropped or its axes swap.
 
-    Truth: a host at (+100, -50) mas/yr against a source at rest with the
-    host's parallax (so the parallax term is zero): after one Julian year
-    (365.25 d) the source is at (-0.100, +0.050) arcsec relative to the host,
-    by the definition of the unit. Tolerance 4 rounding operations of the lane.
+    Truth: a host at (+100, -50) mas/yr against a source at (-30, +70) mas/yr
+    with the host's parallax (so the parallax term is zero): after one Julian
+    year (365.25 d) the source is at (-30 - 100, +70 + 50) mas = (-0.130,
+    +0.120) arcsec relative to the host, by the definition of the unit. Dropping
+    the source motion gives (-0.100, +0.050), swapping its axes (-0.030,
+    +0.020), adding the host's (+0.070, +0.020). Tolerance 4 rounding
+    operations of the lane.
     """
-    scene = _scene(field=_field(), pm=(100.0, -50.0))
+    field = _field(pm=(-30.0, 70.0))
+    scene = _scene(field=field, pm=(100.0, -50.0))
     offsets = scene.field_offsets(jnp.array([0.0, 365.25]))
     assert offsets.shape == (2, 1, 2)
     moved = np.asarray(offsets[:, 0, 1] - offsets[:, 0, 0])
     np.testing.assert_allclose(
         moved,
-        [-0.100, 0.050],
+        [-0.130, 0.120],
         rtol=0,
-        atol=roundoff(0.1, n_ops=4, dtype=offsets.dtype),
+        atol=roundoff(0.13, n_ops=4, dtype=offsets.dtype),
     )
     np.testing.assert_array_equal(np.asarray(offsets[:, 0, 0]), 0.0)
 
