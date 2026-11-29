@@ -2,6 +2,7 @@
 
 import dataclasses
 from dataclasses import replace
+from typing import ClassVar
 
 import equinox as eqx
 import interpax
@@ -53,6 +54,7 @@ class _JanskyFlatStar(AbstractStar):
     jansky: float
     luminosity_Lsun: float
     flux_scale: jax.Array = eqx.field(default=1.0, converter=jnp.asarray, kw_only=True)
+    apparent_spectrum: ClassVar[bool] = True
 
     def angular_diameter_arcsec(self, dist_pc):
         return jnp.asarray(0.0)

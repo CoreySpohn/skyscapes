@@ -445,3 +445,31 @@ def test_star_table_is_the_live_leaf_and_the_interpolant_is_derived(method, n_ep
         objective(values + step * direction) - objective(values - step * direction)
     ) / (2 * step)
     np.testing.assert_allclose(jnp.vdot(grad, direction), fd, rtol=1e-6)
+
+
+def test_every_star_declares_whether_its_spectrum_is_apparent():
+    """Fails if a star model may inherit the field-source trait by default.
+
+    Truth: the meaning of the trait. FlatStar and Star store the flux at the
+    observer (True); BlackbodyStar dilutes its spectrum by ``dist_pc``
+    (False); a model that declares neither cannot be constructed, so a new
+    distance-diluting model is never accepted as a field spectrum unseen.
+    Tolerance: none, booleans and an exception.
+    """
+    assert FlatStar.apparent_spectrum is True
+    assert Star.apparent_spectrum is True
+    assert BlackbodyStar.apparent_spectrum is False
+
+    class _Undeclared(AbstractStar):
+        flux_scale: jax.Array = eqx.field(
+            default=1.0, converter=jnp.asarray, kw_only=True
+        )
+
+        def angular_diameter_arcsec(self, dist_pc):
+            return jnp.zeros_like(dist_pc)
+
+        def _photon_flux_density(self, wavelength_nm, time_d, *, dist_pc):
+            return jnp.ones_like(wavelength_nm)
+
+    with pytest.raises(TypeError, match="apparent_spectrum"):
+        _Undeclared()

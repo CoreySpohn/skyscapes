@@ -52,10 +52,11 @@ default. A galaxy's centre moves by exactly the same rule
 ## The spectrum is apparent
 
 A field source's spectrum is the flux at the observer, not a flux scaled to the
-host's distance. A tabulated `Star` or a `FlatStar` is apparent. A model that
-dilutes its spectrum by the observer distance, such as `BlackbodyStar`, carries
-the trait `apparent_spectrum = False` and is refused, because the distance it
-would read is the host's.
+host's distance. Every star model declares which it is with the class trait
+`apparent_spectrum`, which has no default. A tabulated `Star` or a `FlatStar` is
+apparent. A model that dilutes its spectrum by the observer distance, such as
+`BlackbodyStar`, declares `apparent_spectrum = False` and is refused, because the
+distance it would read is the host's.
 
 ## A runnable example
 
