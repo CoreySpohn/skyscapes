@@ -207,6 +207,8 @@ scene = Scene.from_classical(
 pip install skyscapes
 ```
 
+Upgrading from skyscapes 6.x: see the [migration guide](docs/migration.md).
+
 ## Status
 
 This package is in early development.

@@ -1,0 +1,71 @@
+# Moving from 6.0 to 7.0
+
+skyscapes 7.0 has one breaking change for 6.0 code: every star model declares whether its
+spectrum is apparent. The release also adds field sources and field galaxies, whose reads
+take an observer.
+
+## Every star model declares `apparent_spectrum`
+
+A field source sits at its own distance, not the host's, so a scene must know whether a
+star model returns the flux at the observer or dilutes its spectrum by the host distance.
+`AbstractStar.apparent_spectrum` is an abstract class trait with no default, so a new model
+states which it is. The models in skyscapes declare it already (`Star` and `FlatStar` are
+apparent; `BlackbodyStar` is not). A subclass outside skyscapes that does not declare it
+cannot be instantiated: construction raises a `TypeError` that names `apparent_spectrum`.
+
+- Declare `apparent_spectrum: ClassVar[bool] = True` when `_photon_flux_density` returns
+  the flux at the observer whatever `dist_pc` it is given.
+- Declare `apparent_spectrum: ClassVar[bool] = False` when it dilutes the spectrum by
+  `dist_pc`. Such a model cannot be the spectrum of a field source.
+
+```text
+# 6.0
+class ConstantStar(AbstractStar):
+    flux_scale: Array = eqx.field(converter=as_float_leaf, default=1.0)
+
+    def _photon_flux_density(self, wavelength_nm, time_d, *, dist_pc): ...
+    def angular_diameter_arcsec(self, dist_pc): ...
+```
+
+```python
+from typing import ClassVar
+
+import equinox as eqx
+import jax.numpy as jnp
+from hwoutils.leaves import as_float_leaf
+from jaxtyping import Array
+
+from skyscapes.scene import AbstractStar
+
+
+class ConstantStar(AbstractStar):
+    """A star of constant photon flux density at the observer."""
+
+    flux_scale: Array = eqx.field(converter=as_float_leaf, default=1.0)
+    apparent_spectrum: ClassVar[bool] = True
+
+    def _photon_flux_density(self, wavelength_nm, time_d, *, dist_pc):
+        return jnp.ones_like(wavelength_nm)
+
+    def angular_diameter_arcsec(self, dist_pc):
+        return jnp.zeros_like(dist_pc)
+
+
+flux = ConstantStar().photon_flux_density(jnp.array([500.0]), 0.0, dist_pc=10.0)
+```
+
+## Field reads take an observer
+
+`Scene.field_offsets(time_d, observer, *, ephemeris=None)` and
+`Scene.field_galaxy_offsets(time_d, observer, *, ephemeris=None)` are new in 7.0, so 6.0
+code has nothing to migrate for them. The observer is a required
+`orbix.observatory.AbstractObserver`, because the parallax of a field source depends on
+where the telescope is: pass `L2HaloObserver.from_default()` for a telescope at L2 or
+`GeocentricObserver()` for data taken from the Earth, whose positions include the
+barycentric offset of the Sun. Pre-release builds took an optional `observer_AU=` keyword
+with an Earth default, which is removed. The [field sources](explanation/field_sources)
+page has a runnable example.
+
+## Dependency floors
+
+skyscapes 7.0 requires `hwoutils>=4.0.0`, `optixstuff>=8.0.0` and `orbix>=7.0.0`.

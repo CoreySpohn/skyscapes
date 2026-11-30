@@ -147,6 +147,7 @@ pip install skyscapes
   -- the geometry required for position-dependent zodi models
 - [Scene geometry and views](explanation/scene_geometry) -- the sky
   and disk frames, drawn from one synthetic system
+- [Moving from 6.x](migration) -- the breaking changes of skyscapes 7.0
 
 ```{toctree}
 :maxdepth: 1
@@ -158,6 +159,7 @@ explanation/physical_models
 explanation/local_zodi_geometry
 explanation/scene_geometry
 explanation/field_sources
+migration
 ```
 
 ```{toctree}
