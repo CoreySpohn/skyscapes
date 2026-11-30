@@ -139,7 +139,7 @@ def test_star_photon_flux_energy_matches_dilution():
         np.degrees(2 * radius_m / (dist_pc * pc2m)) * 3600.0,
         rtol=1e-6,
     )
-    assert star.luminosity_Lsun == pytest.approx(
+    assert float(star.luminosity_Lsun) == pytest.approx(
         (radius_m / Rsun2m) ** 2 * (teff_K / 5772.0) ** 4
     )
 
@@ -253,7 +253,7 @@ def test_archive_node_matches_vendored_copy():
         np.trapezoid(full, wavelength_nm), SIGMA_SB_TEST * 3500.0**4, rtol=0.01
     )
     depth = co_band_depth_of(wavelength_nm, full, 3500.0)
-    assert depth == pytest.approx(co_band_depth(3500, 5.0), abs=0.005)
+    assert float(depth) == pytest.approx(float(co_band_depth(3500, 5.0)), abs=0.005)
 
 
 @pytest.mark.parametrize(
