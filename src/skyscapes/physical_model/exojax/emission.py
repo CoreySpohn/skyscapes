@@ -58,7 +58,7 @@ from hwoutils.conversions import (
     w_per_nm_per_m2_to_photons_per_nm_per_m2,
     wavenumber_cm_to_nm,
 )
-from hwoutils.leaves import HostGrid
+from hwoutils.leaves import HostGrid, as_float_leaf
 from hwoutils.planck import brightness_temperature, planck_photon_radiance
 from hwoutils.precision import require_float64
 from jaxtyping import Array
@@ -240,6 +240,11 @@ def build_exojax_emission_engines(
     }
 
 
+def _leaf_dict(values):
+    """Convert each value of a mapping to a working-precision leaf."""
+    return {key: as_float_leaf(value) for key, value in values.items()}
+
+
 class ExoJaxEmissionModel(AbstractPhysicalModel):
     """Thermal-emission planet model over ExoJAX's ``ArtEmisPure``.
 
@@ -289,8 +294,8 @@ class ExoJaxEmissionModel(AbstractPhysicalModel):
         return wavenumber_knots(self.nu_grid)
 
     cia: tuple[TabulatedCIA, ...] = ()
-    cia_vmr: dict[str, Array] = eqx.field(default_factory=dict)
-    mean_molecular_weight: float = 28.97
+    cia_vmr: dict[str, Array] = eqx.field(default_factory=dict, converter=_leaf_dict)
+    mean_molecular_weight: Array = eqx.field(default=28.97, converter=as_float_leaf)
 
     @classmethod
     def from_default_setup(

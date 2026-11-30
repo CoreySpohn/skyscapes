@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import equinox as eqx
 import jax.numpy as jnp
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 
 from .base import AbstractSurface
@@ -25,8 +26,8 @@ class WavelengthDependentSurface(AbstractSurface):
             shape; albedo is constant across the band".
     """
 
-    log_albedo: Array
-    spectrum: Array
+    log_albedo: Array = eqx.field(converter=as_float_leaf)
+    spectrum: Array = eqx.field(converter=as_float_leaf)
 
     def compute_refl(self, log_albedo_scalar: Array, n_nu: int) -> Array:
         """Return wavelength-dependent surface reflectivity.
@@ -56,7 +57,7 @@ class FlatSurface(AbstractSurface):
         log_albedo: Log10 surface albedo per planet, shape ``(K,)``.
     """
 
-    log_albedo: Array
+    log_albedo: Array = eqx.field(converter=as_float_leaf)
 
     def compute_refl(self, log_albedo_scalar: Array, n_nu: int) -> Array:
         """Return scalar albedo broadcast across the wavenumber grid.
@@ -87,9 +88,9 @@ class EmittingSurface(eqx.Module):
             emissivity used is ``emissivity[k] * spectrum``.
     """
 
-    temperature_K: Array
-    emissivity: Array
-    spectrum: Array
+    temperature_K: Array = eqx.field(converter=as_float_leaf)
+    emissivity: Array = eqx.field(converter=as_float_leaf)
+    spectrum: Array = eqx.field(converter=as_float_leaf)
 
     def compute_emissivity(self, k: int) -> Array:
         """Emissivity of planet ``k`` on the wavenumber grid, shape ``(n_nu,)``.

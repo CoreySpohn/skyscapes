@@ -1,7 +1,9 @@
 """Blackbody thermal emission: a planet that shines by its own temperature."""
 
+import equinox as eqx
 import jax.numpy as jnp
 from hwoutils.constants import Rearth2m, c, h, k_B, nm2um, pc2m, um2m
+from hwoutils.leaves import as_float_leaf
 from hwoutils.planck import planck_photon_radiance
 from jaxtyping import Array
 
@@ -38,7 +40,7 @@ class BlackbodyPhysicalModel(AbstractPhysicalModel):
         teff_K: Planet effective temperature [K], shape ``(K,)``.
     """
 
-    teff_K: Array
+    teff_K: Array = eqx.field(converter=as_float_leaf)
 
     def _photon_flux_density(
         self,

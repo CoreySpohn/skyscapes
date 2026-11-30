@@ -6,6 +6,7 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.conversions import arcsec_to_au
+from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import like
 from jaxtyping import Array
 from zodi.exozodi import MAG_1ZODI_V_ARCSEC2, MV_SUN, exozodi_flux_ratio_v
@@ -46,9 +47,11 @@ class AYOExozodi(AbstractDisk):
             :class:`~skyscapes.disk.AbstractDisk`.
     """
 
-    level_zodis: float | Array = 3.0
-    surface_brightness_mag_arcsec2: float | Array = MAG_1ZODI_V_ARCSEC2
-    flux_scale: Array = eqx.field(default=1.0, converter=jnp.asarray, kw_only=True)
+    level_zodis: Array = eqx.field(default=3.0, converter=as_float_leaf)
+    surface_brightness_mag_arcsec2: Array = eqx.field(
+        default=MAG_1ZODI_V_ARCSEC2, converter=as_float_leaf
+    )
+    flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
 
     def spectral_breaks_nm(self) -> np.ndarray:
         """The analytic flat-AB spectrum has no wavelength breaks.

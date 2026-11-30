@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.testing import ulps
 
 from skyscapes import AYOZodi, Scene
 from skyscapes.disk import AYOExozodi
@@ -98,7 +99,8 @@ def test_ayo_exozodi_units():
 def test_ayo_exozodi_projected_separation_law():
     """Check r^-2 with physical separation = distance_pc * angle_arcsec.
 
-    Exact powers of two set the ratios; 1e-12 allows JIT rounding.
+    Exact powers of two set the ratios; 1e-12 allows JIT rounding at float64
+    and float32 gets 32 ulps.
     """
     disk = AYOExozodi()
     distances = jnp.array([10.0, 20.0, 10.0, 20.0])
@@ -125,11 +127,12 @@ def test_ayo_exozodi_projected_separation_law():
         / (np.pi / (180 * 3600)) ** 2
     )
     expected = jnp.array([1.0, 0.25, 0.25, 1.0]) * base
+    rtol = max(1e-12, float(ulps(32, expected.dtype.type(1))))
     np.testing.assert_allclose(
-        jax.vmap(read)(distances, separations), expected, rtol=1e-12, atol=0
+        jax.vmap(read)(distances, separations), expected, rtol=rtol, atol=0
     )
     np.testing.assert_allclose(
-        jax.jit(jax.vmap(read))(distances, separations), expected, rtol=1e-12, atol=0
+        jax.jit(jax.vmap(read))(distances, separations), expected, rtol=rtol, atol=0
     )
 
 

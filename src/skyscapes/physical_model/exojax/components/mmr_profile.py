@@ -25,6 +25,7 @@ from abc import abstractmethod
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 
 
@@ -54,7 +55,7 @@ class ConstantMmr(AbstractMmrProfile):
         log_mmr: Log10 mass-mixing ratio, shape ``(K,)`` (per planet).
     """
 
-    log_mmr: Array
+    log_mmr: Array = eqx.field(converter=as_float_leaf)
 
     def evaluate(self, pressure: Array) -> Array:
         """Return ``10**log_mmr`` broadcast to ``pressure.shape``.
@@ -84,9 +85,9 @@ class StratosphericPeakMmr(AbstractMmrProfile):
         log_sigma_decades: Gaussian width in log10-pressure, ``(K,)``.
     """
 
-    log_peak_mmr: Array
-    log_peak_pressure_bar: Array
-    log_sigma_decades: Array
+    log_peak_mmr: Array = eqx.field(converter=as_float_leaf)
+    log_peak_pressure_bar: Array = eqx.field(converter=as_float_leaf)
+    log_sigma_decades: Array = eqx.field(converter=as_float_leaf)
 
     def evaluate(self, pressure: Array) -> Array:
         """Gaussian peak in log-pressure.

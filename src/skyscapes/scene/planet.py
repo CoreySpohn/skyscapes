@@ -4,6 +4,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 
 from .._flux_scale import check_flux_scale
@@ -26,9 +27,9 @@ class Planet(eqx.Module):
             finite, not positive.
     """
 
-    Rp_Rearth: Array = eqx.field(converter=jnp.asarray)
+    Rp_Rearth: Array = eqx.field(converter=as_float_leaf)
     physical_model: AbstractPhysicalModel
-    flux_scale: Array = eqx.field(converter=jnp.asarray)
+    flux_scale: Array = eqx.field(converter=as_float_leaf)
 
     def __init__(self, Rp_Rearth, physical_model, flux_scale=1.0):
         """Store radii and model; a scalar ``flux_scale`` broadcasts to the radii.
@@ -39,10 +40,11 @@ class Planet(eqx.Module):
             flux_scale: Dimensionless factor per planet on its contrast and
                 flux; a scalar broadcasts to the shape of ``Rp_Rearth``.
         """
-        self.Rp_Rearth = jnp.asarray(Rp_Rearth)
+        self.Rp_Rearth = as_float_leaf(Rp_Rearth)
         self.physical_model = physical_model
         self.flux_scale = jnp.broadcast_to(
-            jnp.asarray(flux_scale), jnp.shape(self.Rp_Rearth)
+            jnp.asarray(flux_scale, dtype=self.Rp_Rearth.dtype),
+            jnp.shape(self.Rp_Rearth),
         )
 
     def __check_init__(self):

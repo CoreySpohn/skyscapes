@@ -5,6 +5,7 @@ from __future__ import annotations
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 
 from .base import AbstractClouds, Contribution
@@ -46,8 +47,8 @@ class GrayCloud(AbstractClouds):
         log_sigma: Vertical-distribution width in log10(P) [dex].
     """
 
-    log_pressure_bar: Array
-    log_opt_depth: Array
+    log_pressure_bar: Array = eqx.field(converter=as_float_leaf)
+    log_opt_depth: Array = eqx.field(converter=as_float_leaf)
     ssa: float = eqx.field(static=True, default=DEFAULT_CLOUD_SSA)
     g: float = eqx.field(static=True, default=DEFAULT_CLOUD_ASYMMETRY_G)
     log_sigma: float = eqx.field(static=True, default=DEFAULT_CLOUD_LOG_SIGMA)

@@ -28,6 +28,7 @@ from exojax.database.hitran.api import MdbHitran
 from exojax.database.multimol import database_path_hitran12
 from exojax.opacity import OpaPremodit
 from exojax.opacity.opacont import OpaRayleigh
+from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import require_float64
 from jaxtyping import Array
 
@@ -68,7 +69,7 @@ class MolecularSpecies(eqx.Module):
     name: str = eqx.field(static=True)
     molmass: float = eqx.field(static=True)
     opa: Any = eqx.field(static=True)
-    rayleigh_xs: Array
+    rayleigh_xs: Array = eqx.field(converter=as_float_leaf)
 
 
 class BulkGasResidual(eqx.Module):
@@ -89,7 +90,7 @@ class BulkGasResidual(eqx.Module):
 
     name: str = eqx.field(static=True)
     molmass: float = eqx.field(static=True)
-    rayleigh_xs: Array
+    rayleigh_xs: Array = eqx.field(converter=as_float_leaf)
 
 
 # ---------------------------------------------------------------------------

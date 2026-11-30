@@ -30,6 +30,7 @@ import equinox as eqx
 import interpax
 import jax
 import jax.numpy as jnp
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 from zodi import AbstractDustAmplitude
@@ -38,6 +39,7 @@ from ._los import (
     los_integrate_scattered,
 )
 from ._parametric import AbstractParametricDisk
+from .amplitude import as_leaf_amplitude
 
 
 def henyey_greenstein(cos_phi: Array, g: Array) -> Array:
@@ -169,25 +171,27 @@ class GraterDisk(AbstractParametricDisk):
             no longer fittable. Leave False (default) to fit either.
     """
 
-    sma_AU: Array
-    alpha_in: Array
-    alpha_out: Array
-    ksi0_AU: Array
-    gamma: Array = eqx.field(kw_only=True)
-    beta: Array = eqx.field(kw_only=True)
-    rmin_AU: Array = eqx.field(kw_only=True)
-    rmax_AU: Array = eqx.field(kw_only=True)
+    sma_AU: Array = eqx.field(converter=as_float_leaf)
+    alpha_in: Array = eqx.field(converter=as_float_leaf)
+    alpha_out: Array = eqx.field(converter=as_float_leaf)
+    ksi0_AU: Array = eqx.field(converter=as_float_leaf)
+    gamma: Array = eqx.field(converter=as_float_leaf, kw_only=True)
+    beta: Array = eqx.field(converter=as_float_leaf, kw_only=True)
+    rmin_AU: Array = eqx.field(converter=as_float_leaf, kw_only=True)
+    rmax_AU: Array = eqx.field(converter=as_float_leaf, kw_only=True)
     wavelengths_nm: Knots = eqx.field(static=True, converter=as_knots, kw_only=True)
-    g_HG_grid: Array = eqx.field(kw_only=True)
-    Ag_grid: Array = eqx.field(kw_only=True)
+    g_HG_grid: Array = eqx.field(converter=as_float_leaf, kw_only=True)
+    Ag_grid: Array = eqx.field(converter=as_float_leaf, kw_only=True)
 
     profile_id: ClassVar[str] = "grater-1999"
-    amplitude: AbstractDustAmplitude = eqx.field(kw_only=True)
+    amplitude: AbstractDustAmplitude = eqx.field(
+        converter=as_leaf_amplitude, kw_only=True
+    )
     n_slices_los: int = eqx.field(static=True, kw_only=True)
-    flux_scale: Array = eqx.field(default=1.0, converter=jnp.asarray, kw_only=True)
+    flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
 
     cutoff_width_AU: Array = eqx.field(
-        default_factory=lambda: jnp.asarray(0.0), kw_only=True
+        default_factory=lambda: jnp.asarray(0.0), converter=as_float_leaf, kw_only=True
     )
     fixed_vertical_profile: bool = eqx.field(static=True, default=False, kw_only=True)
 

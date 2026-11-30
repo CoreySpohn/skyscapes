@@ -32,7 +32,9 @@ import jax
 import jax.numpy as jnp
 import priorities
 from hwoutils.constants import AU2m, G, G_si, Mearth2kg, Msun2kg, d2s, deg2rad
+from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import like
+from jaxtyping import Array
 from orbix.equations.orbit import state_vector_to_keplerian
 from orbix.system import FrameOrbit, IsotropicInclination, from_axis_angle, rotate
 
@@ -70,8 +72,8 @@ class PopulationConfig(eqx.Module):
     inclination_rad: priorities.AbstractDistribution | None = eqx.field(
         default_factory=lambda: priorities.Uniform(0.0, 5.0 * deg2rad)
     )
-    earth_candidate_probability: float = 1.0
-    mutual_hill_min: float = 6.0
+    earth_candidate_probability: Array = eqx.field(default=1.0, converter=as_float_leaf)
+    mutual_hill_min: Array = eqx.field(default=6.0, converter=as_float_leaf)
     max_planets: int = eqx.field(static=True, default=30)
     max_iterations: int = eqx.field(static=True, default=200)
     max_stalled: int = eqx.field(static=True, default=50)
@@ -511,13 +513,13 @@ class SkyElements(eqx.Module):
         period_d: Orbital period in days (planet mass included in the total mass).
     """
 
-    a_AU: jnp.ndarray
-    e: jnp.ndarray
-    i_rad: jnp.ndarray
-    W_rad: jnp.ndarray
-    w_rad: jnp.ndarray
-    M0_rad: jnp.ndarray
-    period_d: jnp.ndarray
+    a_AU: Array = eqx.field(converter=as_float_leaf)
+    e: Array = eqx.field(converter=as_float_leaf)
+    i_rad: Array = eqx.field(converter=as_float_leaf)
+    W_rad: Array = eqx.field(converter=as_float_leaf)
+    w_rad: Array = eqx.field(converter=as_float_leaf)
+    M0_rad: Array = eqx.field(converter=as_float_leaf)
+    period_d: Array = eqx.field(converter=as_float_leaf)
 
 
 def _sky_elements_one(

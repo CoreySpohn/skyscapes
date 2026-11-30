@@ -53,6 +53,7 @@ from typing import ClassVar
 import equinox as eqx
 import interpax
 import jax.numpy as jnp
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 from zodi import AbstractDustAmplitude
@@ -61,6 +62,7 @@ from ._los import (
     los_integrate_scattered,
 )
 from ._parametric import AbstractParametricDisk
+from .amplitude import as_leaf_amplitude
 from .grater import henyey_greenstein
 
 
@@ -209,26 +211,26 @@ class ExovistaParametricDisk(AbstractParametricDisk):
             ``amplitude.level``.
     """
 
-    r0_AU: Array
-    dror: Array
-    rinner_AU: Array
-    hor: Array
-    eta: Array
-    g0: Array
-    g1: Array
-    g2: Array
-    w0: Array
-    w1: Array
-    w2: Array
-    rmin_AU: Array
-    rmax_AU: Array
+    r0_AU: Array = eqx.field(converter=as_float_leaf)
+    dror: Array = eqx.field(converter=as_float_leaf)
+    rinner_AU: Array = eqx.field(converter=as_float_leaf)
+    hor: Array = eqx.field(converter=as_float_leaf)
+    eta: Array = eqx.field(converter=as_float_leaf)
+    g0: Array = eqx.field(converter=as_float_leaf)
+    g1: Array = eqx.field(converter=as_float_leaf)
+    g2: Array = eqx.field(converter=as_float_leaf)
+    w0: Array = eqx.field(converter=as_float_leaf)
+    w1: Array = eqx.field(converter=as_float_leaf)
+    w2: Array = eqx.field(converter=as_float_leaf)
+    rmin_AU: Array = eqx.field(converter=as_float_leaf)
+    rmax_AU: Array = eqx.field(converter=as_float_leaf)
     wavelengths_nm: Knots = eqx.field(static=True, converter=as_knots)
-    Ag_grid: Array
+    Ag_grid: Array = eqx.field(converter=as_float_leaf)
 
     profile_id: ClassVar[str] = "exovista-parametric"
-    amplitude: AbstractDustAmplitude
+    amplitude: AbstractDustAmplitude = eqx.field(converter=as_leaf_amplitude)
     n_slices_los: int = eqx.field(static=True)
-    flux_scale: Array = eqx.field(default=1.0, converter=jnp.asarray, kw_only=True)
+    flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
 
     def __check_init__(self):
         """Validate the static LOS settings."""

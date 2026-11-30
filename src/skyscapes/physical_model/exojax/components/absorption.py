@@ -9,7 +9,9 @@ its own.
 
 from __future__ import annotations
 
+import equinox as eqx
 import jax.numpy as jnp
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 
 from .base import AbstractAbsorption, Contribution
@@ -69,6 +71,11 @@ class Absorption(AbstractAbsorption):
         return Contribution(dtau_total=dtau, dtau_scatter=zeros, g_weighted_num=zeros)
 
 
+def _leaf_tuple(matrices):
+    """Convert each cross-section matrix to a working-precision leaf."""
+    return tuple(as_float_leaf(m) for m in matrices)
+
+
 class PrecomputedAbsorption(AbstractAbsorption):
     """Absorption with per-species ``xsmatrix`` precomputed at a fixed TP.
 
@@ -89,7 +96,7 @@ class PrecomputedAbsorption(AbstractAbsorption):
             absorbing species, each of shape ``(n_layers, n_nu)``.
     """
 
-    xsmatrix_per_species: tuple[Array, ...]
+    xsmatrix_per_species: tuple[Array, ...] = eqx.field(converter=_leaf_tuple)
 
     def compute(
         self,
