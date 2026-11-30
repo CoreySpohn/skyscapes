@@ -16,11 +16,11 @@ from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from optixstuff.spectral import Band, Quadrature, Resolution
 from orbix.observatory import (
-    AbstractObserver,
     GeocentricObserver,
     L2HaloObserver,
     parallax_factor_AU,
 )
+from orbix.testing import FixedObserver
 
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import (
@@ -119,29 +119,20 @@ def test_field_source_moves_by_its_own_minus_the_host_proper_motion():
     np.testing.assert_array_equal(np.asarray(offsets[:, 0, 0]), 0.0)
 
 
-class _FixedObserver(AbstractObserver):
-    """An observer held at one barycentric position, for hand-computed truths."""
-
-    position: jax.Array
-
-    def position_AU(self, epoch, time_d):
-        return jnp.broadcast_to(self.position, (*jnp.shape(time_d), 3))
-
-
 @vv.case("field-source-astrometry", "code-verification", srq="parallax sign")
 def test_field_source_at_infinity_shifts_toward_the_sun_side():
-    """Fails if the parallax has the wrong sign, uses the Sun, or mixes the axes.
+    """Fails if the parallax has the wrong sign or mixes the axes.
 
     Truth: host at ra = dec = 0, 10 pc (100 mas), no proper motion, source at
     infinity. For an observer at barycentric equatorial (0, Y, Z) the host
     is displaced by 100 mas * (-Y, -Z) while the source is not, so the source
     relative to the host is at +100 mas * (Y, Z) (east, north): an observer at
     exactly (0, 0.917, 0.398) AU gives (+91.7, +39.8) mas, to float round-off.
-    The Earth sits at +Y, +Z at the December solstice and at -Y, -Z at the June
-    solstice, so the geocentric shift has those signs.
+    The signs and size of the shift from the Earth's real position are
+    anchored in :func:`test_field_offsets_follow_the_observer`.
     """
     scene = _scene(field=_field(plx=0.0))
-    observer = _FixedObserver(jnp.array([0.0, 0.917, 0.398]))
+    observer = FixedObserver(jnp.array([0.0, 0.917, 0.398]))
     explicit = scene.field_offsets(jnp.zeros(1), observer)
     np.testing.assert_allclose(
         1e3 * np.asarray(explicit[:, 0, 0]),
@@ -149,34 +140,50 @@ def test_field_source_at_infinity_shifts_toward_the_sun_side():
         rtol=0,
         atol=roundoff(100.0, n_ops=8, dtype=explicit.dtype),
     )
-    days = jnp.asarray(scene.epoch.days(jd=_DECEMBER_SOLSTICE_JD))
-    december = scene.field_offsets(days[None], GEO)
-    assert float(december[0, 0, 0]) > 0 and float(december[1, 0, 0]) > 0
-    june = scene.field_offsets(days[None] + 182.625, GEO)
-    assert float(june[0, 0, 0]) < 0 and float(june[1, 0, 0]) < 0
 
 
+@vv.seam("orbix", "skyscapes")
 @vv.case("field-source-astrometry", "code-verification", srq="observer seam")
 def test_field_offsets_follow_the_observer():
-    """Fails if the field read ignores the observer it is given or needs none.
+    """Fails if the field read ignores the observer, misreads its scale or frame.
 
-    Truth: the scene reads the observer only through its parallax factor, so
-    the offsets seen from the L2 halo minus those seen from the Earth are
-    ``(plx_j - plx_host) * (P_L2 - P_geo)``, with ``P`` from
+    Truth, absolute: a 10 pc host (100 mas) at ra = dec = 0 and a zero-parallax
+    source, seen from the Earth at the solstices, where the sightline is
+    perpendicular to the Sun-Earth line (quadrature). The Earth is at
+    heliocentric ecliptic longitude 90 deg on 2000-12-21 and 270 deg half a
+    year later, at the distance ``1 - e cos M`` (e = 0.0167, mean anomaly M
+    -13.6 deg and +165.9 deg from the 2001-01-04 perihelion): 0.9838 and
+    1.0162 AU. Rotated by the obliquity (23.4393 deg) its equatorial position is
+    ``+-R (0, cos eps, sin eps)``, so the source sits at
+    ``+-100 mas R (cos eps, sin eps)`` (east, north) relative to the host:
+    (+90.26, +39.13) and (-93.23, -40.42) mas. Tolerance 1.1 mas, basis
+    literature: the barycentric observer adds the Sun's barycentric offset, at
+    most 0.0102 AU, about 2.2 solar radii (1.02 mas at 100 mas per AU; measured
+    0.5 mas here, and anchored against astropy in orbix), plus 0.02 mas for the
+    distance formula.
+    An ecliptic position read as equatorial (north 0), swapped axes, a sign
+    error or a unit slip each miss by more than 30 mas.
+
+    Truth, relative: the scene reads the observer only through its parallax
+    factor, so the offsets seen from the L2 halo minus those seen from the
+    Earth are ``(plx_j - plx_host) * (P_L2 - P_geo)``, with ``P`` from
     ``parallax_factor_AU`` of each observer's own position, to round-off of
-    the 100 mas terms. Physically, for a 10 pc host and a zero-parallax
-    source at quadrature (a sightline perpendicular to the Sun-Earth line, here
-    ra = dec = 0 at the solstices) the difference is the 0.008 to 0.013 AU
+    the 100 mas terms. Physically the difference is the 0.008 to 0.013 AU
     Earth-L2 distance times 100 mas: between 0.5 and 2.5 mas. A call without
     the observer is a TypeError.
     """
     scene = _scene(field=_field(plx=0.0))
     solstice = float(scene.epoch.days(jd=_DECEMBER_SOLSTICE_JD))
     times = jnp.asarray([solstice, solstice + 182.625])
+    eps = np.deg2rad(23.4393)
+    earth_AU = np.array([0.9838, -1.0162])
+    hand_mas = 100.0 * earth_AU[None, :] * np.array([[np.cos(eps)], [np.sin(eps)]])
+    geocentric = scene.field_offsets(times, GEO)
+    np.testing.assert_allclose(
+        1e3 * np.asarray(geocentric)[:, 0], hand_mas, rtol=0, atol=1.1
+    )
     halo = L2HaloObserver.from_default()
-    difference = np.asarray(
-        scene.field_offsets(times, halo) - scene.field_offsets(times, GEO)
-    )[:, 0]
+    difference = np.asarray(scene.field_offsets(times, halo) - geocentric)[:, 0]
     factors = [
         np.stack(parallax_factor_AU(0.0, 0.0, o.position_AU(scene.epoch, times)))
         for o in (halo, GEO)

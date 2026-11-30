@@ -940,6 +940,11 @@ class Scene(eqx.Module):
         tangent-plane form; ``ra_deg`` and ``dec_deg`` are the host's and shared
         by every source.
 
+        The observer's coverage is not checked here, so the read can run under
+        ``jit``: a tabulated observer (``orbix.observatory.PrecomputedObserver``)
+        gives NaN offsets at a time outside its table. Check concrete times on
+        the host first with ``observer.require_covers(self.epoch, time_d, ...)``.
+
         Args:
             time_d: Observation times, days from the scene epoch, scalar or ``(T,)``.
             observer: Trajectory of the telescope that sees the scene
@@ -972,7 +977,8 @@ class Scene(eqx.Module):
 
         The centre of a galaxy moves exactly as a field point source does
         (:meth:`field_offsets`), with the galaxy's own proper motion and
-        parallax, usually zero.
+        parallax, usually zero. The observer's coverage is not checked, as in
+        :meth:`field_offsets`.
 
         Args:
             time_d: Observation times, days from the scene epoch, scalar or ``(T,)``.
