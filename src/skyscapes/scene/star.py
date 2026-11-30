@@ -67,14 +67,15 @@ class AbstractStar(eqx.Module):
 
     Attributes:
         flux_scale: Dimensionless factor on all light from the star, default one.
-        apparent_spectrum: Class trait, True when the model returns the flux at
-            the observer whatever ``dist_pc`` it is given. A model that dilutes
-            its spectrum by ``dist_pc`` sets it False; a field source, whose
-            distance is not the host's, refuses such a model.
+        apparent_spectrum: Class trait every concrete star declares, True when
+            the model returns the flux at the observer whatever ``dist_pc`` it
+            is given and False when it dilutes its spectrum by ``dist_pc``; a
+            field source, whose distance is not the host's, refuses a False
+            model. It has no default, so a new model states which it is.
     """
 
     flux_scale: eqx.AbstractVar[Array]
-    apparent_spectrum: ClassVar[bool] = True
+    apparent_spectrum: eqx.AbstractClassVar[bool]
 
     def __check_init__(self):
         """Require a finite ``flux_scale``."""
@@ -208,11 +209,13 @@ class FlatStar(AbstractStar):
         fixed_diameter_arcsec: Angular diameter in arcseconds, default 0.0 (point star).
         flux_scale: Dimensionless factor on the flux, default one; see
             :class:`AbstractStar`.
+        apparent_spectrum: True; the stored flux is the flux at the observer.
     """
 
     flux_phot_per_nm_m2: Array = eqx.field(converter=as_float_leaf)
     fixed_diameter_arcsec: Array = eqx.field(default=0.0, converter=as_float_leaf)
     flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
+    apparent_spectrum: ClassVar[bool] = True
 
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
         """Return the stored apparent diameter in arcseconds, ignoring dist_pc.
@@ -352,6 +355,7 @@ class Star(AbstractStar):
         luminosity_Lsun: Stellar luminosity [solar luminosities].
         spots: Imported spot history, or None.
         sample_origin: First-sample offset of a shared-epoch import, or None.
+        apparent_spectrum: True; the table is the flux at the observer.
     """
 
     knots: Knots = eqx.field(static=True)
@@ -364,6 +368,7 @@ class Star(AbstractStar):
     _interpolation_method: str = eqx.field(static=True)
     _times_d: Array = eqx.field(converter=as_float_leaf)
     _flux_density_phot: Array = eqx.field(converter=as_float_leaf)
+    apparent_spectrum: ClassVar[bool] = True
 
     def __init__(
         self,
@@ -648,6 +653,8 @@ class _NodeStar(AbstractStar):
             of ``calibration_bands`` [ph s^-1 m^-2 nm^-1], shape ``(C,)``.
         calibration_bands: Static calibration bands, in the order of
             ``calibration``.
+        apparent_spectrum: True; the node values are the host star's flux at
+            the observer, whatever ``dist_pc`` is given.
     """
 
     values: Array
@@ -656,6 +663,7 @@ class _NodeStar(AbstractStar):
     flux_scale: Array
     calibration: Array = eqx.field(default_factory=lambda: jnp.zeros((0,)))
     calibration_bands: tuple = eqx.field(static=True, default=())
+    apparent_spectrum: ClassVar[bool] = True
 
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
         """Return the host star's apparent diameter, ignoring dist_pc.

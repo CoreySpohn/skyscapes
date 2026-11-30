@@ -981,8 +981,9 @@ class Scene(eqx.Module):
                 ``(T, 3)`` or ``(3,)``; None uses the Earth.
 
         Returns:
-            Centres [arcsec], shape ``(2, G, T)``; padded slots hold their stored
-            offsets, masked where they are read.
+            Centres [arcsec], shape ``(2, G, T)``. A padded slot moves as in
+            :meth:`field_offsets`, to ``-pm_host dt - plx_host P - reflex``
+            (finite), and is masked where it is read.
 
         Raises:
             ValueError: If the scene has no field galaxies, the sky frame has no
