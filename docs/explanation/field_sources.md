@@ -35,7 +35,8 @@ source's own amplitude is `spectrum.flux_scale`.
 Times are days from the scene epoch. With `dt` in Julian years, the host's
 proper motion `pm_host` and parallax `plx_host` (from the sky frame, whose
 `dist_pc` gives the parallax), and the observer's parallax factor `P(t)` in AU,
-the offset of a source relative to the host star is
+the projection on the sightline of the observer's position relative to the solar
+system barycentre, the offset of a source relative to the host star is
 
 ```text
 offset(t) = offset + (pm - pm_host) dt + (plx - plx_host) P(t) - reflex(t)
@@ -48,6 +49,13 @@ host proper motion and sky position (`pm_east_mas_per_yr=`,
 `pm_north_mas_per_yr=`, `ra_deg=`, `dec_deg=`); zero is a value to give, not a
 default. A galaxy's centre moves by exactly the same rule
 (`Scene.field_galaxy_offsets`).
+
+The observer is an argument, never part of the scene: `field_offsets(time_d,
+observer)` takes an `orbix.observatory.AbstractObserver`, such as
+`L2HaloObserver.from_default()` for a telescope at L2 or `GeocentricObserver()`
+for data taken from the Earth. The scene describes the sky; where it is seen from
+belongs to the observatory (`optixstuff.Observatory.observer`) or to the
+astrometric measurement.
 
 ## The spectrum is apparent
 
@@ -63,6 +71,7 @@ distance it would read is the host's.
 ```python
 import jax.numpy as jnp
 from hwoutils.epoch import Epoch
+from orbix.observatory import L2HaloObserver
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FieldGalaxies, FieldSources, FlatStar, Planet, Scene
 
@@ -108,11 +117,13 @@ scene = Scene.from_classical(
     field_sources=stars,
     field_galaxies=galaxies,
 )
-# Offsets of every slot after one year, shape (2, capacity, T).
-offsets = scene.field_offsets(jnp.array([0.0, 365.25]))
+# Offsets of every slot after one year, shape (2, capacity, T), seen from
+# a telescope on the L2 halo orbit.
+observer = L2HaloObserver.from_default()
+offsets = scene.field_offsets(jnp.array([0.0, 365.25]), observer)
 assert offsets.shape == (2, 4, 2)
 # A source at rest with the host's parallax moves by minus the host's motion.
-centres = scene.field_galaxy_offsets(jnp.array([0.0, 365.25]))
+centres = scene.field_galaxy_offsets(jnp.array([0.0, 365.25]), observer)
 assert centres.shape == (2, 1, 2)
 ```
 

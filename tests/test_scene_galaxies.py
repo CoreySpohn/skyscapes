@@ -15,6 +15,7 @@ from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from jax.scipy.special import gammainc
 from optixstuff.spectral import Band, Quadrature, Resolution
+from orbix.observatory import GeocentricObserver
 
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import (
@@ -31,6 +32,9 @@ PARALLAX_MAS = 1000.0 / DIST_PC
 # The exact b_1 solving gammainc(2, b) = 1/2, to the digits printed by an
 # independent root solve of the regularised incomplete gamma function.
 B_EXPONENTIAL = 1.6783469900166605
+
+
+GEO = GeocentricObserver()
 
 
 def _galaxies(*, east=0.0, north=0.0, radius=1.0, n=1.0, q=1.0, pa=0.0, flux=1.0, **kw):
@@ -223,12 +227,12 @@ def test_a_galaxy_centre_moves_exactly_like_a_field_point_source():
         pm=pm,
     )
     np.testing.assert_array_equal(
-        np.asarray(both.field_galaxy_offsets(times)),
-        np.asarray(both.field_offsets(times)),
+        np.asarray(both.field_galaxy_offsets(times, GEO)),
+        np.asarray(both.field_offsets(times, GEO)),
     )
     rest = _scene(
         galaxies=_galaxies(parallax_mas=[PARALLAX_MAS]), pm=pm
-    ).field_galaxy_offsets(jnp.array([0.0, 365.25]))
+    ).field_galaxy_offsets(jnp.array([0.0, 365.25]), GEO)
     moved = np.asarray(rest[:, 0, 1] - rest[:, 0, 0])
     np.testing.assert_allclose(
         moved,
@@ -290,9 +294,9 @@ def test_refusals_of_unphysical_profiles_and_batches():
             scene,
             None,
             is_leaf=lambda x: x is None,
-        ).field_galaxy_offsets(jnp.zeros(1))
+        ).field_galaxy_offsets(jnp.zeros(1), GEO)
     with pytest.raises(ValueError, match="no field galaxies"):
-        _scene().field_galaxy_offsets(jnp.zeros(1))
+        _scene().field_galaxy_offsets(jnp.zeros(1), GEO)
 
 
 def test_galaxy_leaves_are_live_under_jit_without_retrace():

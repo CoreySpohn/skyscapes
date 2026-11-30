@@ -922,13 +922,14 @@ class Scene(eqx.Module):
         eph = self.ephemeris(time_d) if ephemeris is None else ephemeris
         return jnp.stack(eph.offset_arcsec(0, "barycenter"), axis=0)
 
-    def field_offsets(self, time_d, *, ephemeris=None, observer_AU=None) -> Array:
+    def field_offsets(self, time_d, observer, *, ephemeris=None) -> Array:
         """Star-relative (east, north) offsets of the field sources [arcsec].
 
         ``time_d`` is days from the scene epoch. With ``dt`` in Julian years,
         the host's parallax ``plx_h``, the observer's parallax factor ``P`` in
-        AU (``SkyFrame.parallax_factor``) and the star's reflex about the system
-        barycentre, each source ``j`` is at::
+        AU (``SkyFrame.parallax_factor`` of the observer's barycentric position)
+        and the star's reflex about the system barycentre, each source ``j`` is
+        at::
 
             offset_j(t) = offset_j + (pm_j - pm_host) dt + (plx_j - plx_h) P(t)
                           - reflex(t)
@@ -941,10 +942,11 @@ class Scene(eqx.Module):
 
         Args:
             time_d: Observation times, days from the scene epoch, scalar or ``(T,)``.
+            observer: Trajectory of the telescope that sees the scene
+                (``orbix.observatory.AbstractObserver``). The scene does not
+                store it: it belongs to the observatory or the measurement.
             ephemeris: Optional ephemeris from :meth:`ephemeris` solved at these
                 dates; None solves it here.
-            observer_AU: Heliocentric equatorial observer position [AU], shape
-                ``(T, 3)`` or ``(3,)``; None uses the Earth.
 
         Returns:
             Offsets [arcsec], shape ``(2, F, T)``. These are what the sky shows
@@ -955,18 +957,17 @@ class Scene(eqx.Module):
             exactly zero light where it is read.
 
         Raises:
+            TypeError: If ``observer`` is not an ``AbstractObserver``.
             ValueError: If the scene has no field sources, the sky frame has no
                 proper motion, or the scene is unplaced.
         """
         if self.field_sources is None:
             raise ValueError("this scene has no field sources")
         return self._field_tracks(
-            self.field_sources, time_d, ephemeris=ephemeris, observer_AU=observer_AU
+            self.field_sources, time_d, observer, ephemeris=ephemeris
         )
 
-    def field_galaxy_offsets(
-        self, time_d, *, ephemeris=None, observer_AU=None
-    ) -> Array:
+    def field_galaxy_offsets(self, time_d, observer, *, ephemeris=None) -> Array:
         """Star-relative (east, north) centres of the field galaxies [arcsec].
 
         The centre of a galaxy moves exactly as a field point source does
@@ -975,10 +976,11 @@ class Scene(eqx.Module):
 
         Args:
             time_d: Observation times, days from the scene epoch, scalar or ``(T,)``.
+            observer: Trajectory of the telescope that sees the scene
+                (``orbix.observatory.AbstractObserver``). The scene does not
+                store it: it belongs to the observatory or the measurement.
             ephemeris: Optional ephemeris from :meth:`ephemeris` solved at these
                 dates; None solves it here.
-            observer_AU: Heliocentric equatorial observer position [AU], shape
-                ``(T, 3)`` or ``(3,)``; None uses the Earth.
 
         Returns:
             Centres [arcsec], shape ``(2, G, T)``. A padded slot moves as in
@@ -986,13 +988,14 @@ class Scene(eqx.Module):
             (finite), and is masked where it is read.
 
         Raises:
+            TypeError: If ``observer`` is not an ``AbstractObserver``.
             ValueError: If the scene has no field galaxies, the sky frame has no
                 proper motion, or the scene is unplaced.
         """
         if self.field_galaxies is None:
             raise ValueError("this scene has no field galaxies")
         return self._field_tracks(
-            self.field_galaxies, time_d, ephemeris=ephemeris, observer_AU=observer_AU
+            self.field_galaxies, time_d, observer, ephemeris=ephemeris
         )
 
     def field_galaxy_radiance(self, flux, centres_arcsec, *, grid):
@@ -1044,7 +1047,7 @@ class Scene(eqx.Module):
         scaled = jnp.einsum("g,g,gyx->yx", flux, factor, density)
         return radiance_image(scaled, grid)
 
-    def _field_tracks(self, field, time_d, *, ephemeris, observer_AU) -> Array:
+    def _field_tracks(self, field, time_d, observer, *, ephemeris) -> Array:
         """Offsets ``(2, F, T)`` of any stacked group with the field leaves."""
         frame = self.sky_frame
         if frame.pm_east_mas_per_yr is None:
@@ -1059,7 +1062,7 @@ class Scene(eqx.Module):
                 "has no sky position; build it with ra_deg= and dec_deg="
             )
         time = jnp.atleast_1d(jnp.asarray(time_d))
-        east_au, north_au = frame.parallax_factor(time, observer_AU=observer_AU)
+        east_au, north_au = frame.parallax_factor(time, observer)
         reflex = self.star_reflex(time, ephemeris=ephemeris)
         dt = days_to_years(time)
         dplx = field.parallax_mas[:, None] - frame.parallax_mas

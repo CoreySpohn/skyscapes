@@ -141,7 +141,7 @@ Leinert paper.
 
 ## Why the 3D solar elongation is not the Leinert input
 
-The observatory also exposes `ObservatoryL2Halo.solar_elongation_deg`, which
+The observatory also exposes `L2HaloObserver.solar_elongation_deg`, which
 returns the great-circle angular distance between the Sun and the target
 as seen from the observer. That quantity is what telescope field-of-regard
 keep-out logic actually wants, but it is not the Leinert table input.
@@ -201,7 +201,7 @@ keepout geometry must decide whether the target can be observed.
 The `coronagraphoto` doc *Simulating zodi with a telescope orbit* shows
 how to thread these two angles through the per-frame detector
 simulation. {func}`orbix.observatory.ecliptic_pointing` documents the sky geometry
-used above, and {class}`orbix.observatory.ObservatoryL2Halo` the L2 halo
+used above, and {class}`orbix.observatory.L2HaloObserver` the L2 halo
 orbit.
 [Leinert+1998 A&A] contains the original tabulation, and the EXOSIMS
 documentation provides an equivalent description of the table indexing

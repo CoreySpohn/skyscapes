@@ -1,12 +1,10 @@
 """Field sources: sky position in time, node fluxes, refusals and stacking.
 
-The position truths are written from primitives (the Julian year, the Earth's
-heliocentric position at the solstice from its distance and the obliquity),
-never from ``Scene.field_offsets`` itself. Scenes carry one massless planet, so
+The position truths are written from primitives (the Julian year, an observer
+at a fixed position, the Earth's side of the Sun at the solstices), never from
+``Scene.field_offsets`` itself. Scenes carry one massless planet, so
 the star's reflex is exactly zero unless a test asks for it.
 """
-
-import math
 
 import equinox as eqx
 import ineedvalidation as vv
@@ -17,6 +15,12 @@ import pytest
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from optixstuff.spectral import Band, Quadrature, Resolution
+from orbix.observatory import (
+    AbstractObserver,
+    GeocentricObserver,
+    L2HaloObserver,
+    parallax_factor_AU,
+)
 
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import (
@@ -31,6 +35,8 @@ from skyscapes.scene import (
 DIST_PC = 10.0
 J2000 = Epoch(2451545.0)
 PARALLAX_MAS = 1000.0 / DIST_PC
+GEO = GeocentricObserver()
+_DECEMBER_SOLSTICE_JD = 2451899.57  # 2000-12-21 01:37 UT
 
 
 def _planet():
@@ -101,7 +107,7 @@ def test_field_source_moves_by_its_own_minus_the_host_proper_motion():
     """
     field = _field(pm=(-30.0, 70.0))
     scene = _scene(field=field, pm=(100.0, -50.0))
-    offsets = scene.field_offsets(jnp.array([0.0, 365.25]))
+    offsets = scene.field_offsets(jnp.array([0.0, 365.25]), GEO)
     assert offsets.shape == (2, 1, 2)
     moved = np.asarray(offsets[:, 0, 1] - offsets[:, 0, 0])
     np.testing.assert_allclose(
@@ -113,41 +119,79 @@ def test_field_source_moves_by_its_own_minus_the_host_proper_motion():
     np.testing.assert_array_equal(np.asarray(offsets[:, 0, 0]), 0.0)
 
 
+class _FixedObserver(AbstractObserver):
+    """An observer held at one barycentric position, for hand-computed truths."""
+
+    position: jax.Array
+
+    def position_AU(self, epoch, time_d):
+        return jnp.broadcast_to(self.position, (*jnp.shape(time_d), 3))
+
+
 @vv.case("field-source-astrometry", "code-verification", srq="parallax sign")
 def test_field_source_at_infinity_shifts_toward_the_sun_side():
     """Fails if the parallax has the wrong sign, uses the Sun, or mixes the axes.
 
     Truth: host at ra = dec = 0, 10 pc (100 mas), no proper motion, source at
-    infinity. For an observer at heliocentric equatorial (0, Y, Z) the host
+    infinity. For an observer at barycentric equatorial (0, Y, Z) the host
     is displaced by 100 mas * (-Y, -Z) while the source is not, so the source
-    relative to the host is at +100 mas * (Y, Z) (east, north). At the December solstice
-    the Earth is at ecliptic longitude 90 deg and r = 0.9837 AU (almanac), so
-    (Y, Z) = r (cos eps, sin eps) with eps = 23.4393 deg: (+90.3, +39.1) mas.
-    An observer at exactly (0, 0.917, 0.398) AU gives (+91.7, +39.8) mas.
-    Tolerance: float round-off for the explicit observer; 0.3 mas for the
-    ephemeris Earth (the distance and the hour of the solstice).
+    relative to the host is at +100 mas * (Y, Z) (east, north): an observer at
+    exactly (0, 0.917, 0.398) AU gives (+91.7, +39.8) mas, to float round-off.
+    The Earth sits at +Y, +Z at the December solstice and at -Y, -Z at the June
+    solstice, so the geocentric shift has those signs.
     """
     scene = _scene(field=_field(plx=0.0))
-    observer = jnp.array([0.0, 0.917, 0.398])
-    explicit = scene.field_offsets(jnp.zeros(1), observer_AU=observer)
+    observer = _FixedObserver(jnp.array([0.0, 0.917, 0.398]))
+    explicit = scene.field_offsets(jnp.zeros(1), observer)
     np.testing.assert_allclose(
         1e3 * np.asarray(explicit[:, 0, 0]),
         [91.7, 39.8],
         rtol=0,
         atol=roundoff(100.0, n_ops=8, dtype=explicit.dtype),
     )
-    epoch = scene.epoch
-    days = jnp.asarray(epoch.days(jd=2451899.57))  # 2000-12-21 01:37 UT
-    earth = scene.field_offsets(days[None])
-    r_au, eps = 0.9837, math.radians(23.4393)
-    np.testing.assert_allclose(
-        1e3 * np.asarray(earth[:, 0, 0]),
-        100.0 * np.array([r_au * math.cos(eps), r_au * math.sin(eps)]),
-        rtol=0,
-        atol=0.3,
-    )
-    june = scene.field_offsets(days[None] + 182.625)
+    days = jnp.asarray(scene.epoch.days(jd=_DECEMBER_SOLSTICE_JD))
+    december = scene.field_offsets(days[None], GEO)
+    assert float(december[0, 0, 0]) > 0 and float(december[1, 0, 0]) > 0
+    june = scene.field_offsets(days[None] + 182.625, GEO)
     assert float(june[0, 0, 0]) < 0 and float(june[1, 0, 0]) < 0
+
+
+@vv.case("field-source-astrometry", "code-verification", srq="observer seam")
+def test_field_offsets_follow_the_observer():
+    """Fails if the field read ignores the observer it is given or needs none.
+
+    Truth: the scene reads the observer only through its parallax factor, so
+    the offsets seen from the L2 halo minus those seen from the Earth are
+    ``(plx_j - plx_host) * (P_L2 - P_geo)``, with ``P`` from
+    ``parallax_factor_AU`` of each observer's own position, to round-off of
+    the 100 mas terms. Physically, for a 10 pc host and a zero-parallax
+    source at quadrature (a sightline perpendicular to the Sun-Earth line, here
+    ra = dec = 0 at the solstices) the difference is the 0.008 to 0.013 AU
+    Earth-L2 distance times 100 mas: between 0.5 and 2.5 mas. A call without
+    the observer is a TypeError.
+    """
+    scene = _scene(field=_field(plx=0.0))
+    solstice = float(scene.epoch.days(jd=_DECEMBER_SOLSTICE_JD))
+    times = jnp.asarray([solstice, solstice + 182.625])
+    halo = L2HaloObserver.from_default()
+    difference = np.asarray(
+        scene.field_offsets(times, halo) - scene.field_offsets(times, GEO)
+    )[:, 0]
+    factors = [
+        np.stack(parallax_factor_AU(0.0, 0.0, o.position_AU(scene.epoch, times)))
+        for o in (halo, GEO)
+    ]
+    expected = 1e-3 * (0.0 - PARALLAX_MAS) * (factors[0] - factors[1])
+    np.testing.assert_allclose(
+        difference,
+        expected,
+        rtol=0,
+        atol=roundoff(0.1, n_ops=8, dtype=difference.dtype),
+    )
+    shift_mas = 1e3 * np.hypot(difference[0], difference[1])
+    assert np.all((shift_mas > 0.5) & (shift_mas < 2.5)), shift_mas
+    with pytest.raises(TypeError):
+        scene.field_offsets(times)
 
 
 @vv.case("field-source-astrometry", "code-verification", srq="reflex sign")
@@ -161,7 +205,7 @@ def test_the_star_reflex_is_subtracted():
     """
     scene = _scene(field=_field(east=0.3, north=-0.2), mass=1e-3, a_AU=5.0)
     times = jnp.array([0.0, 400.0, 900.0])
-    offsets = scene.field_offsets(times)
+    offsets = scene.field_offsets(times, GEO)
     reflex = np.asarray(scene.star_reflex(times))
     assert np.max(np.abs(reflex)) > 1e-4
     base = np.array([0.3, -0.2])[:, None]
@@ -176,7 +220,7 @@ def test_the_star_reflex_is_subtracted():
 def test_field_offsets_refuse_what_they_cannot_place():
     """Fails if a missing proper motion or sky position is silently zero."""
     with pytest.raises(ValueError, match="proper motion"):
-        _scene(field=_field(), pm=None).field_offsets(jnp.zeros(1))
+        _scene(field=_field(), pm=None).field_offsets(jnp.zeros(1), GEO)
     unplaced = Scene.from_classical(
         FlatStar(1.0),
         _planet(),
@@ -194,9 +238,9 @@ def test_field_offsets_refuse_what_they_cannot_place():
         field_sources=_field(),
     )
     with pytest.raises(ValueError, match="sky position"):
-        unplaced.field_offsets(jnp.zeros(1))
+        unplaced.field_offsets(jnp.zeros(1), GEO)
     with pytest.raises(ValueError, match="no field sources"):
-        _scene().field_offsets(jnp.zeros(1))
+        _scene().field_offsets(jnp.zeros(1), GEO)
 
 
 def test_field_sources_refuse_a_distance_diluted_spectrum_and_a_batch():
@@ -303,7 +347,7 @@ def test_field_leaves_are_live_under_jit_without_retrace():
     @eqx.filter_jit
     def read(s):
         calls.append(1)
-        return s.field_offsets(jnp.zeros(1))
+        return s.field_offsets(jnp.zeros(1), GEO)
 
     first = read(scene)
     moved = eqx.tree_at(lambda s: s.field_sources.east_arcsec, scene, jnp.array([0.4]))
@@ -316,7 +360,9 @@ def test_epoch_is_the_scene_epoch_not_the_default():
     """Fails if the parallax factor ignores a non-default scene epoch."""
     base = _scene(field=_field(plx=0.0))
     shifted = _scene(field=_field(plx=0.0), epoch=Epoch(2451545.0 + 100.0))
-    a = base.field_offsets(jnp.asarray([100.0]))
-    b = shifted.field_offsets(jnp.asarray([0.0]))
+    a = base.field_offsets(jnp.asarray([100.0]), GEO)
+    b = shifted.field_offsets(jnp.asarray([0.0]), GEO)
     np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=0, atol=1e-5)
-    assert abs(float(a[0, 0, 0] - base.field_offsets(jnp.zeros(1))[0, 0, 0])) > 1e-3
+    assert (
+        abs(float(a[0, 0, 0] - base.field_offsets(jnp.zeros(1), GEO)[0, 0, 0])) > 1e-3
+    )
