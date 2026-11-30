@@ -447,6 +447,20 @@ def get_earth_like_planet_indices(fits_file: str) -> list[int]:
         return _earth_like_planet_indices_from_hdul(hdul)
 
 
+class _DefaultZodi:
+    """Marker for the default local zodi, built when ``from_exovista`` runs.
+
+    A default instance built at import would keep the precision of the import
+    and mix with a scene loaded after the precision flag changes.
+    """
+
+    def __repr__(self) -> str:
+        return "AYOZodi()"
+
+
+_DEFAULT_ZODI = _DefaultZodi()
+
+
 def from_exovista(
     fits_file: str,
     planet_indices: Sequence[int] | None = None,
@@ -455,7 +469,7 @@ def from_exovista(
     *,
     planet_spectra: Literal["auto", "time", "phase"] = "auto",
     epoch: Epoch | None = None,
-    local_zodi: AbstractLocalZodi | None = AYOZodi(),  # noqa: B008
+    local_zodi: AbstractLocalZodi | _DefaultZodi | None = _DEFAULT_ZODI,
 ) -> Scene:
     """Load an ExoVista FITS file into a ``Scene``.
 
@@ -498,8 +512,9 @@ def from_exovista(
             the first stellar timestamp. Pass a shared epoch to place several
             scenes on one clock.
         local_zodi: Local zodi model stored on the scene. The default is
-            :class:`~skyscapes.scene.AYOZodi` (22 mag per square arcsecond); ``None``
-            stores no zodi.
+            :class:`~skyscapes.scene.AYOZodi` (22 mag per square arcsecond), built
+            at each call so it takes the precision of the scene; ``None`` stores
+            no zodi.
 
     Returns:
         ``Scene`` with star, planets (tuple), disk, and midplane metadata.
@@ -568,6 +583,8 @@ def from_exovista(
         )
         disk = _load_disk(hdul, disk_ext) if load_disk else None
 
+    if isinstance(local_zodi, _DefaultZodi):
+        local_zodi = AYOZodi()
     dtype = float_dtype()
     if any(is_traced(x) for x in jax.tree.leaves((star, local_zodi))):
         raise ValueError("Load the ExoVista file outside JAX transformations.")

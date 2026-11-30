@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from astropy.io import fits
 from hwoutils.epoch import Epoch
+from hwoutils.precision import precision_of
 
 from skyscapes.disk import ExovistaDisk
 from skyscapes.io import (
@@ -93,6 +95,19 @@ def test_from_exovista_zodi_default_custom_and_none(fits_fixture):
     )
     assert default.disk is None
     assert isinstance(from_exovista(fits_fixture).disk, ExovistaDisk)
+
+
+@pytest.mark.float32_only(reason="needs float64 off at import and on at the call")
+def test_from_exovista_default_zodi_takes_the_precision_of_the_call(fits_fixture):
+    """Fails if the default local zodi is built once, at import.
+
+    Truth: the precision contract, under which a scene loaded with float64
+    enabled holds float64 leaves only. A default built at import in float32
+    mixes with the float64 scene and ``precision_of`` raises. Exact: dtypes.
+    """
+    with jax.enable_x64(True):
+        scene = from_exovista(fits_fixture, load_disk=False)
+        assert precision_of(scene) == np.float64
 
 
 def test_from_exovista_only_earths_filters(fits_fixture):
