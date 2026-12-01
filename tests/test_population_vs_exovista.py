@@ -123,16 +123,32 @@ def test_grid_equals_the_exovista_occurrence_grid():
     """The vendored tables rebuild ExoVista's occurrence grid cell for cell.
 
     Fails if the table build departs from the generator's convolution or bin edges.
+    Basis: floating-point. The two builds convolve in a different order, which
+    moves the float64 rate by up to 66 float64 epsilons (measured), so the rate
+    allows 256 float64 epsilons relative and the same of the grid peak absolute
+    (the near-empty tail cells). The bin edges differ by up to 8 float64 epsilons
+    (measured) and allow 32. The tables are stored at the model precision, so each
+    comparison also allows one epsilon of the stored dtype.
     """
     from exovista.generate_planets import load_occurrence_rates
 
     rate, m_edge, _, a_edge, *_ = load_occurrence_rates(usebins=True)
     occurrence = load_occurrence_table()
-    np.testing.assert_allclose(np.asarray(occurrence.rate), rate, rtol=0, atol=1e-15)
+    stored = np.asarray(occurrence.rate)
+    build = 256 * float(np.finfo(np.float64).eps)
     np.testing.assert_allclose(
-        np.asarray(occurrence.mass_edges_Mearth), m_edge, rtol=1e-14
+        stored,
+        rate,
+        rtol=float(np.finfo(stored.dtype).eps) + build,
+        atol=build * float(np.abs(rate).max()),
     )
-    np.testing.assert_allclose(np.asarray(occurrence.a_edges_AU), a_edge, rtol=1e-14)
+    for got, want in (
+        (occurrence.mass_edges_Mearth, m_edge),
+        (occurrence.a_edges_AU, a_edge),
+    ):
+        got = np.asarray(got)
+        edge = float(np.finfo(got.dtype).eps) + 32 * float(np.finfo(np.float64).eps)
+        np.testing.assert_allclose(got, want, rtol=edge)
 
 
 def test_distributions_match_the_exovista_generator(exovista_worlds, drawn):
