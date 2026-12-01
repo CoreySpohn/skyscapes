@@ -15,9 +15,10 @@ from hwoutils.constants import G, Msun2kg
 from hwoutils.conversions import contrast_to_delta_mag, days_to_years, mas_to_arcsec
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import as_float_leaf, is_concrete, is_traced
-from hwoutils.precision import like
+from hwoutils.precision import host_build, like
 from jaxtyping import Array, ArrayLike
 from optixstuff.spectral import Quadrature, Resolution, spectral_breaks
+from orbix.equations import state_vector_to_keplerian
 from orbix.kepler import Markley
 from orbix.system import Body, Ephemeris, SkyFrame
 from orbix.system import System as DynamicsSystem
@@ -67,16 +68,25 @@ def _state_a_e(position_AU, velocity_AU_per_d, mu_AU3_per_d2):
             for each planet.
 
     Returns:
-        Semimajor axes from vis-viva and norms of the eccentricity vectors.
+        Semimajor axes and eccentricities from the orbix state-vector conversion.
     """
-    r = np.asarray(position_AU, dtype=np.float64)
-    v = np.asarray(velocity_AU_per_d, dtype=np.float64)
-    mu = np.asarray(mu_AU3_per_d2, dtype=np.float64)
-    radius = np.linalg.norm(r, axis=-1)
-    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        a = 1.0 / (2.0 / radius - np.sum(v * v, axis=-1) / mu)
-        e_vec = np.cross(v, np.cross(r, v)) / mu[..., None] - r / radius[..., None]
-    return a, np.linalg.norm(e_vec, axis=-1)
+
+    def build(r, v, mu):
+        shape = r.shape[:-1]
+        a, e, *_ = jax.vmap(state_vector_to_keplerian)(
+            jnp.asarray(r).reshape(-1, 3),
+            jnp.asarray(v).reshape(-1, 3),
+            jnp.asarray(np.broadcast_to(mu, shape)).reshape(-1),
+        )
+        return np.asarray(a).reshape(shape), np.asarray(e).reshape(shape)
+
+    return host_build(
+        build,
+        np.asarray(position_AU, dtype=np.float64),
+        np.asarray(velocity_AU_per_d, dtype=np.float64),
+        np.asarray(mu_AU3_per_d2, dtype=np.float64),
+        what="osculating elements",
+    )
 
 
 def _batch_method(method):

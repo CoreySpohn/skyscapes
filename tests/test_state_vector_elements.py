@@ -1,4 +1,4 @@
-"""The NumPy vis-viva helpers agree with the orbix state-vector conversion."""
+"""The population vis-viva form agrees with the orbix state-vector conversion."""
 
 import jax
 import jax.numpy as jnp
@@ -18,8 +18,10 @@ _ORBITS = [
     (1.0, 0.9),
 ]
 _MEAN_ANOMALIES = (0.3, 2.0, 4.5)
-# Observed on this set: semimajor axis within 6 ULP, eccentricity within
-# 2.3e-16 absolute (an ULP of a tiny eccentricity is not a useful scale).
+# The scene path calls the orbix function itself. The population form differs
+# from it only by formula-order round-off: observed within 6 ULP in a. The
+# eccentricity difference is 2.3e-16 absolute (an ULP of a tiny eccentricity is
+# not a useful scale).
 _A_ULPS = 8
 _E_ABS = 1e-15
 
@@ -51,7 +53,7 @@ def _population_a(position, velocity, mu):
     return 1 / energy
 
 
-def test_vis_viva_copies_match_orbix_state_vector_elements():
+def test_scene_and_population_semimajor_axes_match_orbix():
     position, velocity = _states()
     mu = np.full(len(position), _MU)
     scene_a, scene_e = _state_a_e(position, velocity, mu)

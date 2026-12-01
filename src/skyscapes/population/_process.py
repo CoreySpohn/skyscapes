@@ -722,6 +722,8 @@ class OccurrencePopulation(eqx.Module):
         def one(scene, lum):
             r, v, mass_sun = _relative_orbits(scene)
             mu = GM_SUN_AU3_PER_D2 * (scene.star_mass_Msun + mass_sun)
+            # Vis-viva a; orbix state_vector_to_keplerian is the reference, see
+            # tests/test_state_vector_elements.py.
             energy = 2 / jnp.linalg.norm(r, axis=-1) - jnp.sum(v * v, axis=-1) / mu
             bound = scene.valid & (energy > 0) & (mass_sun > 0)
             a = 1 / jnp.where(bound, energy, jnp.ones_like(energy))
