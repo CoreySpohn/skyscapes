@@ -25,10 +25,10 @@ TIMES = np.linspace(0.0, 730.0, 16)
 
 
 def _elements(count, seed):
-    """Host elements of ``count`` planets, sorted by semi-major axis."""
+    """Host elements of ``count`` planets, in random semi-major axis order."""
     rng = np.random.default_rng(seed)
     return dict(
-        a_AU=np.sort(rng.uniform(0.3, 8.0, count)),
+        a_AU=rng.uniform(0.3, 8.0, count),
         e=rng.uniform(0.0, 0.3, count),
         i_rad=rng.uniform(0.0, 3.0, count),
         W_rad=rng.uniform(0.0, 6.0, count),
@@ -39,7 +39,11 @@ def _elements(count, seed):
 
 
 def _scene(count, capacity, seed=0, **overrides):
-    """A scene of ``count`` planets padded to ``capacity`` slots."""
+    """A scene of ``count`` planets padded to ``capacity`` slots.
+
+    Follows the ``Scene.from_classical`` docstring recipe literally: default
+    ``order``, host-padded elements, ``valid`` marking the real slots.
+    """
     elements = {**_elements(count, seed), **overrides}
     extra = capacity - count
 
@@ -66,7 +70,6 @@ def _scene(count, capacity, seed=0, **overrides):
         w_rad=pad("w_rad", 0.0),
         M0_rad=pad("M0_rad", 0.0),
         epoch_d=jnp.zeros(capacity),
-        order=tuple(range(capacity)),
         valid=np.arange(capacity) < count,
     )
 
@@ -83,6 +86,24 @@ def test_padded_real_lanes_match_unpadded_bits(count):
         plain = np.asarray(_scene(count, count).positions(TIMES))
         padded = np.asarray(_scene(count, 8).positions(TIMES))
     np.testing.assert_array_equal(padded[:, :count], plain)
+
+
+def test_from_scenes_pads_one_scene_to_capacity():
+    """Fails if ``from_scenes([scene], capacity=K)`` stops padding one scene.
+
+    The padded batch of one keeps the real positions of the unpadded scene
+    bitwise (eagerly) and puts the padded slots last. The planets are listed
+    inner to outer, the order ``from_scenes`` returns them in.
+    """
+    count, capacity = 4, 7
+    a_AU = np.sort(_elements(count, 0)["a_AU"])
+    with jax.disable_jit():
+        scene = _scene(count, count, a_AU=a_AU)
+        plain = np.asarray(scene.positions(TIMES))
+        padded = Scene.from_scenes([scene], capacity=capacity)
+        out = np.asarray(padded.positions(TIMES))
+    assert out.shape == (1, 2, capacity, len(TIMES))
+    np.testing.assert_array_equal(out[0, :, :count], plain)
 
 
 def test_padded_real_lanes_match_unpadded_compiled():
@@ -134,9 +155,10 @@ def test_padded_lanes_have_finite_gradients():
     assert np.isfinite(float(value))
     for name, g in grads.items():
         assert np.all(np.isfinite(np.asarray(g))), name
-    # Real planets still respond; padded slots are inert.
+    # Real planets still respond; padded slots are inert for every input.
     assert np.any(np.asarray(grads["a_AU"])[:count] != 0.0)
-    np.testing.assert_array_equal(np.asarray(grads["a_AU"])[count:], 0.0)
+    for name, g in grads.items():
+        np.testing.assert_array_equal(np.asarray(g)[count:], 0.0, err_msg=name)
 
 
 class _CompileLog(logging.Handler):
@@ -180,3 +202,10 @@ def test_one_solve_compile_across_planet_counts():
     padded = _solve_compiles([_scene(k, 19, seed=k) for k in counts])
     assert plain == len(counts)
     assert padded == 1
+
+
+def test_from_scenes_capacity_compiles_one_solve():
+    """Fails if padding with ``from_scenes`` compiles per planet count."""
+    counts = (7, 8, 9)
+    builds = [Scene.from_scenes([_scene(k, k, seed=k)], capacity=23) for k in counts]
+    assert _solve_compiles(builds) == 1
