@@ -273,6 +273,73 @@ def _sample_types(key, types, config, a_scaled, radius, present):
     return type_index
 
 
+_OFFER_STEPS = (4, 16, 64)
+
+
+def _first_in_bin(sort_key, per_bin_count, n_take, bin_entry, big):
+    """Mark the first ``n_take[bin]`` entries of each bin by ``(sort_key, index)``.
+
+    ``sort_key`` is ``[n_cells, n_stars]`` with every key of bin ``b`` inside
+    ``[b, b + 0.5]`` and unused entries set to ``big``; ``per_bin_count`` counts
+    the entries of each bin that hold a real key. Equal keys are ordered by flat
+    index (cell, then star), the order of a stable full sort.
+
+    The selection per bin is small, so each cell offers only its ``k`` smallest
+    entries and the offers are ranked instead of every entry. The result is
+    exact when no cell has all ``k`` offers inside the selection: an entry that
+    was not offered then sits behind an offer that already ranks past the
+    selection, and every offered entry is ranked against all that beats it.
+    Otherwise the next, larger ``k`` is tried, and the last resort is the full
+    stable sort. ``top_k`` keeps the lower index first among equal keys and the
+    offer sort is stable, which keeps the tie order.
+    """
+    dtype = sort_key.dtype
+    n_bins = n_take.shape[0]
+    n_cells, n_stars = sort_key.shape
+
+    def offers(k):
+        negated, star = jax.lax.top_k(-sort_key, k)
+        offer = -negated
+        offer_bin = jnp.broadcast_to(bin_entry[:, :1], offer.shape)
+        valid = offer < big
+        order = jnp.argsort(offer.ravel())
+        position = (
+            jnp.zeros(offer.size, dtype=dtype)
+            .at[order]
+            .set(jnp.arange(offer.size, dtype=dtype))
+        )
+        n_valid = jax.ops.segment_sum(
+            valid.astype(dtype).ravel(), offer_bin.ravel(), n_bins
+        )
+        rank = (
+            position.reshape(offer.shape) - (jnp.cumsum(n_valid) - n_valid)[offer_bin]
+        )
+        chosen = valid & (rank < n_take[offer_bin])
+        saturated = chosen[:, -1]
+        cell = jnp.broadcast_to(jnp.arange(n_cells)[:, None], offer.shape)
+        marked = jnp.zeros(sort_key.shape, bool).at[cell, star].set(chosen)
+        return marked, ~jnp.any(saturated)
+
+    def full():
+        first = jnp.cumsum(per_bin_count) - per_bin_count
+        order = jnp.argsort(sort_key.ravel())
+        position = (
+            jnp.zeros(sort_key.size, dtype=dtype)
+            .at[order]
+            .set(jnp.arange(sort_key.size, dtype=dtype))
+        )
+        rank = position.reshape(sort_key.shape) - first[bin_entry]
+        return rank < n_take[bin_entry]
+
+    def attempt(steps):
+        if not steps or steps[0] >= n_stars:
+            return full()
+        marked, exact = offers(steps[0])
+        return jax.lax.cond(exact, lambda: marked, lambda: attempt(steps[1:]))
+
+    return attempt(_OFFER_STEPS)
+
+
 def draw_population(key, occurrence, types, luminosity_Lsun, mass_Msun, config=None):
     """Draw one world's planets for the stars with the given luminosities and masses.
 
@@ -340,25 +407,14 @@ def draw_population(key, occurrence, types, luminosity_Lsun, mass_Msun, config=N
     diff = target - hits_per_bin
     entries_per_bin = per_bin(covered * jnp.ones(n_stars, dtype=dtype))
 
-    def rank_in_bin(sort_key, per_bin_count):
-        first = jnp.cumsum(per_bin_count) - per_bin_count
-        order = jnp.argsort(sort_key.ravel())
-        position = (
-            jnp.zeros(sort_key.size, dtype=dtype)
-            .at[order]
-            .set(jnp.arange(sort_key.size, dtype=dtype))
-        )
-        return position.reshape(sort_key.shape) - first[bin_entry]
-
     big = like(occurrence.n_bins + 1.0, rand)
     sort_bins = bin_entry.astype(dtype)
-    add_rank = rank_in_bin(
-        jnp.where(covered, sort_bins + (1.0 - rand) * 0.5, big), entries_per_bin
-    )
-    drop_rank = rank_in_bin(jnp.where(hit, sort_bins + rand * 0.5, big), hits_per_bin)
-    n_add, n_drop = diff[bin_entry], -diff[bin_entry]
-    hit = (hit | (covered & (n_add > 0) & (add_rank < n_add))) & ~(
-        hit & (n_drop > 0) & (drop_rank < n_drop)
+    add_key = jnp.where(covered, sort_bins + (1.0 - rand) * 0.5, big)
+    drop_key = jnp.where(hit, sort_bins + rand * 0.5, big)
+    add_sel = _first_in_bin(add_key, entries_per_bin, diff, bin_entry, big)
+    drop_sel = _first_in_bin(drop_key, hits_per_bin, -diff, bin_entry, big)
+    hit = (hit | (covered & (diff[bin_entry] > 0) & add_sel)) & ~(
+        hit & (-diff[bin_entry] > 0) & drop_sel
     )
     expected = hit.sum(axis=1).astype(dtype)
     n_expected = jnp.sum(expected)
