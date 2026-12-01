@@ -1,10 +1,9 @@
 """Photometric planets: radii and spectral physics."""
 
 import equinox as eqx
-import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import as_float_leaf
+from hwoutils.leaves import as_float_leaf, is_traced
 from jaxtyping import Array
 
 from .._flux_scale import check_flux_scale
@@ -72,9 +71,7 @@ class Planet(eqx.Module):
         """
         rp = fmt_scalar_or_array(self.Rp_Rearth)
         scale = ""
-        if not isinstance(self.flux_scale, jax.core.Tracer) and bool(
-            jnp.any(self.flux_scale != 1.0)
-        ):
+        if not is_traced(self.flux_scale) and bool(jnp.any(self.flux_scale != 1.0)):
             scale = f", flux_scale={fmt_scalar_or_array(self.flux_scale)}"
         return (
             f"Planet(K={self.n_planets}, Rp={rp} R_earth{scale})\n"

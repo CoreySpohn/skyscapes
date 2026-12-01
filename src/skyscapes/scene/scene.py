@@ -14,7 +14,7 @@ import numpy as np
 from hwoutils.constants import G, Msun2kg
 from hwoutils.conversions import contrast_to_delta_mag, days_to_years, mas_to_arcsec
 from hwoutils.epoch import Epoch
-from hwoutils.leaves import as_float_leaf, is_traced
+from hwoutils.leaves import as_float_leaf, is_concrete, is_traced
 from hwoutils.precision import like
 from jaxtyping import Array, ArrayLike
 from optixstuff.spectral import Quadrature, Resolution, spectral_breaks
@@ -584,7 +584,7 @@ class Scene(eqx.Module):
         planets = (planets,) if isinstance(planets, Planet) else tuple(planets)
         count = sum(p.n_planets for p in planets)
         if order is None:
-            if any(isinstance(leaf, jax.core.Tracer) for leaf in jax.tree.leaves(a_AU)):
+            if not is_concrete(a_AU):
                 raise ValueError(
                     "Traced a_AU requires an explicit inner-to-outer order"
                 )
@@ -712,7 +712,7 @@ class Scene(eqx.Module):
         def centered(values):
             # Concrete host inputs can resolve offsets smaller than one float32 ULP
             # of the common position or velocity. Keep that origin out of JAX.
-            if any(isinstance(x, jax.core.Tracer) for x in jax.tree.leaves(values)):
+            if not is_concrete(values):
                 values = jnp.asarray(values)
             else:
                 values = np.asarray(values, dtype=np.float64)
@@ -722,7 +722,7 @@ class Scene(eqx.Module):
         velocity = centered(velocity_AU_per_d)
         if order is None:
             inputs = (position_AU, velocity_AU_per_d, star_mass_Msun, planet_mass_Msun)
-            if any(isinstance(x, jax.core.Tracer) for x in jax.tree.leaves(inputs)):
+            if not is_concrete(inputs):
                 raise ValueError(
                     "Traced Cartesian states or masses require an explicit order"
                 )

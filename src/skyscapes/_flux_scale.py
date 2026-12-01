@@ -5,8 +5,8 @@ Each emitter base (star, planet, disk, local zodi) owns one dimensionless
 A concrete model implements the private hook and never sees the scale.
 """
 
-import jax
 import numpy as np
+from hwoutils.leaves import is_traced
 
 
 def check_flux_scale(scale) -> None:
@@ -21,7 +21,7 @@ def check_flux_scale(scale) -> None:
     Raises:
         ValueError: If a concrete ``scale`` has a non-finite entry.
     """
-    if isinstance(scale, jax.core.Tracer):
+    if is_traced(scale):
         return
     if not np.all(np.isfinite(np.asarray(scale))):
         raise ValueError("flux_scale must be finite")

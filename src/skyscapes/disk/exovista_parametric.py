@@ -62,8 +62,8 @@ from ._los import (
     los_integrate_scattered,
 )
 from ._parametric import AbstractParametricDisk
+from ._phase import henyey_greenstein
 from .amplitude import as_leaf_amplitude
-from .grater import henyey_greenstein
 
 
 def three_component_hg(

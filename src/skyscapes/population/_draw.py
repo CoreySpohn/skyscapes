@@ -35,7 +35,7 @@ import jax
 import jax.numpy as jnp
 import priorities
 from hwoutils.constants import AU2m, G, G_si, Mearth2kg, Msun2kg, d2s, deg2rad
-from hwoutils.leaves import as_float_leaf
+from hwoutils.leaves import as_float_leaf, is_concrete
 from hwoutils.precision import like
 from jaxtyping import Array
 from orbix.equations.orbit import state_vector_to_keplerian
@@ -90,7 +90,7 @@ class PopulationConfig(eqx.Module):
         if self.inclination_rad is None:
             return
         low, high = self.inclination_rad.support()
-        if isinstance(low, jax.core.Tracer) or isinstance(high, jax.core.Tracer):
+        if not is_concrete(low, high):
             return
         if bool(jnp.any(low < 0.0)) or bool(jnp.any(high > math.pi)):
             raise ValueError("inclination_rad must have support within [0, pi]")
