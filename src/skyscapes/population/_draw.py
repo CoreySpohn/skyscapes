@@ -22,7 +22,10 @@ al. (2020) occurrence rates and prunes by mutual Hill stability:
 Because the refill places planets on random stars to conserve the sample total,
 one call draws every star of a world together. It is a pure function of a key
 and the star arrays with fixed output shapes, so ``jax.vmap`` over keys draws
-many worlds and ``eqx.filter_jit`` compiles it once per number of stars.
+many worlds and ``eqx.filter_jit`` compiles it once per number of stars. For
+many worlds on one device, ``draw_populations`` (a ``lax.map`` over keys) is
+the faster entry: the forced-count selection then stops at the first offer size
+that is exact, which ``vmap`` cannot do and so sorts in full instead.
 """
 
 import math
@@ -276,7 +279,7 @@ def _sample_types(key, types, config, a_scaled, radius, present):
 _OFFER_STEPS = (4, 16, 64)
 
 
-def _first_in_bin(sort_key, per_bin_count, n_take, bin_entry, big):
+def _first_in_bin_ladder(sort_key, per_bin_count, n_take, bin_entry, big):
     """Mark the first ``n_take[bin]`` entries of each bin by ``(sort_key, index)``.
 
     ``sort_key`` is ``[n_cells, n_stars]`` with every key of bin ``b`` inside
@@ -290,8 +293,8 @@ def _first_in_bin(sort_key, per_bin_count, n_take, bin_entry, big):
     was not offered then sits behind an offer that already ranks past the
     selection, and every offered entry is ranked against all that beats it.
     Otherwise the next, larger ``k`` is tried, and the last resort is the full
-    stable sort. ``top_k`` keeps the lower index first among equal keys and the
-    offer sort is stable, which keeps the tie order.
+    stable sort (`_first_in_bin_full`). ``top_k`` keeps the lower index first
+    among equal keys and the offer sort is stable, which keeps the tie order.
     """
     dtype = sort_key.dtype
     n_bins = n_take.shape[0]
@@ -320,24 +323,46 @@ def _first_in_bin(sort_key, per_bin_count, n_take, bin_entry, big):
         marked = jnp.zeros(sort_key.shape, bool).at[cell, star].set(chosen)
         return marked, ~jnp.any(saturated)
 
-    def full():
-        first = jnp.cumsum(per_bin_count) - per_bin_count
-        order = jnp.argsort(sort_key.ravel())
-        position = (
-            jnp.zeros(sort_key.size, dtype=dtype)
-            .at[order]
-            .set(jnp.arange(sort_key.size, dtype=dtype))
-        )
-        rank = position.reshape(sort_key.shape) - first[bin_entry]
-        return rank < n_take[bin_entry]
-
     def attempt(steps):
         if not steps or steps[0] >= n_stars:
-            return full()
+            return _first_in_bin_full(sort_key, per_bin_count, n_take, bin_entry, big)
         marked, exact = offers(steps[0])
         return jax.lax.cond(exact, lambda: marked, lambda: attempt(steps[1:]))
 
     return attempt(_OFFER_STEPS)
+
+
+def _first_in_bin_full(sort_key, per_bin_count, n_take, bin_entry, big):
+    """The full stable sort that `_first_in_bin_ladder` falls back to."""
+    first = jnp.cumsum(per_bin_count) - per_bin_count
+    order = jnp.argsort(sort_key.ravel())
+    position = (
+        jnp.zeros(sort_key.size, dtype=sort_key.dtype)
+        .at[order]
+        .set(jnp.arange(sort_key.size, dtype=sort_key.dtype))
+    )
+    rank = position.reshape(sort_key.shape) - first[bin_entry]
+    return rank < n_take[bin_entry]
+
+
+@jax.custom_batching.custom_vmap
+def _first_in_bin_arrays(sort_key, per_bin_count, n_take, bin_entry, big):
+    return _first_in_bin_ladder(sort_key, per_bin_count, n_take, bin_entry, big)
+
+
+@_first_in_bin_arrays.def_vmap
+def _first_in_bin_batched(axis_size, in_batched, *args):
+    # A batched predicate turns every rung of the ladder's cond into a select, so
+    # the ladder would cost more than the sort it replaces; batch the sort itself.
+    axes = tuple(0 if batched else None for batched in in_batched)
+    return jax.vmap(_first_in_bin_full, in_axes=axes)(*args), True
+
+
+def _first_in_bin(sort_key, per_bin_count, n_take, bin_entry, big):
+    """`_first_in_bin_ladder`, with a plain full sort under `jax.vmap`."""
+    return _first_in_bin_arrays(
+        sort_key, per_bin_count, n_take, bin_entry, jnp.asarray(big, sort_key.dtype)
+    )
 
 
 def draw_population(key, occurrence, types, luminosity_Lsun, mass_Msun, config=None):
