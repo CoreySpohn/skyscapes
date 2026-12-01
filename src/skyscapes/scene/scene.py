@@ -553,11 +553,19 @@ class Scene(eqx.Module):
         them the scene is unplaced.
 
         Worlds with different planet counts each compile their own orbit solve.
-        To compile it once, pad every world to a common capacity ``K`` with
-        host arrays and mark the real slots with ``valid``. List the real
-        planets first, inner to outer, and pass ``order=range(K)``. Padded
-        slots carry no mass, so real planets keep their unpadded positions,
-        and padded slots have finite positions and gradients::
+        To compile it once, pad every world to a common capacity ``K``. The
+        simplest route pads an ordinary scene to ``K`` slots (a batch of one,
+        so positions gain a leading axis of 1)::
+
+            padded = Scene.from_scenes([scene], capacity=K)
+
+        To build from host arrays without making the unpadded scene, pad the
+        elements to ``K`` and mark the real slots with ``valid``. The default
+        ``order`` sorts the real planets by semi-major axis and puts the padded
+        slots last, because their fill is far outside any real orbit, so the
+        real planets may be listed in any order. Padded slots carry no mass, so
+        real planets keep their unpadded positions, and padded slots have
+        finite positions and gradients::
 
             pad = lambda x, fill: np.concatenate([x, np.full(K - len(x), fill)])
             scene = Scene.from_classical(
@@ -572,12 +580,11 @@ class Scene(eqx.Module):
                 W_rad=pad(W, 0.0),
                 w_rad=pad(w, 0.0),
                 M0_rad=pad(M0, 0.0),
-                order=range(K),
                 valid=np.arange(K) < len(a),
             )
 
         Padded planets sit last in ``positions`` and the other per-planet
-        outputs. :meth:`from_scenes` pads a batch of scenes the same way.
+        outputs.
 
         Args:
             star: Host star.
