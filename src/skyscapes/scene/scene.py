@@ -297,6 +297,25 @@ class Scene(eqx.Module):
         """Total number of planets across all composed ``Planet`` modules."""
         return sum(p.n_planets for p in self.planets)
 
+    def field_light_components(self) -> tuple[str, ...]:
+        """Names of the field components that carry light.
+
+        A component whose slots are all padded (``valid`` False) carries none and
+        is left out. A component whose ``valid`` is traced cannot be read on the
+        host, so it counts as carrying light and is included.
+
+        Returns:
+            Names among ``"field_sources"`` and ``"field_galaxies"``, in that order.
+        """
+        return tuple(
+            name
+            for name in ("field_sources", "field_galaxies")
+            if (component := getattr(self, name)) is not None
+            and (
+                is_traced(component.valid) or bool(np.any(np.asarray(component.valid)))
+            )
+        )
+
     def __init__(
         self,
         star,

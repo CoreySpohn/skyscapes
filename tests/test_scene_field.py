@@ -373,3 +373,63 @@ def test_epoch_is_the_scene_epoch_not_the_default():
     assert (
         abs(float(a[0, 0, 0] - base.field_offsets(jnp.zeros(1), GEO)[0, 0, 0])) > 1e-3
     )
+
+
+def _galaxies():
+    from skyscapes.scene import FieldGalaxies
+
+    return FieldGalaxies.from_galaxies(
+        east_arcsec=[0.5],
+        north_arcsec=[0.2],
+        parallax_mas=[0.0],
+        half_light_radius_arcsec=0.05,
+        sersic_index=1.0,
+        axis_ratio=1.0,
+        position_angle_deg=0.0,
+        spectra=[FlatStar(1.0)],
+    )
+
+
+def _with_valid(component, valid):
+    return eqx.tree_at(lambda f: f.valid, component, jnp.asarray([valid]))
+
+
+def test_field_light_components_name_the_components_with_a_valid_slot():
+    """Fails if a padded component is reported lit or a lit one is missed.
+
+    Truth: a scene with no field components, or with every slot padded, carries
+    no field light; a component with a valid slot is named, sources before
+    galaxies. No tolerance.
+    """
+    assert _scene().field_light_components() == ()
+    padded = _scene(
+        field=_with_valid(_field(), False),
+        field_galaxies=_with_valid(_galaxies(), False),
+    )
+    assert padded.field_light_components() == ()
+    sources = _scene(field=_field(), field_galaxies=_with_valid(_galaxies(), False))
+    assert sources.field_light_components() == ("field_sources",)
+    both = _scene(field=_field(), field_galaxies=_galaxies())
+    assert both.field_light_components() == ("field_sources", "field_galaxies")
+    galaxies = _scene(field=_with_valid(_field(), False), field_galaxies=_galaxies())
+    assert galaxies.field_light_components() == ("field_galaxies",)
+
+
+def test_field_light_components_count_a_traced_valid_as_lit():
+    """Fails if a traced ``valid`` is read on the host or taken as padded.
+
+    Truth: under jit with ``valid`` a traced input the answer cannot depend on
+    its value, so the component is named whether the runtime mask is True or
+    False. No tolerance.
+    """
+    scene = _scene(field=_with_valid(_field(), False))
+
+    @jax.jit
+    def names(valid):
+        lit = eqx.tree_at(lambda s: s.field_sources.valid, scene, valid)
+        found = lit.field_light_components()
+        assert found == ("field_sources",)
+        return jnp.asarray(len(found))
+
+    for flag in (True, False):
+        assert int(names(jnp.asarray([flag]))) == 1
