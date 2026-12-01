@@ -64,6 +64,68 @@ def test_selection_matches_the_stable_full_sort_with_ties(levels, n_max):
         assert np.array_equal(np.asarray(got & valid), np.asarray(want & valid))
 
 
+@pytest.mark.parametrize("rung", draw_module._OFFER_STEPS)
+@pytest.mark.parametrize("held", ["below", "exactly"])
+def test_one_cell_holding_a_rung_of_offers_moves_to_the_next_rung(
+    rung, held, monkeypatch
+):
+    """A cell with all ``k`` offers selected may hide more entries: go to the next rung.
+
+    One cell holds the ``n_take`` smallest keys of the bin. With ``n_take = k - 1``
+    the ``k`` offers are exact and no further rung is tried; with ``n_take = k``
+    the last offer is selected, so the next rung (or the full sort after the
+    last) must run. Run eagerly so only the taken branch of each condition
+    executes and the rungs tried can be recorded.
+    """
+    n_cells, n_stars = 3, 100
+    n_take = rung - 1 if held == "below" else rung
+    rng = np.random.default_rng(rung)
+    frac = 0.25 + 0.25 * rng.random((n_cells, n_stars))
+    frac[0, :] = 0.25 * np.arange(n_stars) / n_stars  # cell 0 holds the smallest keys
+    key = jnp.asarray(frac, dtype=jnp.float32)
+    bin_entry = jnp.zeros((n_cells, n_stars), dtype=jnp.int32)
+    counts = jnp.asarray([float(n_cells * n_stars)], dtype=jnp.float32)
+    take = jnp.asarray([float(n_take)], dtype=jnp.float32)
+
+    tried, sorted_in_full = [], []
+    real_top_k, real_full = jax.lax.top_k, draw_module._first_in_bin_full
+    monkeypatch.setattr(
+        jax.lax, "top_k", lambda x, k: (tried.append(k), real_top_k(x, k))[1]
+    )
+    monkeypatch.setattr(
+        draw_module,
+        "_first_in_bin_full",
+        lambda *a: (sorted_in_full.append(True), real_full(*a))[1],
+    )
+    with jax.disable_jit():
+        got = draw_module._first_in_bin_ladder(key, counts, take, bin_entry, BIG)
+
+    steps = draw_module._OFFER_STEPS
+    stop = next((k for k in steps if k > n_take), None)
+    assert tried == [k for k in steps if stop is None or k <= stop]
+    assert bool(sorted_in_full) == (stop is None)
+    assert np.array_equal(
+        np.asarray(got), np.asarray(_reference(key, counts, take, bin_entry))
+    )
+    assert int(np.asarray(got).sum()) == n_take
+
+
+def test_selection_under_vmap_matches_the_full_sort_with_ties():
+    """The batched selection (a plain full sort) equals the reference per world."""
+    scenes = [_scene(seed, 5) for seed in range(3)]
+    key = jnp.stack([s[0] for s in scenes])
+    counts = jnp.stack([s[1] for s in scenes])
+    bin_entry = scenes[0][2]
+    n_take = jnp.asarray([[2.0, 5.0, 0.0, 9.0], [30.0, 1.0, 4.0, 4.0], [0.0] * 4])
+    got = jax.jit(jax.vmap(_first_in_bin, in_axes=(0, 0, 0, None, None)))(
+        key, counts, n_take, bin_entry, BIG
+    )
+    for i in range(3):
+        want = _reference(key[i], counts[i], n_take[i], bin_entry)
+        valid = key[i] < BIG
+        assert np.array_equal(np.asarray(got[i] & valid), np.asarray(want & valid))
+
+
 def test_ties_are_taken_in_flat_index_order():
     """Equal keys are taken lowest cell first, then lowest star, like a stable sort."""
     # one bin over two cells; the two smallest keys (0.0) are tied three ways
