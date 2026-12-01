@@ -1381,6 +1381,7 @@ class Scene(eqx.Module):
         luminosity = getattr(self.star, "luminosity_Lsun", None)
         bands = self.calibration_bands()
         return Sources(
+            time_d=jnp.atleast_1d(like(time_d, dist_pc)),
             unscaled_star=unscaled,
             star_scale=scale,
             planets=planets,

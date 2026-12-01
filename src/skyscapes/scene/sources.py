@@ -17,9 +17,13 @@ class Sources(eqx.Module):
     of the source times that response: the star and a tabulated planet are
     reduced from their tables, so the sum is exact in the source however
     rough its spectrum, and exact in the response to the degree of the rule.
-    Contract the node axes with the quadrature that built them.
+    Contract the node axes with the quadrature that built them. The record
+    holds the times it was read at (``time_d``), so a reader takes the time
+    from it and cannot be given a different one.
 
     Attributes:
+        time_d: Times the record was read at, days from the scene epoch, shape
+            ``(T,)``; the last axis of every time-carrying value below.
         unscaled_star: Node-effective photon flux density of the host star
             without its ``flux_scale`` [ph s^-1 m^-2 nm^-1], shape ``(W, Q, T)``.
         star_scale: The host star's ``flux_scale``.
@@ -48,6 +52,7 @@ class Sources(eqx.Module):
             stay out of it.
     """
 
+    time_d: Array
     unscaled_star: Array
     star_scale: Array
     planets: Array
@@ -58,6 +63,25 @@ class Sources(eqx.Module):
     calibration_bands: tuple = eqx.field(static=True)
     field_sources: Array | None = None
     field_galaxies: Array | None = None
+
+    def __check_init__(self):
+        """Refuse values whose time axis is not the one ``time_d`` names."""
+        held = jnp.shape(self.time_d)
+        if not held:
+            raise ValueError("time_d must have a trailing time axis, shape (T,)")
+        for name in (
+            "unscaled_star",
+            "planets",
+            "local_zodi",
+            "field_sources",
+            "field_galaxies",
+        ):
+            value = getattr(self, name)
+            if value is not None and jnp.shape(value)[-1] != held[-1]:
+                raise ValueError(
+                    f"{name} holds {jnp.shape(value)[-1]} times but time_d holds "
+                    f"{held[-1]}; a Sources record holds one time axis"
+                )
 
     @property
     def star(self) -> Array:
