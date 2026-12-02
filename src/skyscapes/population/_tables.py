@@ -26,48 +26,25 @@ from hwoutils.interpolation import interp_linear
 from scipy.interpolate import RectBivariateSpline
 from scipy.stats import norm
 
-
-class _ChenKipping(NamedTuple):
-    """Chen and Kipping (2017) mean mass-radius relation, in Earth units.
-
-    ``R = coefficient * M**terran`` below ``break_low``, the continuous
-    ``neptunian`` power law up to ``break_high`` and the continuous ``jovian``
-    power law above it. ``scatter_*`` are the ln-space factors of the intrinsic
-    radius scatter of the three regimes.
-
-    Attributes:
-        coefficient: Radius at one Earth mass of the terran branch.
-        terran: Exponent below ``break_low``.
-        neptunian: Exponent between the breaks.
-        jovian: Exponent above ``break_high``.
-        break_low: Lower regime break [Earth masses].
-        break_high: Upper regime break [Earth masses].
-        scatter_terran: Scatter factor of the terran regime.
-        scatter_neptunian: Scatter factor of the Neptunian regime.
-        scatter_jovian: Scatter factor of the Jovian regime.
-    """
-
-    coefficient: float = 1.008
-    terran: float = 0.279
-    neptunian: float = 0.589
-    jovian: float = -0.044
-    break_low: float = 2.04
-    break_high: float = 131.6
-    scatter_terran: float = 1.0403
-    scatter_neptunian: float = 1.1460
-    scatter_jovian: float = 1.0737
-
-
-_CK = _ChenKipping()
+# Chen and Kipping (2017) mean mass-radius relation, in Earth units:
+# R = _CK_COEFFICIENT * M**_CK_TERRAN below _M_BREAK_1, the continuous
+# _CK_NEPTUNIAN power law up to _M_BREAK_2 and the continuous _CK_JOVIAN power
+# law above it. The _CK_SCATTER_* values are the ln-space factors of the
+# intrinsic radius scatter of the three regimes.
+_CK_COEFFICIENT = 1.008  # radius at one Earth mass of the terran branch
+_CK_TERRAN, _CK_NEPTUNIAN, _CK_JOVIAN = 0.279, 0.589, -0.044
+_M_BREAK_1, _M_BREAK_2 = 2.04, 131.6  # regime breaks [Earth masses]
+_CK_SCATTER_TERRAN = 1.0403
+_CK_SCATTER_NEPTUNIAN = 1.1460
+_CK_SCATTER_JOVIAN = 1.0737
 _R_SPLIT = 10.0  # Earth radii: the radius table below, the mass table above
-_M_BREAK_1, _M_BREAK_2 = _CK.break_low, _CK.break_high
-_R_AT_BREAK_1 = _CK.coefficient * _M_BREAK_1**_CK.terran
-_R_AT_BREAK_2 = _R_AT_BREAK_1 * (_M_BREAK_2 / _M_BREAK_1) ** _CK.neptunian
-_M_SPLIT = (_R_SPLIT / _R_AT_BREAK_1) ** (1 / _CK.neptunian) * _M_BREAK_1
+_R_AT_BREAK_1 = _CK_COEFFICIENT * _M_BREAK_1**_CK_TERRAN
+_R_AT_BREAK_2 = _R_AT_BREAK_1 * (_M_BREAK_2 / _M_BREAK_1) ** _CK_NEPTUNIAN
+_M_SPLIT = (_R_SPLIT / _R_AT_BREAK_1) ** (1 / _CK_NEPTUNIAN) * _M_BREAK_1
 # Radius at which the host inverse switches to the Jovian branch: the Neptunian
 # power law evaluated at the upper break without the lower-break normalization,
 # a tabulated threshold kept as built.
-_R_JOVIAN_TOP = _R_AT_BREAK_1 * _M_BREAK_2**_CK.neptunian
+_R_JOVIAN_TOP = _R_AT_BREAK_1 * _M_BREAK_2**_CK_NEPTUNIAN
 
 
 def _forward(xp, m):
@@ -80,32 +57,24 @@ def _forward(xp, m):
     giant = xp.maximum(m, _M_BREAK_2)
     return xp.where(
         m <= _M_BREAK_1,
-        _CK.coefficient * m**_CK.terran,
+        _CK_COEFFICIENT * m**_CK_TERRAN,
         xp.where(
             m <= _M_BREAK_2,
-            _R_AT_BREAK_1 * (m / _M_BREAK_1) ** _CK.neptunian,
-            _R_AT_BREAK_2 * (giant / _M_BREAK_2) ** _CK.jovian,
+            _R_AT_BREAK_1 * (m / _M_BREAK_1) ** _CK_NEPTUNIAN,
+            _R_AT_BREAK_2 * (giant / _M_BREAK_2) ** _CK_JOVIAN,
         ),
     )
 
 
-def _inverse(xp, r, jovian):
+def _inverse(xp, r):
     """Lower-mass Chen and Kipping inverse of radii `r`.
 
-    Above the radius of the upper break the Neptunian branch is extrapolated; with
-    ``jovian`` the Jovian branch takes over above ``_R_JOVIAN_TOP`` instead.
+    Above the radius of the upper break the Neptunian branch is extrapolated.
     """
-    mass = xp.where(
-        r <= _R_AT_BREAK_1,
-        (r / _CK.coefficient) ** (1 / _CK.terran),
-        _M_BREAK_1 * (r / _R_AT_BREAK_1) ** (1 / _CK.neptunian),
-    )
-    if not jovian:
-        return mass
     return xp.where(
-        r > _R_JOVIAN_TOP,
-        (r / _R_AT_BREAK_2) ** (1.0 / _CK.jovian) * _M_BREAK_2,
-        mass,
+        r <= _R_AT_BREAK_1,
+        (r / _CK_COEFFICIENT) ** (1 / _CK_TERRAN),
+        _M_BREAK_1 * (r / _R_AT_BREAK_1) ** (1 / _CK_NEPTUNIAN),
     )
 
 
@@ -147,7 +116,7 @@ def radius_to_mass(radius_Rearth):
     Returns:
         Planet mass [Earth masses], same shape as the input.
     """
-    return _inverse(jnp, jnp.asarray(radius_Rearth), jovian=False)
+    return _inverse(jnp, jnp.asarray(radius_Rearth))
 
 
 def _host_mass_to_radius(mass_Mearth):
@@ -167,7 +136,12 @@ def _host_radius_to_mass(radius_Rearth):
     Unlike the traced `radius_to_mass` it switches to the Jovian branch above
     ``_R_JOVIAN_TOP``, preserving the tabulated extrapolation.
     """
-    return _inverse(np, np.asarray(radius_Rearth, float), jovian=True)
+    r = np.asarray(radius_Rearth, float)
+    return np.where(
+        r > _R_JOVIAN_TOP,
+        (r / _R_AT_BREAK_2) ** (1.0 / _CK_JOVIAN) * _M_BREAK_2,
+        _inverse(np, r),
+    )
 
 
 def _read_gz_csv(name):
@@ -392,11 +366,11 @@ def _scatter_convolved(tables, occ_r_pad, occ_m_pad):
     # changing it changes the occurrence grid.
     sig_r = np.where(
         m_vec_p <= np.log(_M_BREAK_1),
-        np.log(_CK.scatter_terran),
+        np.log(_CK_SCATTER_TERRAN),
         np.where(
             m_vec_p <= np.log(_M_BREAK_2),
-            np.log(_CK.scatter_neptunian),
-            np.log(_CK.scatter_jovian),
+            np.log(_CK_SCATTER_NEPTUNIAN),
+            np.log(_CK_SCATTER_JOVIAN),
         ),
     )
     # Fill the radius grid at 10 Earth radii and above from the mass table.
@@ -413,11 +387,11 @@ def _scatter_convolved(tables, occ_r_pad, occ_m_pad):
     # comparison above.
     sig_m = np.where(
         new_m_pad <= np.log(_M_BREAK_1),
-        np.log(_CK.scatter_terran) / _CK.terran,
+        np.log(_CK_SCATTER_TERRAN) / _CK_TERRAN,
         np.where(
             new_m_pad <= np.log(_M_BREAK_2),
-            np.log(_CK.scatter_neptunian) / _CK.neptunian,
-            np.log(_CK.scatter_jovian) / -_CK.jovian,
+            np.log(_CK_SCATTER_NEPTUNIAN) / _CK_NEPTUNIAN,
+            np.log(_CK_SCATTER_JOVIAN) / -_CK_JOVIAN,
         ),
     )
     m_lo, m_hi = np.log(m_min_p), np.log(m_max_p)
