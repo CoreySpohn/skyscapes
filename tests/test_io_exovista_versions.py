@@ -22,7 +22,7 @@ from hwoutils.constants import (
     um2nm,
     yr2s,
 )
-from hwoutils.conversions import flux_jy_to_mag
+from hwoutils.conversions import AB_ZERO_POINT_JY
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from hwoutils.precision import precision_of
@@ -527,7 +527,7 @@ def test_unmarked_spectrum_consistent_with_its_vmag_converts_silently(scene_file
         wave_um = np.asarray(hdul[0].data, dtype=np.float64)
     f_nu_jy = _phoenix_star_observer_jy(wave_um)
     v_channel = int(np.argmin(np.abs(wave_um - 0.55)))
-    vmag = float(flux_jy_to_mag(f_nu_jy[v_channel]))
+    vmag = float(-2.5 * np.log10(f_nu_jy[v_channel] / AB_ZERO_POINT_JY))
     _write_phoenix_star(path, {"VMAG": vmag})
     with warnings.catch_warnings():
         warnings.simplefilter("error")

@@ -118,3 +118,15 @@ page has a runnable example.
 ## Dependency floors
 
 skyscapes 7.0 requires `hwoutils>=4.0.0`, `optixstuff>=8.0.0` and `orbix>=7.0.0`.
+
+## Two unused public helpers are removed
+
+`skyscapes.physical_model.exojax.build_mie_cloud` is removed, together with its
+re-export from `skyscapes.physical_model.exojax.components`. It downloaded
+refractive-index data and built a Mie grid at call time, and nothing in the library
+called it. Build the single-scattering albedo and asymmetry arrays with ExoJAX
+directly and pass them to `MieCloud`.
+
+`skyscapes.datasets.list_castelli_kurucz` is removed. Read the registered
+temperatures from `skyscapes.datasets.CASTELLI_KURUCZ_TEFF_K` (a tuple of ints).
+Calling either removed name raises `AttributeError`.

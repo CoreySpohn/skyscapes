@@ -29,7 +29,7 @@ from .base import (
     Contribution,
 )
 from .clouds import GrayCloud, NoCloud
-from .mie_cloud import MieCloud, build_mie_cloud
+from .mie_cloud import MieCloud
 from .mmr_profile import (
     AbstractMmrProfile,
     ConstantMmr,
@@ -80,6 +80,5 @@ __all__ = [
     "TroposphericMmr",
     "WavelengthDependentSurface",
     "build_bulk_prebuilt",
-    "build_mie_cloud",
     "build_species_prebuilt",
 ]

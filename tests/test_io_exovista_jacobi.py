@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 from astropy.io import fits
 from hwoutils.constants import AU2m, G, G_si, Mearth2kg, Msun2kg, d2s, yr2s
-from hwoutils.conversions import au_per_yr_to_m_per_s
 from hwoutils.numerics import roundoff
 from hwoutils.testing import ulps
 from orbix.equations.orbit import state_vector_to_keplerian
@@ -250,7 +249,7 @@ def test_one_planet_phase_samples_match_classical_reconstruction(tmp_path, monke
         star, planet = hdul[5], hdul[6]
         relative = planet.data[0, 9:15].astype(float) - star.data[0, 9:15].astype(float)
         r_m = jnp.asarray(relative[:3] * _AXES) * AU2m
-        v_m_s = au_per_yr_to_m_per_s(jnp.asarray(relative[3:] * _AXES))
+        v_m_s = jnp.asarray(relative[3:] * _AXES) * AU2m / yr2s
         mass_Msun = planet.header["M"] * Mearth2kg / Msun2kg
         mu_si = G_si * Msun2kg * (star.header["MASS"] + mass_Msun)
         a_m, e, inc, node, peri, mean = state_vector_to_keplerian(r_m, v_m_s, mu_si)

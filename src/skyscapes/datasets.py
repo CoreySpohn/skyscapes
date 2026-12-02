@@ -259,25 +259,16 @@ def fetch_phoenix(teff_K: int) -> str:
     return str(PIKACHU.fetch(_phoenix_name(teff_K)))
 
 
-def list_castelli_kurucz() -> list[int]:
-    """List solar-metallicity ATLAS9 Teff nodes [K], from 3500 to 50000.
-
-    Returns:
-        The registered effective temperatures [K], as a list of ints.
-    """
-    return list(CASTELLI_KURUCZ_TEFF_K)
-
-
 def fetch_castelli_kurucz(teff_K: int) -> str:
     """Fetch a hash-verified Castelli and Kurucz (2004) ATLAS9 FITS node.
 
     Each file contains all gravity columns, including zero-filled columns
-    for gravities unavailable at this temperature. See ``list_castelli_kurucz`` for
+    for gravities unavailable at this temperature. See ``CASTELLI_KURUCZ_TEFF_K`` for
     registered temperatures in kelvin. Downloads are cached by pooch.
 
     Args:
         teff_K: Node effective temperature in kelvin; one of
-            ``list_castelli_kurucz()``.
+            ``CASTELLI_KURUCZ_TEFF_K``.
 
     Returns:
         Absolute path to the node's FITS file in the cache.

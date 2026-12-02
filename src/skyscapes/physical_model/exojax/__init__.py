@@ -40,7 +40,6 @@ from .components import (
     TroposphericMmr,
     WavelengthDependentSurface,
     build_bulk_prebuilt,
-    build_mie_cloud,
     build_species_prebuilt,
 )
 from .emission import (
@@ -105,7 +104,6 @@ __all__ = [
     "build_bulk_prebuilt",
     "build_exojax_emission_engines",
     "build_exojax_engines",
-    "build_mie_cloud",
     "build_species_prebuilt",
     "grid_resolving_power",
     "log_gravity_cgs_from_mass_radius",
