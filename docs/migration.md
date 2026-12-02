@@ -1,8 +1,8 @@
 # Moving from 6.0 to 7.0
 
-skyscapes 7.0 has one breaking change for 6.0 code: every star model declares whether its
-spectrum is apparent. The release also adds field sources and field galaxies, whose reads
-take an observer.
+skyscapes 7.0 has two breaking changes for 6.0 code: every star model declares whether its
+spectrum is apparent, and `Sources` carries the time it was read at. The release also adds
+field sources and field galaxies, whose reads take an observer.
 
 ## Every star model declares `apparent_spectrum`
 
@@ -53,6 +53,31 @@ class ConstantStar(AbstractStar):
 
 flux = ConstantStar().photon_flux_density(jnp.array([500.0]), 0.0, dist_pc=10.0)
 ```
+
+## `Sources` carries `time_d`
+
+`Sources` has a new required leading field `time_d`, the times the record was read at in
+days from the scene epoch, shape `(T,)` (`(B, T)` for a batched scene). `Scene.sources`
+fills it, so code that gets its record from the scene needs no change. Code that builds a
+`Sources` directly now has to pass it, and a positional call shifts every other field one
+place to the right: `Sources(unscaled_star, ...)` binds `unscaled_star` to `time_d`.
+
+Construction refuses a record whose value rows and `time_d` disagree on the number of
+times, and a value with no time axis, with a `ValueError` naming the value. The time
+itself is trusted: the record is a pytree, and a copy made with `eqx.tree_at` or
+`dataclasses.replace` is not checked again. `time_d` is held in the scene's precision, so
+a float64 time given to a float32 scene is rounded before the read.
+
+```text
+# 6.x
+Sources(unscaled_star, star_scale, planets, local_zodi, ...)
+
+# 7.0
+Sources(time_d, unscaled_star, star_scale, planets, local_zodi, ...)
+```
+
+Readers of the record take the time from it. The `time_d` argument of jaxedith's
+`rates` and its siblings is gone for that reason.
 
 ## Field reads take an observer
 
