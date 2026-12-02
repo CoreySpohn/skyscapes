@@ -2,9 +2,11 @@
 
 The stored arrays are the CPU output of the host NumPy functions, the traced JAX
 functions (in the running precision lane, so float32 and float64) and the grid
-built by ``_build_grid``, one set per lane. Every entry is bitwise equal to its
-stored value: the bound is zero roundings (``PeakUlps(0)``), because a
-restructure of the table code must not move any bit. The inputs span every
+built by ``_build_grid``, one set per lane. The values were stored on one
+platform and pass through libm, scipy and FITPACK code, whose last bit can differ
+on another platform, so each key family has a provisional bound of a few
+roundings (more for the spline-built occurrence grid); integer keys compare
+exactly. The inputs span every
 branch: below, at and above each regime break, the Jovian branch above the
 host inverse's top radius, the clamp of the traced forward map at 131.6 Earth
 masses and the 0.589 extrapolation of the traced inverse above its range. Set
@@ -29,7 +31,15 @@ from skyscapes.population._tables import (
 
 GOLDEN = Path(__file__).parent / "data" / "mass_radius_reference.npz"
 
-_BOUND = PeakUlps(0)  # tol: algorithm, a restructure must leave every bit unchanged
+# tol: algorithm, cross-platform libm/scipy round-off; to be set at 4x the Linux maximum
+_ARITHMETIC_BOUND = PeakUlps(4)
+# tol: algorithm, cross-platform libm/scipy round-off; to be set at 4x the Linux maximum
+_GRID_BOUND = PeakUlps(64)
+
+
+def _bound(key):
+    return _GRID_BOUND if key == "grid_occ" else _ARITHMETIC_BOUND
+
 
 _BREAK_LOW, _BREAK_HIGH = 2.04, 131.6
 _R_BREAK_LOW = 1.008 * _BREAK_LOW**0.279
@@ -95,16 +105,15 @@ def _values():
 
 
 def test_mass_radius_and_grid_match_stored_bits(precision):
-    """Fails if any branch of either direction or any grid entry changes a bit.
+    """Fails if any branch of either direction or any grid entry moves.
 
-    The bound is zero roundings: the values are stored from the pre-restructure
-    code in each precision lane.
+    The values are stored from the pre-restructure code in each precision lane.
     """
     assert _tables._M_BREAK_2 == _BREAK_HIGH
     stored_reference(
         GOLDEN,
         precision,
         _values(),
-        lambda key: _BOUND,
+        _bound,
         "SKYSCAPES_REGEN_GOLDEN",
     )
