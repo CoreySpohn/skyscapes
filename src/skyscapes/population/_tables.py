@@ -16,6 +16,7 @@ import gzip
 import io
 from functools import cache
 from importlib import resources
+from typing import NamedTuple
 
 import equinox as eqx
 import jax
@@ -25,11 +26,87 @@ from hwoutils.interpolation import interp_linear
 from scipy.interpolate import RectBivariateSpline
 from scipy.stats import norm
 
+
+class _ChenKipping(NamedTuple):
+    """Chen and Kipping (2017) mean mass-radius relation, in Earth units.
+
+    ``R = coefficient * M**terran`` below ``break_low``, the continuous
+    ``neptunian`` power law up to ``break_high`` and the continuous ``jovian``
+    power law above it. ``scatter_*`` are the ln-space factors of the intrinsic
+    radius scatter of the three regimes.
+
+    Attributes:
+        coefficient: Radius at one Earth mass of the terran branch.
+        terran: Exponent below ``break_low``.
+        neptunian: Exponent between the breaks.
+        jovian: Exponent above ``break_high``.
+        break_low: Lower regime break [Earth masses].
+        break_high: Upper regime break [Earth masses].
+        scatter_terran: Scatter factor of the terran regime.
+        scatter_neptunian: Scatter factor of the Neptunian regime.
+        scatter_jovian: Scatter factor of the Jovian regime.
+    """
+
+    coefficient: float = 1.008
+    terran: float = 0.279
+    neptunian: float = 0.589
+    jovian: float = -0.044
+    break_low: float = 2.04
+    break_high: float = 131.6
+    scatter_terran: float = 1.0403
+    scatter_neptunian: float = 1.1460
+    scatter_jovian: float = 1.0737
+
+
+_CK = _ChenKipping()
 _R_SPLIT = 10.0  # Earth radii: the radius table below, the mass table above
-_M_SPLIT = (_R_SPLIT / (1.008 * 2.04**0.279)) ** (1 / 0.589) * 2.04
-_M_BREAK_1, _M_BREAK_2 = 2.04, 131.6  # Chen and Kipping (2017) regime breaks
-_R_AT_BREAK_1 = 1.008 * _M_BREAK_1**0.279
-_R_AT_BREAK_2 = _R_AT_BREAK_1 * (_M_BREAK_2 / _M_BREAK_1) ** 0.589
+_M_BREAK_1, _M_BREAK_2 = _CK.break_low, _CK.break_high
+_R_AT_BREAK_1 = _CK.coefficient * _M_BREAK_1**_CK.terran
+_R_AT_BREAK_2 = _R_AT_BREAK_1 * (_M_BREAK_2 / _M_BREAK_1) ** _CK.neptunian
+_M_SPLIT = (_R_SPLIT / _R_AT_BREAK_1) ** (1 / _CK.neptunian) * _M_BREAK_1
+# Radius at which the host inverse switches to the Jovian branch: the Neptunian
+# power law evaluated at the upper break without the lower-break normalization,
+# a tabulated threshold kept as built.
+_R_JOVIAN_TOP = _R_AT_BREAK_1 * _M_BREAK_2**_CK.neptunian
+
+
+def _forward(xp, m):
+    """Chen and Kipping radius of masses `m`; `xp` is ``numpy`` or ``jax.numpy``.
+
+    The Jovian power is taken on the mass clamped to the upper break, which keeps
+    the inactive negative power away from zero and leaves every active value
+    unchanged.
+    """
+    giant = xp.maximum(m, _M_BREAK_2)
+    return xp.where(
+        m <= _M_BREAK_1,
+        _CK.coefficient * m**_CK.terran,
+        xp.where(
+            m <= _M_BREAK_2,
+            _R_AT_BREAK_1 * (m / _M_BREAK_1) ** _CK.neptunian,
+            _R_AT_BREAK_2 * (giant / _M_BREAK_2) ** _CK.jovian,
+        ),
+    )
+
+
+def _inverse(xp, r, jovian):
+    """Lower-mass Chen and Kipping inverse of radii `r`.
+
+    Above the radius of the upper break the Neptunian branch is extrapolated; with
+    ``jovian`` the Jovian branch takes over above ``_R_JOVIAN_TOP`` instead.
+    """
+    mass = xp.where(
+        r <= _R_AT_BREAK_1,
+        (r / _CK.coefficient) ** (1 / _CK.terran),
+        _M_BREAK_1 * (r / _R_AT_BREAK_1) ** (1 / _CK.neptunian),
+    )
+    if not jovian:
+        return mass
+    return xp.where(
+        r > _R_JOVIAN_TOP,
+        (r / _R_AT_BREAK_2) ** (1.0 / _CK.jovian) * _M_BREAK_2,
+        mass,
+    )
 
 
 def mass_to_radius(mass_Mearth):
@@ -50,18 +127,7 @@ def mass_to_radius(mass_Mearth):
     Returns:
         Mean planet radius [Earth radii], same shape as the input.
     """
-    m = jnp.asarray(mass_Mearth)
-    # Keep the inactive negative power away from zero (including padded mass).
-    giant = jnp.maximum(m, _M_BREAK_2)
-    return jnp.where(
-        m <= _M_BREAK_1,
-        1.008 * m**0.279,
-        jnp.where(
-            m <= _M_BREAK_2,
-            _R_AT_BREAK_1 * (m / _M_BREAK_1) ** 0.589,
-            _R_AT_BREAK_2 * (giant / _M_BREAK_2) ** -0.044,
-        ),
-    )
+    return _forward(jnp, jnp.asarray(mass_Mearth))
 
 
 def radius_to_mass(radius_Rearth):
@@ -81,30 +147,16 @@ def radius_to_mass(radius_Rearth):
     Returns:
         Planet mass [Earth masses], same shape as the input.
     """
-    r = jnp.asarray(radius_Rearth)
-    return jnp.where(
-        r <= _R_AT_BREAK_1,
-        (r / 1.008) ** (1 / 0.279),
-        _M_BREAK_1 * (r / _R_AT_BREAK_1) ** (1 / 0.589),
-    )
+    return _inverse(jnp, jnp.asarray(radius_Rearth), jovian=False)
 
 
 def _host_mass_to_radius(mass_Mearth):
     """Mean radius in Earth radii of a planet, Chen and Kipping (2017) forecaster.
 
-    Host-only table construction preserves the tabulated extrapolation.
+    Host-only table construction in float64 NumPy; the traced version differs
+    only in running on JAX arrays.
     """
-    xp = np
-    m = xp.asarray(mass_Mearth, float)
-    return xp.where(
-        m <= _M_BREAK_1,
-        1.008 * m**0.279,
-        xp.where(
-            m <= _M_BREAK_2,
-            _R_AT_BREAK_1 * (m / _M_BREAK_1) ** 0.589,
-            _R_AT_BREAK_2 * (m / _M_BREAK_2) ** -0.044,
-        ),
-    )
+    return _forward(np, np.asarray(mass_Mearth, float))
 
 
 def _host_radius_to_mass(radius_Rearth):
@@ -112,16 +164,10 @@ def _host_radius_to_mass(radius_Rearth):
 
     The Jovian branch is not monotonic; like the generator this returns the
     lower-mass branch, and it is only used for radius bin edges below 10 Earth radii.
-    Host-only table construction preserves the tabulated extrapolation.
+    Unlike the traced `radius_to_mass` it switches to the Jovian branch above
+    ``_R_JOVIAN_TOP``, preserving the tabulated extrapolation.
     """
-    xp = np
-    r = xp.asarray(radius_Rearth, float)
-    mass = (r / 1.008) ** (1.0 / 0.279)
-    mass = xp.where(
-        r > _R_AT_BREAK_1, (r / _R_AT_BREAK_1) ** (1.0 / 0.589) * _M_BREAK_1, mass
-    )
-    top = _R_AT_BREAK_1 * 131.6**0.589
-    return xp.where(r > top, (r / _R_AT_BREAK_2) ** (1.0 / -0.044) * _M_BREAK_2, mass)
+    return _inverse(np, np.asarray(radius_Rearth, float), jovian=True)
 
 
 def _read_gz_csv(name):
@@ -165,24 +211,81 @@ def _log_step(values, label):
     return step[0]
 
 
-def _build_grid():
-    """Occurrence grid refined at the planet-bin edges (the usebins branch)."""
-    r_bound, a_bound = _read_planet_bins()
+_PAD = 10  # extra table cells on each side, for the scatter convolution
+
+
+class _Tables(NamedTuple):
+    """The two nominal occurrence tables and their regular axes.
+
+    Attributes:
+        mass: Columns of the mass table by header.
+        radius: Columns of the radius table by header.
+        m_vec: Distinct mass midpoints.
+        r_vec: Distinct radius midpoints.
+        a_vec: Distinct scaled semi-major-axis midpoints.
+        dlnm: Constant ln step of the mass axis.
+        dlnr: Constant ln step of the radius axis.
+        dlna: Constant ln step of the semi-major axis.
+    """
+
+    mass: dict
+    radius: dict
+    m_vec: np.ndarray
+    r_vec: np.ndarray
+    a_vec: np.ndarray
+    dlnm: float
+    dlnr: float
+    dlna: float
+
+
+class _Cells(NamedTuple):
+    """Refined cell edges and midpoints of the output grid.
+
+    Attributes:
+        m_edge: Mass cell edges.
+        m_mid: Mass cell midpoints.
+        r_mid: Radius cell midpoints.
+        a_edge: Scaled semi-major-axis cell edges.
+        a_mid: Scaled semi-major-axis cell midpoints.
+        m_size: Ratio of upper to lower mass edge per cell.
+        r_size: Ratio of upper to lower radius edge per cell.
+        a_size: Ratio of upper to lower semi-major-axis edge per cell.
+    """
+
+    m_edge: np.ndarray
+    m_mid: np.ndarray
+    r_mid: np.ndarray
+    a_edge: np.ndarray
+    a_mid: np.ndarray
+    m_size: np.ndarray
+    r_size: np.ndarray
+    a_size: np.ndarray
+
+
+def _read_tables():
+    """Read both occurrence tables and the regular axes they sit on."""
     table_m, table_r = (
         _read_gz_csv("NominalOcc_Mass.csv.gz"),
         _read_gz_csv("NominalOcc_Radius.csv.gz"),
     )
-    occ_m, occ_r = table_m["Occ"], table_r["Occ"]
-    a_mid = table_m["a_mid"]
-    m_min, m_mid, m_max = (table_m[k] for k in ("M_min", "M_mid", "M_max"))
-    r_min, r_mid, r_max = (table_r[k] for k in ("R_min", "R_mid", "R_max"))
-
-    m_vec, r_vec, a_vec = np.unique(m_mid), np.unique(r_mid), np.unique(a_mid)
+    m_vec = np.unique(table_m["M_mid"])
+    r_vec = np.unique(table_r["R_mid"])
+    a_vec = np.unique(table_m["a_mid"])
     dlnm, dlnr, dlna = (
         _log_step(m_vec, "mass"),
         _log_step(r_vec, "radius"),
         _log_step(a_vec, "semi-major axis"),
     )
+    return _Tables(table_m, table_r, m_vec, r_vec, a_vec, dlnm, dlnr, dlna)
+
+
+def _refined_cells(tables, r_bound, a_bound):
+    """Cell edges of the output grid, refined at the planet-bin edges.
+
+    The radius table covers the cells below ``_R_SPLIT`` and the mass table the
+    cells above it; the other axis of each half follows from the mass-radius map.
+    """
+    m_vec, r_vec, a_vec = tables.m_vec, tables.r_vec, tables.a_vec
     npix = a_vec.size
     m_bins = np.exp(np.linspace(np.log(m_vec[0]), np.log(m_vec[-1]), npix))
     r_bins = np.exp(np.linspace(np.log(r_vec[0]), np.log(r_vec[-1]), npix))
@@ -209,43 +312,63 @@ def _build_grid():
     a_edge = np.sort(
         np.concatenate([_mid_and_edges(a_bins), np.unique(a_bound[:, 1:-1].ravel())])
     )
-    a_mid_out = np.sqrt(a_edge[:-1] * a_edge[1:])
+    a_mid = np.sqrt(a_edge[:-1] * a_edge[1:])
     a_size = a_edge[1:] / a_edge[:-1]
 
     r_split_i = np.where(r_mid_t >= _R_SPLIT)[0][0]
     m_split_i = np.where(m_mid_t >= _M_SPLIT)[0][0]
     m_edge = np.concatenate((m_edge_alt[:r_split_i], m_edge_t[m_split_i:]))
-    m_mid_out = np.concatenate((m_mid_alt[:r_split_i], m_mid_t[m_split_i:]))
+    m_mid = np.concatenate((m_mid_alt[:r_split_i], m_mid_t[m_split_i:]))
     r_edge = np.concatenate((r_edge_t[:r_split_i], r_edge_alt[m_split_i:]))
-    r_mid_out = np.concatenate((r_mid_t[:r_split_i], r_mid_alt[m_split_i:]))
+    r_mid = np.concatenate((r_mid_t[:r_split_i], r_mid_alt[m_split_i:]))
     r_size, m_size = r_edge[1:] / r_edge[:-1], m_edge[1:] / m_edge[:-1]
+    return _Cells(m_edge, m_mid, r_mid, a_edge, a_mid, m_size, r_size, a_size)
 
-    pad = 10
+
+def _padded_axis(vec, step):
+    """`vec` extended by ``_PAD`` cells of ln-step `step` on each side."""
+    out = np.zeros(vec.size + 2 * _PAD)
+    out[_PAD:-_PAD] = vec
+    for i in range(_PAD):
+        out[_PAD - 1 - i] = out[_PAD - i] / np.exp(step)
+        out[-_PAD + i] = out[-_PAD - 1 + i] * np.exp(step)
+    return out
+
+
+def _padded_occurrence(tables):
+    """Both occurrence tables on dense (a, axis) arrays, edge cells repeated outward."""
+    pad = _PAD
+    a_vec, m_vec, r_vec = tables.a_vec, tables.m_vec, tables.r_vec
     occ_r_pad = np.zeros((a_vec.size, r_vec.size + 2 * pad))
     occ_m_pad = np.zeros((a_vec.size, m_vec.size + 2 * pad))
-    ia = np.searchsorted(a_vec, a_mid)
-    im = np.searchsorted(m_vec, m_mid)
-    ir = np.searchsorted(r_vec, r_mid)
-    occ_r_pad[ia, ir + pad] = occ_r
-    occ_m_pad[ia, im + pad] = occ_m
+    ia = np.searchsorted(a_vec, tables.mass["a_mid"])
+    im = np.searchsorted(m_vec, tables.mass["M_mid"])
+    ir = np.searchsorted(r_vec, tables.radius["R_mid"])
+    occ_r_pad[ia, ir + pad] = tables.radius["Occ"]
+    occ_m_pad[ia, im + pad] = tables.mass["Occ"]
     occ_r_pad[:, :pad] = occ_r_pad[:, [pad]]
     occ_r_pad[:, -pad:] = occ_r_pad[:, [-pad - 1]]
     occ_m_pad[:, :pad] = occ_m_pad[:, [pad]]
     occ_m_pad[:, -pad:] = occ_m_pad[:, [-pad - 1]]
+    return occ_r_pad, occ_m_pad
 
-    def padded(vec, step):
-        out = np.zeros(vec.size + 2 * pad)
-        out[pad:-pad] = vec
-        for i in range(pad):
-            out[pad - 1 - i] = out[pad - i] / np.exp(step)
-            out[-pad + i] = out[-pad - 1 + i] * np.exp(step)
-        return out
 
+def _scatter_convolved(tables, occ_r_pad, occ_m_pad):
+    """Each table filled into the other's regime through the mass-radius scatter.
+
+    Returns the rates per cell of the radius and mass tables, before the division
+    by the cell sizes in ln.
+    """
+    pad = _PAD
+    m_vec, r_vec, a_vec = tables.m_vec, tables.r_vec, tables.a_vec
+    table_m, table_r = tables.mass, tables.radius
     r_vec_p, r_min_p, r_max_p = (
-        padded(np.unique(r), dlnr) for r in (r_mid, r_min, r_max)
+        _padded_axis(np.unique(table_r[k]), tables.dlnr)
+        for k in ("R_mid", "R_min", "R_max")
     )
     m_vec_p, m_min_p, m_max_p = (
-        padded(np.unique(m), dlnm) for m in (m_mid, m_min, m_max)
+        _padded_axis(np.unique(table_m[k]), tables.dlnm)
+        for k in ("M_mid", "M_min", "M_max")
     )
 
     cv_r = np.zeros((a_vec.size, r_vec.size))
@@ -259,9 +382,13 @@ def _build_grid():
     new_r_pad = np.log(_host_mass_to_radius(m_vec_p))
     new_m_pad = np.log(_host_radius_to_mass(r_vec_p))
     sig_r = np.where(
-        m_vec_p <= np.log(2.04),
-        np.log(1.0403),
-        np.where(m_vec_p <= np.log(131.6), np.log(1.1460), np.log(1.0737)),
+        m_vec_p <= np.log(_M_BREAK_1),
+        np.log(_CK.scatter_terran),
+        np.where(
+            m_vec_p <= np.log(_M_BREAK_2),
+            np.log(_CK.scatter_neptunian),
+            np.log(_CK.scatter_jovian),
+        ),
     )
     # Fill the radius grid at 10 Earth radii and above from the mass table.
     r_lo, r_hi = np.log(r_min_p), np.log(r_max_p)
@@ -274,10 +401,12 @@ def _build_grid():
         )
         cv_r += occ_m_pad[:, [i]] * w[None, pad:-pad]
     sig_m = np.where(
-        new_m_pad <= np.log(2.04),
-        np.log(1.0403) / 0.279,
+        new_m_pad <= np.log(_M_BREAK_1),
+        np.log(_CK.scatter_terran) / _CK.terran,
         np.where(
-            new_m_pad <= np.log(131.6), np.log(1.1460) / 0.589, np.log(1.0737) / 0.044
+            new_m_pad <= np.log(_M_BREAK_2),
+            np.log(_CK.scatter_neptunian) / _CK.neptunian,
+            np.log(_CK.scatter_jovian) / -_CK.jovian,
         ),
     )
     m_lo, m_hi = np.log(m_min_p), np.log(m_max_p)
@@ -289,25 +418,38 @@ def _build_grid():
             - norm.cdf(m_lo, new_m_pad[i], sig_m[i])
         )
         cv_m += occ_r_pad[:, [i]] * w[None, pad:-pad]
+    return cv_r, cv_m
 
-    cv_r /= dlnr * dlna
-    cv_m /= dlnm * dlna
-    ln_a = np.log(a_vec)
-    interp_r = RectBivariateSpline(np.log(r_vec), ln_a, cv_r.T)
-    interp_m = RectBivariateSpline(np.log(m_vec), ln_a, cv_m.T)
-    final_split = np.where(r_mid_out >= _R_SPLIT)[0][0]
-    occ = np.zeros((a_mid_out.size, m_mid_out.size))
-    occ[:, :final_split] = interp_r(
-        np.log(r_mid_out[:final_split]), np.log(a_mid_out)
-    ).T
-    occ[:, final_split:] = interp_m(
-        np.log(m_mid_out[final_split:]), np.log(a_mid_out)
-    ).T
+
+def _resampled_rate(tables, cv_r, cv_m, cells):
+    """Expected planets per cell of the refined grid, from splines of both tables."""
+    cv_r = cv_r / (tables.dlnr * tables.dlna)
+    cv_m = cv_m / (tables.dlnm * tables.dlna)
+    ln_a = np.log(tables.a_vec)
+    interp_r = RectBivariateSpline(np.log(tables.r_vec), ln_a, cv_r.T)
+    interp_m = RectBivariateSpline(np.log(tables.m_vec), ln_a, cv_m.T)
+    split = np.where(cells.r_mid >= _R_SPLIT)[0][0]
+    occ = np.zeros((cells.a_mid.size, cells.m_mid.size))
+    occ[:, :split] = interp_r(np.log(cells.r_mid[:split]), np.log(cells.a_mid)).T
+    occ[:, split:] = interp_m(np.log(cells.m_mid[split:]), np.log(cells.a_mid)).T
     occ = occ * (occ > 0)
-    occ[:, :final_split] *= np.outer(np.log(a_size), np.log(r_size))[:, :final_split]
-    occ[:, final_split:] *= np.outer(np.log(a_size), np.log(m_size))[:, final_split:]
-    bin_id = _bin_ids(occ.shape, r_bound, a_bound, m_edge, m_mid_out, a_mid_out)
-    return occ, m_edge, a_edge, bin_id
+    occ[:, :split] *= np.outer(np.log(cells.a_size), np.log(cells.r_size))[:, :split]
+    occ[:, split:] *= np.outer(np.log(cells.a_size), np.log(cells.m_size))[:, split:]
+    return occ
+
+
+def _build_grid():
+    """Occurrence grid refined at the planet-bin edges (the usebins branch)."""
+    r_bound, a_bound = _read_planet_bins()
+    tables = _read_tables()
+    cells = _refined_cells(tables, r_bound, a_bound)
+    occ_r_pad, occ_m_pad = _padded_occurrence(tables)
+    cv_r, cv_m = _scatter_convolved(tables, occ_r_pad, occ_m_pad)
+    occ = _resampled_rate(tables, cv_r, cv_m, cells)
+    bin_id = _bin_ids(
+        occ.shape, r_bound, a_bound, cells.m_edge, cells.m_mid, cells.a_mid
+    )
+    return occ, cells.m_edge, cells.a_edge, bin_id
 
 
 def _bin_ids(shape, r_bound, a_bound, m_edge, m_mid, a_mid):
