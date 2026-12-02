@@ -1342,7 +1342,8 @@ class Scene(eqx.Module):
         degree in the response. Build the rule and the resolution on the host,
         ``Resolution.build(quadrature, *scene.spectral_tables())``; a tabulated
         source without a rule raises at trace time. Times are days from the
-        scene epoch.
+        scene epoch. Batch axes B prefix the outputs; times are ``(T,)`` or
+        ``B + (T,)``.
 
         Args:
             quadrature: Band rule from ``optixstuff.spectral.Quadrature.build``.
@@ -1358,8 +1359,6 @@ class Scene(eqx.Module):
             carries the digests of the star, the frame and the local zodi, so
             ``skyscapes.scene.check_sources`` can later refuse another scene or
             rule; the digests of a traced scene are unknown.
-
-        Batch axes B prefix outputs; times are (T,) or B + (T,).
         """
         read = self._read_sources(quadrature, resolution, time_d, ephemeris=ephemeris)
         words = jnp.asarray(_scene_words(self))

@@ -11,8 +11,10 @@ import numpy as np
 from hwoutils.leaves import is_concrete
 from hwoutils.model_paths import resolve
 from hwoutils.provenance import (
+    ABSENT,
     DIGEST_WORDS,
     Digest,
+    StampMismatchError,
     Stamps,
     build_stamps,
     check_stamp_words,
@@ -35,13 +37,29 @@ _SOURCES_PATHS = ("dynamics.frame", "local_zodi", "star")
 _SOURCES_LABELS = tuple(f"scene.{path}" for path in _SOURCES_PATHS)
 
 
+_REBUILD_HINT = (
+    "a stamp digests what the record was built from, so an owner changed after "
+    "the build, or narrowed to another precision, is refused: rebuild the record "
+    "with Scene.sources from the owners it is read beside"
+)
+_BATCH_HINT = (
+    "if either is batched, a batched Scene is digested whole, so check a "
+    "batched record against the batched scene, and a stack of per-target "
+    "records against a sequence of scenes, not a slice of either against an "
+    "unpacked one"
+)
+
+
 def _quadrature_stamps(quadrature: Quadrature) -> Stamps:
     """The band rule's identity: its layout, always known, and its values.
 
     The values digest is host-only, so it is unknown when the rule is traced.
+    A rule made by hand has no pieces and so no layout: that is a known
+    absence, not an unknown, and its ``quadrature`` digest already covers it.
     """
     value = Digest(quadrature.digest) if is_concrete(quadrature) else None
-    return build_stamps(layout=quadrature.layout_digest, quadrature=value)
+    layout = quadrature.layout_digest
+    return build_stamps(layout=ABSENT if layout is None else layout, quadrature=value)
 
 
 def _scene_words(scene: Scene) -> np.ndarray:
@@ -275,15 +293,23 @@ def check_sources(
         current = np.stack([_scene_words(one) for one in scenes])
     else:
         current = _scene_words(scene)
-    labels = set(
-        check_stamps(
-            sources.built_at,
-            _quadrature_stamps(quadrature),
-            what="sources",
-            labels=("layout", "quadrature"),
+    try:
+        labels = set(
+            check_stamps(
+                sources.built_at,
+                _quadrature_stamps(quadrature),
+                what="sources",
+                labels=("layout", "quadrature"),
+            )
         )
-    )
-    labels.update(
-        check_stamp_words(digests, current, labels=_SOURCES_LABELS, what="sources")
-    )
+    except StampMismatchError as error:
+        raise StampMismatchError(f"{error}; {_REBUILD_HINT}") from error
+    try:
+        labels.update(
+            check_stamp_words(digests, current, labels=_SOURCES_LABELS, what="sources")
+        )
+    except StampMismatchError as error:
+        raise StampMismatchError(
+            f"{error}; {_REBUILD_HINT}. Also, {_BATCH_HINT}"
+        ) from error
     return tuple(sorted(labels))
