@@ -4,9 +4,9 @@ The stored arrays are the CPU output of the host NumPy functions, the traced JAX
 functions (in the running precision lane, so float32 and float64) and the grid
 built by ``_build_grid``, one set per lane. The values were stored on one
 platform and pass through libm, scipy and FITPACK code, whose last bit can differ
-on another platform, so each key family has a provisional bound of a few
-roundings (more for the spline-built occurrence grid); integer keys compare
-exactly. The inputs span every
+on another platform, so each key family has a bound of a few roundings (more
+for the spline-built occurrence grid), set at four times the maximum seen on
+Linux; integer keys compare exactly. The inputs span every
 branch: below, at and above each regime break, the Jovian branch above the
 host inverse's top radius, the clamp of the traced forward map at 131.6 Earth
 masses and the 0.589 extrapolation of the traced inverse above its range. Set

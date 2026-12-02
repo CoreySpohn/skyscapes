@@ -358,6 +358,13 @@ def _scatter_convolved(tables, occ_r_pad, occ_m_pad):
 
     Returns the rates per cell of the radius and mass tables, before the division
     by the cell sizes in ln.
+
+    The scatter regime of the radius-table fill compares the linear padded mass
+    ``m_vec_p`` with ``np.log(_M_BREAK_1)`` and ``np.log(_M_BREAK_2)``, the
+    logarithms of the breaks, so a linear mass meets a log threshold, as in
+    ExoVista. It is kept for parity with ExoVista; changing it changes the
+    occurrence grid, whose stored bits depend on it. The mass-table fill compares
+    log masses with the same thresholds, which is consistent.
     """
     pad = _PAD
     m_vec, r_vec, a_vec = tables.m_vec, tables.r_vec, tables.a_vec
@@ -381,6 +388,8 @@ def _scatter_convolved(tables, occ_r_pad, occ_m_pad):
 
     new_r_pad = np.log(_host_mass_to_radius(m_vec_p))
     new_m_pad = np.log(_host_radius_to_mass(r_vec_p))
+    # Linear mass against a log threshold: kept for parity with ExoVista;
+    # changing it changes the occurrence grid.
     sig_r = np.where(
         m_vec_p <= np.log(_M_BREAK_1),
         np.log(_CK.scatter_terran),
@@ -400,6 +409,8 @@ def _scatter_convolved(tables, occ_r_pad, occ_m_pad):
             - norm.cdf(r_lo, new_r_pad[i], sig_r[i])
         )
         cv_r += occ_m_pad[:, [i]] * w[None, pad:-pad]
+    # Log mass against a log threshold: consistent, unlike the radius-table
+    # comparison above.
     sig_m = np.where(
         new_m_pad <= np.log(_M_BREAK_1),
         np.log(_CK.scatter_terran) / _CK.terran,
