@@ -31,10 +31,10 @@ from skyscapes.population._tables import (
 
 GOLDEN = Path(__file__).parent / "data" / "mass_radius_reference.npz"
 
-# tol: algorithm, cross-platform libm/scipy round-off; to be set at 4x the Linux maximum
-_ARITHMETIC_BOUND = PeakUlps(4)
-# tol: algorithm, cross-platform libm/scipy round-off; to be set at 4x the Linux maximum
-_GRID_BOUND = PeakUlps(64)
+# tol: algorithm, cross-platform libm round-off; 4x the Linux maximum (at most 2.7 ulps)
+_ARITHMETIC_BOUND = PeakUlps(11)
+# tol: algorithm, cross-platform spline round-off; 4x the Linux maximum (42.5 ulps)
+_GRID_BOUND = PeakUlps(170)
 
 
 def _bound(key):
