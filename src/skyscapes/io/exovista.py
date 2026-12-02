@@ -36,7 +36,7 @@ from hwoutils.conversions import (
     mag_to_flux_jy,
 )
 from hwoutils.epoch import Epoch
-from hwoutils.leaves import canonical, is_traced
+from hwoutils.leaves import canonical, is_concrete
 from hwoutils.numerics import same
 from hwoutils.precision import float_dtype, host_build
 from optixstuff.grids import PixelGrid, SkyOrientation
@@ -586,7 +586,7 @@ def from_exovista(
     if isinstance(local_zodi, _DefaultZodi):
         local_zodi = AYOZodi()
     dtype = float_dtype()
-    if any(is_traced(x) for x in jax.tree.leaves((star, local_zodi))):
+    if not is_concrete(star, local_zodi):
         raise ValueError("Load the ExoVista file outside JAX transformations.")
 
     # Phase-table grouping must use the original FITS states and timestamps.
