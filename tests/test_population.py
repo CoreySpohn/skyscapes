@@ -196,7 +196,7 @@ def test_planet_types_cover_every_drawn_planet_and_albedo_is_tabulated(tables, w
 
 
 def test_occurrence_grid_total_and_mass_radius_inverse(tables):
-    """The grid holds 11.0 planets per star in 25 bins; the radius law inverts.
+    """The grid holds 11.006 planets per star in 25 bins; the radius law inverts.
 
     Fails if the table build changes the integrated rate or the radius edges drift.
 
@@ -204,7 +204,7 @@ def test_occurrence_grid_total_and_mass_radius_inverse(tables):
     scale factors and the inverse exponent (at most 1/0.279).
     """
     occurrence, _ = tables
-    assert occurrence.total_rate == pytest.approx(11.0002, abs=1e-3)
+    assert occurrence.total_rate == pytest.approx(11.0060, abs=1e-3)
     assert occurrence.n_bins == 25
     radius = np.linspace(0.5, 9.0, 30)
     radius_jax = jnp.asarray(radius)

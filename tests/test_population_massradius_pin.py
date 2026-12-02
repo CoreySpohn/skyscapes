@@ -117,3 +117,19 @@ def test_mass_radius_and_grid_match_stored_bits(precision):
         _bound,
         "SKYSCAPES_REGEN_GOLDEN",
     )
+
+
+def test_radius_scatter_width_follows_log_mass_regimes():
+    """The radius scatter width switches at the logs of the breaks, in linear mass.
+
+    A padded mass between 10 and 131.6 Earth masses is Neptunian: comparing the
+    linear mass with the log thresholds would give it the Jovian width.
+    """
+    masses = np.array([0.5, 2.0, 2.1, 5.0, 10.0, 100.0, 131.0, 140.0, 1e3])
+    width = _tables._radius_scatter_width(masses)
+    expected = np.log(
+        np.array(
+            [1.0403, 1.0403, 1.1460, 1.1460, 1.1460, 1.1460, 1.1460, 1.0737, 1.0737]
+        )
+    )
+    np.testing.assert_array_equal(width, expected)

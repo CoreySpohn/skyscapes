@@ -21,6 +21,7 @@ import pytest
 from scipy import stats
 
 from skyscapes.population import (
+    _tables,
     draw_populations,
     earth_like,
     load_occurrence_table,
@@ -119,8 +120,27 @@ def _exovista_arrays(exovista_worlds):
     }
 
 
-def test_grid_equals_the_exovista_occurrence_grid():
+def _exovista_radius_scatter_width(m_vec_p):
+    """ExoVista's radius scatter width: linear mass against log thresholds."""
+    breaks = _tables._M_BREAK_1, _tables._M_BREAK_2
+    return np.where(
+        m_vec_p <= np.log(breaks[0]),
+        np.log(_tables._CK_SCATTER_TERRAN),
+        np.where(
+            m_vec_p <= np.log(breaks[1]),
+            np.log(_tables._CK_SCATTER_NEPTUNIAN),
+            np.log(_tables._CK_SCATTER_JOVIAN),
+        ),
+    )
+
+
+def test_grid_equals_the_exovista_occurrence_grid(monkeypatch):
     """The vendored tables rebuild ExoVista's occurrence grid cell for cell.
+
+    The table build compares log masses to choose the radius scatter width, where
+    ExoVista compares linear masses; the build is run with ExoVista's comparison
+    to check that everything else matches, and the shipped grid is checked to
+    differ from it for giant planets.
 
     Fails if the table build departs from the generator's convolution or bin edges.
     Basis: floating-point. The two builds convolve in a different order, which
@@ -133,8 +153,11 @@ def test_grid_equals_the_exovista_occurrence_grid():
     from exovista.generate_planets import load_occurrence_rates
 
     rate, m_edge, _, a_edge, *_ = load_occurrence_rates(usebins=True)
-    occurrence = load_occurrence_table()
-    stored = np.asarray(occurrence.rate)
+    monkeypatch.setattr(
+        _tables, "_radius_scatter_width", _exovista_radius_scatter_width
+    )
+    stored, built_m_edge, built_a_edge, _ = _tables._build_grid()
+    monkeypatch.undo()
     build = 256 * float(np.finfo(np.float64).eps)
     np.testing.assert_allclose(
         stored,
@@ -142,13 +165,11 @@ def test_grid_equals_the_exovista_occurrence_grid():
         rtol=float(np.finfo(stored.dtype).eps) + build,
         atol=build * float(np.abs(rate).max()),
     )
-    for got, want in (
-        (occurrence.mass_edges_Mearth, m_edge),
-        (occurrence.a_edges_AU, a_edge),
-    ):
-        got = np.asarray(got)
+    for got, want in ((built_m_edge, m_edge), (built_a_edge, a_edge)):
         edge = float(np.finfo(got.dtype).eps) + 32 * float(np.finfo(np.float64).eps)
         np.testing.assert_allclose(got, want, rtol=edge)
+    shipped = np.asarray(load_occurrence_table().rate)
+    assert not np.allclose(shipped, rate, rtol=1e-3, atol=0.0)
 
 
 def test_distributions_match_the_exovista_generator(exovista_worlds, drawn):

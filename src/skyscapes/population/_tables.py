@@ -327,18 +327,36 @@ def _padded_occurrence(tables):
     return occ_r_pad, occ_m_pad
 
 
+def _radius_scatter_width(m_vec_p):
+    """Width in ln radius of the mass-radius scatter at padded masses [Earth masses].
+
+    The regime is chosen by comparing the log of the mass with the logs of the
+    regime breaks (terran up to 2.04 Earth masses, Neptunian up to 131.6, Jovian
+    above).
+    """
+    ln_m = np.log(m_vec_p)
+    return np.where(
+        ln_m <= np.log(_M_BREAK_1),
+        np.log(_CK_SCATTER_TERRAN),
+        np.where(
+            ln_m <= np.log(_M_BREAK_2),
+            np.log(_CK_SCATTER_NEPTUNIAN),
+            np.log(_CK_SCATTER_JOVIAN),
+        ),
+    )
+
+
 def _scatter_convolved(tables, occ_r_pad, occ_m_pad):
     """Each table filled into the other's regime through the mass-radius scatter.
 
     Returns the rates per cell of the radius and mass tables, before the division
     by the cell sizes in ln.
 
-    The scatter regime of the radius-table fill compares the linear padded mass
-    ``m_vec_p`` with ``np.log(_M_BREAK_1)`` and ``np.log(_M_BREAK_2)``, the
-    logarithms of the breaks, so a linear mass meets a log threshold, as in
-    ExoVista. It is kept for parity with ExoVista; changing it changes the
-    occurrence grid, whose stored bits depend on it. The mass-table fill compares
-    log masses with the same thresholds, which is consistent.
+    The scatter regime of the radius-table fill compares the log of the padded
+    mass with the logs of the regime breaks, as the mass-table fill does. This
+    differs from ExoVista on purpose: its ``generate_planets.py`` compares the
+    linear padded mass with those log thresholds, which gives every mass above
+    about 4.9 Earth masses the Jovian width.
     """
     pad = _PAD
     m_vec, r_vec, a_vec = tables.m_vec, tables.r_vec, tables.a_vec
@@ -362,17 +380,7 @@ def _scatter_convolved(tables, occ_r_pad, occ_m_pad):
 
     new_r_pad = np.log(_host_mass_to_radius(m_vec_p))
     new_m_pad = np.log(_host_radius_to_mass(r_vec_p))
-    # Linear mass against a log threshold: kept for parity with ExoVista;
-    # changing it changes the occurrence grid.
-    sig_r = np.where(
-        m_vec_p <= np.log(_M_BREAK_1),
-        np.log(_CK_SCATTER_TERRAN),
-        np.where(
-            m_vec_p <= np.log(_M_BREAK_2),
-            np.log(_CK_SCATTER_NEPTUNIAN),
-            np.log(_CK_SCATTER_JOVIAN),
-        ),
-    )
+    sig_r = _radius_scatter_width(m_vec_p)
     # Fill the radius grid at 10 Earth radii and above from the mass table.
     r_lo, r_hi = np.log(r_min_p), np.log(r_max_p)
     for i in range(m_vec_p.size):
@@ -383,8 +391,6 @@ def _scatter_convolved(tables, occ_r_pad, occ_m_pad):
             - norm.cdf(r_lo, new_r_pad[i], sig_r[i])
         )
         cv_r += occ_m_pad[:, [i]] * w[None, pad:-pad]
-    # Log mass against a log threshold: consistent, unlike the radius-table
-    # comparison above.
     sig_m = np.where(
         new_m_pad <= np.log(_M_BREAK_1),
         np.log(_CK_SCATTER_TERRAN) / _CK_TERRAN,
