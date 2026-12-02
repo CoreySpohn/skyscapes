@@ -57,7 +57,7 @@ flux = ConstantStar().photon_flux_density(jnp.array([500.0]), 0.0, dist_pc=10.0)
 
 ## `Sources` carries `times_d` and names what built it
 
-`Sources` has two new required leading fields. `times_d` is the times the record was read
+`skyscapes.scene.Sources` has two new required leading fields. `times_d` is the times the record was read
 at, in days from the scene epoch, shape `(T,)` (`(B, T)` for a batched scene).
 `scene_digests` holds one row of eight `uint32` words per frozen scene path
 (`scene.dynamics.frame`, `scene.local_zodi`, `scene.star`), shape `(3, 8)` (`(B, 3, 8)`
@@ -80,7 +80,16 @@ scene and band rule it is about to be read with. It raises
 differ, and returns the labels it could not verify (a record built under `jit` has
 unknown scene digests). The planets, field sources and disk are not compared. A batched
 `Scene` is digested whole and compared with every batch row; a stack of per-target
-records is checked against a sequence of scenes.
+records is checked against a sequence of scenes. Check a batched record against the
+batched scene, not a slice of either against an unpacked one: the refusal says so. A band
+rule made by hand has no pieces, so its `layout` is stamped `absent`, a known value that
+differs from the layout of a built rule.
+
+The stamps are bitwise digests of what the record was built from. A record narrowed to
+another precision after it was built, or built from an owner that was then changed, no
+longer matches that owner, and `check_sources` refuses the pair and says to rebuild.
+Narrow the scene and the rule first, then call `Scene.sources` on them; the record is
+stamped in the precision it is read in.
 
 ```text
 # 6.x
