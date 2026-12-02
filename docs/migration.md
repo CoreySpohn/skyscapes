@@ -1,8 +1,9 @@
 # Moving from 6.0 to 7.0
 
 skyscapes 7.0 has two breaking changes for 6.0 code: every star model declares whether its
-spectrum is apparent, and `Sources` carries the time it was read at. The release also adds
-field sources and field galaxies, whose reads take an observer.
+spectrum is apparent, and `Sources` carries the times it was read at and the facts that
+built it. The release also adds field sources and field galaxies, whose reads take an
+observer.
 
 ## Every star model declares `apparent_spectrum`
 
@@ -54,30 +55,44 @@ class ConstantStar(AbstractStar):
 flux = ConstantStar().photon_flux_density(jnp.array([500.0]), 0.0, dist_pc=10.0)
 ```
 
-## `Sources` carries `time_d`
+## `Sources` carries `times_d` and names what built it
 
-`Sources` has a new required leading field `time_d`, the times the record was read at in
-days from the scene epoch, shape `(T,)` (`(B, T)` for a batched scene). `Scene.sources`
-fills it, so code that gets its record from the scene needs no change. Code that builds a
-`Sources` directly now has to pass it, and a positional call shifts every other field one
-place to the right: `Sources(unscaled_star, ...)` binds `unscaled_star` to `time_d`.
+`Sources` has two new required leading fields. `times_d` is the times the record was read
+at, in days from the scene epoch, shape `(T,)` (`(B, T)` for a batched scene).
+`scene_digests` holds one row of eight `uint32` words per frozen scene path
+(`scene.dynamics.frame`, `scene.local_zodi`, `scene.star`), shape `(3, 8)` (`(B, 3, 8)`
+for a batched scene). A static `built_at` stamps the band rule (`layout` and
+`quadrature`). `Scene.sources` fills all three, so code that gets its record from the
+scene needs no change. Code that builds a `Sources` directly now has to pass `times_d`
+and `scene_digests`, and a positional call shifts every other field two places to the
+right: `Sources(unscaled_star, ...)` binds `unscaled_star` to `times_d`.
 
-Construction refuses a record whose value rows and `time_d` disagree on the number of
-times, and a value with no time axis, with a `ValueError` naming the value. The time
-itself is trusted: the record is a pytree, and a copy made with `eqx.tree_at` or
-`dataclasses.replace` is not checked again. `time_d` is held in the scene's precision, so
-a float64 time given to a float32 scene is rounded before the read.
+Construction refuses a record whose value rows and `times_d` disagree on the number of
+times, a value with no time axis, and a `scene_digests` that is not `(..., 3, 8)`, with a
+`ValueError` naming the value. The time itself is trusted: the record is a pytree, and a
+copy made with `eqx.tree_at` or `dataclasses.replace` is not checked again. `times_d` is
+held in the scene's precision, so a float64 time given to a float32 scene is rounded
+before the read.
+
+`skyscapes.scene.check_sources(sources, scene, quadrature)` compares a record with the
+scene and band rule it is about to be read with. It raises
+`hwoutils.provenance.StampMismatchError` when the rule or the star, frame or local zodi
+differ, and returns the labels it could not verify (a record built under `jit` has
+unknown scene digests). The planets, field sources and disk are not compared. A batched
+`Scene` is digested whole and compared with every batch row; a stack of per-target
+records is checked against a sequence of scenes.
 
 ```text
 # 6.x
 Sources(unscaled_star, star_scale, planets, local_zodi, ...)
 
 # 7.0
-Sources(time_d, unscaled_star, star_scale, planets, local_zodi, ...)
+Sources(times_d, scene_digests, unscaled_star, star_scale, planets, local_zodi, ...)
 ```
 
 Readers of the record take the time from it. The `time_d` argument of jaxedith's
-`rates` and its siblings is gone for that reason.
+`rates` and its siblings is gone for that reason. The `time_d` argument of
+`Scene.sources` is unchanged.
 
 ## Field reads take an observer
 

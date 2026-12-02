@@ -690,39 +690,39 @@ def test_sources_hold_their_time_through_padding_and_batching():
     times = jnp.array([0.0, 30.0, 400.0])
     scenes = [_scene(1), _scene(3)]
     expected = scenes[0].sources(_RULE, Resolution(), times)
-    np.testing.assert_array_equal(expected.time_d, times)
+    np.testing.assert_array_equal(expected.times_d, times)
     padded = Scene.from_scenes([scenes[0]], capacity=4).take(0)
     assert not bool(padded.valid.all())
     np.testing.assert_array_equal(
-        padded.sources(_RULE, Resolution(), times).time_d, times
+        padded.sources(_RULE, Resolution(), times).times_d, times
     )
     batch = Scene.from_scenes(scenes, capacity=4)
     held = batch.sources(_RULE, Resolution(), times)
-    assert held.time_d.shape == (2, 3)
-    np.testing.assert_array_equal(held.time_d, jnp.broadcast_to(times, (2, 3)))
+    assert held.times_d.shape == (2, 3)
+    np.testing.assert_array_equal(held.times_d, jnp.broadcast_to(times, (2, 3)))
     paired = jnp.stack([times, times + 1.0])
     np.testing.assert_array_equal(
-        batch.sources(_RULE, Resolution(), paired).time_d, paired
+        batch.sources(_RULE, Resolution(), paired).times_d, paired
     )
     scalar = scenes[1].sources(_RULE, Resolution(), 30.0)
-    assert scalar.time_d.shape == (1,)
-    assert float(scalar.time_d[0]) == 30.0
-    compiled = jax.jit(lambda s, t: s.sources(_RULE, Resolution(), t).time_d)
+    assert scalar.times_d.shape == (1,)
+    assert float(scalar.times_d[0]) == 30.0
+    compiled = jax.jit(lambda s, t: s.sources(_RULE, Resolution(), t).times_d)
     np.testing.assert_array_equal(compiled(scenes[1], times), times)
 
 
 def test_a_sources_record_cannot_pair_values_with_another_time_axis():
-    """Fails if a record is built whose values and ``time_d`` disagree.
+    """Fails if a record is built whose values and ``times_d`` disagree.
 
     Exact. Replacing the time axis of a real record with a different length, or
     dropping it, raises when the record is rebuilt, naming the offending value.
     """
     record = _scene(2).sources(_RULE, Resolution(), jnp.array([0.0, 30.0]))
     fields = {f.name: getattr(record, f.name) for f in dataclasses.fields(record)}
-    with pytest.raises(ValueError, match="unscaled_star holds 2 times but time_d"):
-        type(record)(**{**fields, "time_d": jnp.zeros(3)})
+    with pytest.raises(ValueError, match="unscaled_star holds 2 times but times_d"):
+        type(record)(**{**fields, "times_d": jnp.zeros(3)})
     with pytest.raises(ValueError, match="trailing time axis"):
-        type(record)(**{**fields, "time_d": jnp.zeros(())})
+        type(record)(**{**fields, "times_d": jnp.zeros(())})
 
 
 def test_a_sources_record_with_a_scalar_value_is_refused_by_name():

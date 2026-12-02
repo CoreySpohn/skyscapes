@@ -2,11 +2,60 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
 import equinox as eqx
 import jax.numpy as jnp
+import numpy as np
+from hwoutils.leaves import is_concrete
+from hwoutils.model_paths import resolve
+from hwoutils.provenance import (
+    DIGEST_WORDS,
+    Digest,
+    Stamps,
+    build_stamps,
+    check_stamp_words,
+    check_stamps,
+    stamp_tree,
+    stamp_words,
+)
 from jaxtyping import Array
+from optixstuff.spectral import Quadrature
 
 from .star import _NodeStar
+
+if TYPE_CHECKING:
+    from .scene import Scene
+
+# Scene paths a record freezes, and the labels of ``Sources.scene_digests`` rows
+# in the same (sorted) order. The planets and field sources are what a fit
+# varies and the disk is not frozen, so none of them is stamped.
+_SOURCES_PATHS = ("dynamics.frame", "local_zodi", "star")
+_SOURCES_LABELS = tuple(f"scene.{path}" for path in _SOURCES_PATHS)
+
+
+def _quadrature_stamps(quadrature: Quadrature) -> Stamps:
+    """The band rule's identity: its layout, always known, and its values.
+
+    The values digest is host-only, so it is unknown when the rule is traced.
+    """
+    value = Digest(quadrature.digest) if is_concrete(quadrature) else None
+    return build_stamps(layout=quadrature.layout_digest, quadrature=value)
+
+
+def _scene_words(scene: Scene) -> np.ndarray:
+    """Digest words of the three frozen scene paths, shape ``(3, 8)``, ``uint32``.
+
+    A batched scene is digested whole, as one owner; a traced leaf gives
+    zeros, which read as unverified.
+    """
+    return stamp_words(
+        tuple(
+            (f"scene.{path}", stamp_tree(resolve(scene, path), label=path))
+            for path in _SOURCES_PATHS
+        )
+    )
 
 
 class Sources(eqx.Module):
@@ -18,21 +67,35 @@ class Sources(eqx.Module):
     reduced from their tables, so the sum is exact in the source however
     rough its spectrum, and exact in the response to the degree of the rule.
     Contract the node axes with the quadrature that built them. The record
-    holds the times it was read at (``time_d``), so a reader takes the time
-    from it and is not given another. A record whose value rows and ``time_d``
+    holds the times it was read at (``times_d``), so a reader takes the time
+    from it and is not given another. A record whose value rows and ``times_d``
     disagree on the number of times is refused at construction; the times
     themselves are trusted, and a record rebuilt with ``eqx.tree_at`` or
     ``dataclasses.replace`` is not rechecked.
 
-    ``time_d`` is held in the scene's precision, so a caller time at a wider
+    ``times_d`` is held in the scene's precision, so a caller time at a wider
     dtype is rounded to it before a disk read.
+
+    The record names what it was built from without holding it. ``built_at``
+    stamps the band rule (``layout`` and ``quadrature``), shared by a batch.
+    ``scene_digests`` holds one row per ``scene.dynamics.frame``,
+    ``scene.local_zodi`` and ``scene.star``, the values the record froze; the
+    planets and field sources, which a fit varies, and the disk, which the
+    record does not freeze, are not stamped. A batched scene is one owner: its
+    rows are the digest of the whole batched subtree, repeated along the batch
+    axes. :func:`check_sources` compares a record with the scene and the rule
+    it is read with.
 
     Attributes are listed unbatched; a batched scene (``Scene.from_scenes``)
     carries a leading batch axis on each.
 
     Attributes:
-        time_d: Times the record was read at, days from the scene epoch, shape
+        times_d: Times the record was read at, days from the scene epoch, shape
             ``(T,)``; the last axis of every time-carrying value below.
+        scene_digests: Digest words of the scene paths the record froze, shape
+            ``(3, 8)``, ``uint32``, one row per ``_SOURCES_LABELS`` entry
+            (``scene.dynamics.frame``, ``scene.local_zodi``, ``scene.star``);
+            zero rows are unknown. Required.
         unscaled_star: Node-effective photon flux density of the host star
             without its ``flux_scale`` [ph s^-1 m^-2 nm^-1], shape ``(W, Q, T)``.
         star_scale: The host star's ``flux_scale``.
@@ -59,9 +122,12 @@ class Sources(eqx.Module):
             [ph s^-1 m^-2 nm^-1], shape ``(W, Q, G, T)``; zero on padded slots;
             None for a scene without field galaxies. The profile and centre
             stay out of it.
+        built_at: Static build facts of the band rule: ``layout`` (known under
+            a trace) and ``quadrature`` (unknown when the rule is traced).
     """
 
-    time_d: Array
+    times_d: Array
+    scene_digests: Array
     unscaled_star: Array
     star_scale: Array
     planets: Array
@@ -72,12 +138,19 @@ class Sources(eqx.Module):
     calibration_bands: tuple = eqx.field(static=True)
     field_sources: Array | None = None
     field_galaxies: Array | None = None
+    built_at: Stamps = eqx.field(static=True, default=(), kw_only=True)
 
     def __check_init__(self):
-        """Refuse values whose time axis is not the one ``time_d`` names."""
-        held = jnp.shape(self.time_d)
+        """Refuse a digest block of the wrong shape and a mismatched time axis."""
+        held = jnp.shape(self.times_d)
         if not held:
-            raise ValueError("time_d must have a trailing time axis, shape (T,)")
+            raise ValueError("times_d must have a trailing time axis, shape (T,)")
+        digests = jnp.shape(self.scene_digests)
+        if len(digests) < 2 or digests[-2:] != (len(_SOURCES_LABELS), DIGEST_WORDS):
+            raise ValueError(
+                f"scene_digests has shape {digests}; expected "
+                f"(..., {len(_SOURCES_LABELS)}, {DIGEST_WORDS})"
+            )
         for name in (
             "unscaled_star",
             "planets",
@@ -92,7 +165,7 @@ class Sources(eqx.Module):
                 )
             if value is not None and jnp.shape(value)[-1] != held[-1]:
                 raise ValueError(
-                    f"{name} holds {jnp.shape(value)[-1]} times but time_d holds "
+                    f"{name} holds {jnp.shape(value)[-1]} times but times_d holds "
                     f"{held[-1]}; a Sources record holds one time axis"
                 )
 
@@ -153,3 +226,64 @@ class Sources(eqx.Module):
             calibration=self.calibration,
             calibration_bands=self.calibration_bands,
         )
+
+
+def check_sources(
+    sources: Sources, scene: Scene | Sequence[Scene], quadrature: Quadrature
+) -> tuple[str, ...]:
+    """Refuse a scene or band rule that is not the one a record was built from.
+
+    Compares the rule's stamps (``layout``, ``quadrature``) with ``built_at``,
+    then the digest rows of ``scene.dynamics.frame``, ``scene.local_zodi`` and
+    ``scene.star`` with those the record froze. A scene rebuilt from the same
+    inputs passes and a changed listed value is refused with the label named.
+    The planets, field sources and disk are not compared.
+
+    A batched ``Scene`` is one owner: it is digested whole and compared with
+    every batch row, so check the batched pair, not a slice against an unpacked
+    scene. A stack of per-target records (``scene_digests`` of shape
+    ``(N, 3, 8)``) is checked against a sequence of N scenes, row by row, as
+    ``coronagraphoto.check_record`` does.
+
+    A check never warns. A digest needs concrete leaves, so a traced scene or
+    rule is returned as unverified rather than refused: call this on the host
+    before a traced program.
+
+    Args:
+        sources: The record, or a stack of records, to read.
+        scene: The scene it will be read with, or one scene per stacked record.
+        quadrature: The band rule the record will be contracted with.
+
+    Returns:
+        The labels that could not be verified, sorted: ``layout``,
+        ``quadrature`` and scene labels such as ``"scene.star"``.
+
+    Raises:
+        ValueError: The digests have the wrong shape, or the number of scenes
+            differs from the record's stack.
+        hwoutils.provenance.StampMismatchError: The band rule or a frozen scene
+            path differs; the message names the label and the batch index.
+    """
+    digests = sources.scene_digests
+    if isinstance(scene, Sequence):
+        scenes = tuple(scene)
+        if jnp.ndim(digests) < 3 or len(scenes) != jnp.shape(digests)[0]:
+            raise ValueError(
+                f"the record has scene_digests of shape {jnp.shape(digests)} but "
+                f"{len(scenes)} scenes were given; pass one scene per stacked record"
+            )
+        current = np.stack([_scene_words(one) for one in scenes])
+    else:
+        current = _scene_words(scene)
+    labels = set(
+        check_stamps(
+            sources.built_at,
+            _quadrature_stamps(quadrature),
+            what="sources",
+            labels=("layout", "quadrature"),
+        )
+    )
+    labels.update(
+        check_stamp_words(digests, current, labels=_SOURCES_LABELS, what="sources")
+    )
+    return tuple(sorted(labels))

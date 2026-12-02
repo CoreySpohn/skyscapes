@@ -6,7 +6,7 @@ from .field import FieldGalaxies, FieldSources
 from .local_zodi import AbstractLocalZodi, AYOZodi, LeinertZodi, PrecomputedZodi
 from .planet import Planet
 from .scene import Scene
-from .sources import Sources
+from .sources import Sources, check_sources
 from .spots import StarSpots
 from .star import AbstractStar, BlackbodyStar, FlatStar, Star
 
@@ -25,4 +25,5 @@ __all__ = [
     "Sources",
     "Star",
     "StarSpots",
+    "check_sources",
 ]

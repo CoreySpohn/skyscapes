@@ -668,10 +668,19 @@ def test_numpy_and_jax_input_build_one_scene(rule, precision, scalar_time):
     compiled = eqx.filter_jit(Scene.sources)(
         host, rule, resolution, jnp.asarray(time_d)
     )
+    # The digest block is uint32, not a float leaf: compare it apart. Host and device
+    # input digest alike; the compiled read saw traced leaves, so its rows are unknown.
+    np.testing.assert_array_equal(eager.scene_digests, expected.scene_digests)
+    assert np.asarray(eager.scene_digests).any(axis=-1).tolist() == [True, True, True]
+    assert not np.asarray(compiled.scene_digests).any()
+
+    def floats(record):
+        return eqx.tree_at(lambda r: r.scene_digests, record, None)
+
     for eager_leaf, expected_leaf, compiled_leaf in zip(
-        jax.tree.leaves(eager),
-        jax.tree.leaves(expected),
-        jax.tree.leaves(compiled),
+        jax.tree.leaves(floats(eager)),
+        jax.tree.leaves(floats(expected)),
+        jax.tree.leaves(floats(compiled)),
         strict=True,
     ):
         assert (

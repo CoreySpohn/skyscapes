@@ -1,5 +1,6 @@
 """Mixed-precision checks for the public scene readers and their sources."""
 
+import dataclasses
 import re
 from dataclasses import replace
 from importlib.metadata import version
@@ -134,6 +135,21 @@ def _assert_closed(fn, args, promotion=None):
 def _check(fn, *args, n=64, promotion=None):
     precision_pair(fn, args, bound=float(ulps(n, np.float32(1))))
     _assert_closed(fn, args, promotion)
+
+
+def _source_values(sources):
+    """The value leaves of a Sources record, without its provenance.
+
+    The stamps digest the band rule and the scene at their own precision, so they
+    legitimately differ between the lanes of a precision pair; the values are
+    what the pair compares.
+    """
+    skip = {"scene_digests", "built_at", "calibration_bands"}
+    return tuple(
+        getattr(sources, field.name)
+        for field in dataclasses.fields(sources)
+        if field.name not in skip
+    )
 
 
 def _closure_cases(cases, promotions):
@@ -337,7 +353,7 @@ def test_scene_forward_closure(promotion, method):
             )
         else:
             _check(
-                lambda s, t, q, r, e: s.sources(q, r, t, ephemeris=e),
+                lambda s, t, q, r, e: _source_values(s.sources(q, r, t, ephemeris=e)),
                 scene,
                 times,
                 rule,

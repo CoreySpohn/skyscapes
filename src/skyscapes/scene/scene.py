@@ -16,6 +16,7 @@ from hwoutils.conversions import contrast_to_delta_mag, days_to_years, mas_to_ar
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import as_float_leaf, is_concrete, is_traced
 from hwoutils.precision import host_build, like
+from hwoutils.provenance import DIGEST_WORDS
 from jaxtyping import Array, ArrayLike
 from optixstuff.spectral import Quadrature, Resolution, spectral_breaks
 from orbix.equations import state_vector_to_keplerian
@@ -32,7 +33,7 @@ from ._system_batch import _PAD_ORBIT
 from .field import FieldGalaxies, FieldSources
 from .local_zodi import AbstractLocalZodi
 from .planet import Planet
-from .sources import Sources
+from .sources import Sources, _quadrature_stamps, _scene_words
 from .star import AbstractStar
 
 _DEFAULT_EPOCH = Epoch()
@@ -1324,7 +1325,6 @@ class Scene(eqx.Module):
             tables.append(self.field_galaxies.spectrum)
         return tuple(tables)
 
-    @_batch_method
     def sources(
         self,
         quadrature: Quadrature,
@@ -1354,8 +1354,31 @@ class Scene(eqx.Module):
 
         Returns:
             The node-effective values of every source, with a length-one time
-            axis for a scalar observation.
+            axis for a scalar observation. The record stamps the band rule and
+            carries the digests of the star, the frame and the local zodi, so
+            ``skyscapes.scene.check_sources`` can later refuse another scene or
+            rule; the digests of a traced scene are unknown.
+
+        Batch axes B prefix outputs; times are (T,) or B + (T,).
         """
+        read = self._read_sources(quadrature, resolution, time_d, ephemeris=ephemeris)
+        words = jnp.asarray(_scene_words(self))
+        return eqx.tree_at(
+            lambda r: r.scene_digests,
+            read,
+            jnp.broadcast_to(words, (*self.batch_shape, *words.shape)),
+        )
+
+    @_batch_method
+    def _read_sources(
+        self,
+        quadrature: Quadrature,
+        resolution: Resolution,
+        time_d: ArrayLike,
+        *,
+        ephemeris=None,
+    ) -> Sources:
+        """Read every source on the nodes of a band rule, without the scene digests."""
         dist_pc = self.dynamics.frame.dist_pc
         unscaled, scale, planets = self._node_star_and_planets(
             quadrature, resolution, time_d, ephemeris
@@ -1381,7 +1404,9 @@ class Scene(eqx.Module):
         luminosity = getattr(self.star, "luminosity_Lsun", None)
         bands = self.calibration_bands()
         return Sources(
-            time_d=jnp.atleast_1d(like(time_d, dist_pc)),
+            times_d=jnp.atleast_1d(like(time_d, dist_pc)),
+            scene_digests=jnp.zeros((3, DIGEST_WORDS), dtype=jnp.uint32),
+            built_at=_quadrature_stamps(quadrature),
             unscaled_star=unscaled,
             star_scale=scale,
             planets=planets,
