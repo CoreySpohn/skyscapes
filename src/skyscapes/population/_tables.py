@@ -519,7 +519,11 @@ def occurrence_table_from_grid(rate, a_edges_AU, mass_edges_Mearth, bin_id):
 
 
 def load_occurrence_table():
-    """The Dulz et al. (2020) nominal occurrence grid, as built by ExoVista.
+    """The Dulz et al. (2020) nominal occurrence grid, built the way ExoVista builds it.
+
+    The radius scatter regime compares log masses. ExoVista compares linear masses
+    against log thresholds, which gives every mass above about 5 Earth masses the
+    Jovian scatter width, so the grid differs from ExoVista above that mass.
 
     Returns:
         The nominal `OccurrenceTable`.

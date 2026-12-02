@@ -119,6 +119,14 @@ page has a runnable example.
 
 skyscapes 7.0 requires `hwoutils>=4.0.0`, `optixstuff>=8.0.0` and `orbix>=7.0.0`.
 
+## The occurrence grid differs from ExoVista above about 5 Earth masses
+
+`load_occurrence_table` builds the nominal grid the way ExoVista does, with one
+difference. The radius scatter regime compares log masses. ExoVista compares linear
+masses against log thresholds, which gives every mass above about 5 Earth masses the
+Jovian scatter width. The total occurrence rate moves from 11.0002 to 11.0060 and draws
+from the table change for giant planets.
+
 ## Two unused public helpers are removed
 
 `skyscapes.physical_model.exojax.build_mie_cloud` is removed, together with its
