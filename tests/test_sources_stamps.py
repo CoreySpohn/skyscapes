@@ -237,6 +237,7 @@ def test_a_slice_of_a_batched_pair_is_refused_with_the_remedy(rule):
     assert "scene." in str(error.value) and "batched" in str(error.value)
 
 
+@pytest.mark.float64_only(reason="narrowing needs a float64 product to start from")
 def test_a_product_narrowed_after_the_build_is_refused_and_says_to_rebuild(
     rule, precision
 ):
@@ -247,8 +248,6 @@ def test_a_product_narrowed_after_the_build_is_refused_and_says_to_rebuild(
     float32 scene or rule differs from the float64 ones the record was built
     from; rebuilding the record from the narrowed owners verifies.
     """
-    if np.dtype(precision) != np.float64:
-        pytest.skip("narrowing needs a float64 product to start from")
     scene = _scene()
     sources = _read(scene, rule)
     scene32 = canonical(scene, precision="float32")
