@@ -62,6 +62,7 @@ from skyscapes.scene import (
     PrecomputedZodi,
     Scene,
     Star,
+    check_sources,
 )
 
 from .conftest import sky_grid
@@ -137,13 +138,15 @@ def _check(fn, *args, n=64, promotion=None):
     _assert_closed(fn, args, promotion)
 
 
-def _source_values(sources):
-    """The value leaves of a Sources record, without its provenance.
+def _source_values(sources, scene, rule):
+    """The value leaves of a Sources record, after its own pair check.
 
-    The stamps digest the band rule and the scene at their own precision, so they
-    legitimately differ between the lanes of a precision pair; the values are
-    what the pair compares.
+    The record is built inside each lane from that lane's scene and rule, so it
+    is stamp-consistent there and the check must pass. The stamps are bitwise
+    digests of the owners at their own precision and so differ between the
+    lanes; they are provenance, not numbers, and the pair compares the values.
     """
+    check_sources(sources, scene, rule)
     skip = {"scene_digests", "built_at", "calibration_bands"}
     return tuple(
         getattr(sources, field.name)
@@ -353,7 +356,9 @@ def test_scene_forward_closure(promotion, method):
             )
         else:
             _check(
-                lambda s, t, q, r, e: _source_values(s.sources(q, r, t, ephemeris=e)),
+                lambda s, t, q, r, e: _source_values(
+                    s.sources(q, r, t, ephemeris=e), s, q
+                ),
                 scene,
                 times,
                 rule,

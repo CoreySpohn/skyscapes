@@ -10,17 +10,25 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.leaves import canonical
 from hwoutils.provenance import StampMismatchError
 from optixstuff.spectral import Band, Quadrature, Resolution
 
 from skyscapes.physical_model import LambertianPhysicalModel
-from skyscapes.scene import BlackbodyStar, Planet, Scene, Sources, check_sources
+from skyscapes.scene import (
+    AYOZodi,
+    BlackbodyStar,
+    Planet,
+    Scene,
+    Sources,
+    check_sources,
+)
 
 BANDS = (Band(500.0, 555.0), Band(735.0, 785.0))
 TIMES = jnp.zeros(2)
 
 
-def _scene(flux_scale=1.0, temperature_K=5772.0, a_AU=1.0):
+def _scene(flux_scale=1.0, temperature_K=5772.0, a_AU=1.0, dist_pc=10.0, zodi=None):
     star = BlackbodyStar(temperature_K, 6.957e8, flux_scale=flux_scale)
     planet = Planet(jnp.ones(1), LambertianPhysicalModel(jnp.array([0.3])))
     return Scene.from_classical(
@@ -28,8 +36,9 @@ def _scene(flux_scale=1.0, temperature_K=5772.0, a_AU=1.0):
         (planet,),
         star_mass_Msun=1.0,
         planet_mass_Msun=0.0,
-        dist_pc=10.0,
+        dist_pc=dist_pc,
         a_AU=jnp.asarray([a_AU]),
+        local_zodi=zodi,
         e=0.0,
         i_rad=0.5,
         W_rad=0.0,
@@ -69,19 +78,30 @@ def test_sources_hold_the_rule_stamps_and_three_digest_rows(rule):
 
 @vv.case("scene-provenance", "code-verification")
 @pytest.mark.parametrize(
-    ("other", "label"),
+    ("base", "other", "label"),
     [
-        (dict(flux_scale=2.0), r"scene\.star"),
-        (dict(temperature_K=5000.0), r"scene\.star"),
+        ({}, dict(flux_scale=2.0), r"scene\.star"),
+        ({}, dict(temperature_K=5000.0), r"scene\.star"),
+        ({}, dict(dist_pc=12.0), r"scene\.dynamics\.frame"),
+        ({}, dict(zodi=AYOZodi()), r"scene\.local_zodi"),
+        (
+            dict(zodi=AYOZodi()),
+            dict(zodi=AYOZodi(surface_brightness_mag_arcsec2=21.0)),
+            r"scene\.local_zodi",
+        ),
     ],
 )
-def test_check_sources_refuses_a_swapped_scene_and_names_the_path(rule, other, label):
-    """Fails if another star passes, or the refusal does not name the path.
+def test_check_sources_refuses_a_swapped_scene_and_names_the_path(
+    rule, base, other, label
+):
+    """Fails if another star, frame or zodi passes, or the refusal does not name
+    the path.
 
-    Truth: the star's digest row differs for any changed leaf, and the error is
-    ``hwoutils.provenance.StampMismatchError`` naming ``scene.star``.
+    Truth: each of the three digest rows differs for any changed leaf, added
+    path or removed path, and the error is
+    ``hwoutils.provenance.StampMismatchError`` naming that row's label.
     """
-    sources = _read(_scene(), rule)
+    sources = _read(_scene(**base), rule)
     with pytest.raises(StampMismatchError, match=label):
         check_sources(sources, _scene(**other), rule)
 
@@ -180,3 +200,62 @@ def test_the_digest_block_must_be_three_rows_of_eight_words():
     fields["scene_digests"] = jnp.zeros((2, 8), jnp.uint32)
     with pytest.raises(ValueError, match=r"expected \(\.\.\., 3, 8\)"):
         Sources(**fields)
+
+
+def test_a_hand_made_rule_has_no_layout_and_nothing_is_unverified():
+    """Fails if a rule with no pieces reads as an unverifiable layout, or a
+    hand-made rule passes for a built one.
+
+    Truth: a hand-made rule has no layout, a known absence stamped ``absent``;
+    its record verifies against itself with no unverified label, and the
+    ``layout`` of a built rule is a known value that differs from it.
+    """
+    hand = Quadrature.monochromatic(550.0)
+    scene = _scene()
+    sources = _read(scene, hand)
+    assert dict(sources.built_at)["layout"] == "absent"
+    assert check_sources(sources, scene, hand) == ()
+    built = Quadrature.build(BANDS, order=3)
+    with pytest.raises(StampMismatchError, match="layout"):
+        check_sources(sources, scene, built)
+    with pytest.raises(StampMismatchError, match="layout"):
+        check_sources(_read(scene, built), scene, hand)
+
+
+def test_a_slice_of_a_batched_pair_is_refused_with_the_remedy(rule):
+    """Fails if the refusal of a slice does not say why or what to do.
+
+    Truth: a batched scene is digested whole, so one member's scene never
+    matches a row of the batched record; the message says to check the batched
+    pair, not a slice.
+    """
+    scenes = [_scene(), _scene(flux_scale=2.0)]
+    sources = Scene.from_scenes(scenes).sources(rule, Resolution(), TIMES)
+    row = jax.tree.map(lambda x: x[0], sources)
+    with pytest.raises(StampMismatchError, match=r"not a slice") as error:
+        check_sources(row, scenes[0], rule)
+    assert "scene." in str(error.value) and "batched" in str(error.value)
+
+
+def test_a_product_narrowed_after_the_build_is_refused_and_says_to_rebuild(
+    rule, precision
+):
+    """Fails if a record narrowed to float32 after the build verifies against
+    narrowed owners, or the refusal does not say to rebuild.
+
+    Truth: stamps are bitwise digests of what the record was built from, so a
+    float32 scene or rule differs from the float64 ones the record was built
+    from; rebuilding the record from the narrowed owners verifies.
+    """
+    if np.dtype(precision) != np.float64:
+        pytest.skip("narrowing needs a float64 product to start from")
+    scene = _scene()
+    sources = _read(scene, rule)
+    scene32 = canonical(scene, precision="float32")
+    rule32 = canonical(rule, precision="float32")
+    with pytest.raises(StampMismatchError, match=r"rebuild the record"):
+        check_sources(sources, scene32, rule)
+    with pytest.raises(StampMismatchError, match=r"quadrature.*rebuild the record"):
+        check_sources(sources, scene, rule32)
+    rebuilt = scene32.sources(rule32, Resolution(), TIMES.astype(np.float32))
+    assert check_sources(rebuilt, scene32, rule32) == ()
