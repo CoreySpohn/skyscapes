@@ -723,3 +723,16 @@ def test_a_sources_record_cannot_pair_values_with_another_time_axis():
         type(record)(**{**fields, "time_d": jnp.zeros(3)})
     with pytest.raises(ValueError, match="trailing time axis"):
         type(record)(**{**fields, "time_d": jnp.zeros(())})
+
+
+def test_a_sources_record_with_a_scalar_value_is_refused_by_name():
+    """Fails if a value with no time axis raises anything but the named refusal.
+
+    A positional call of the old field order lands a scalar ``star_scale`` in
+    the ``unscaled_star`` slot; the check names the value instead of raising an
+    ``IndexError`` from its shape.
+    """
+    record = _scene(2).sources(_RULE, Resolution(), jnp.array([0.0, 30.0]))
+    fields = {f.name: getattr(record, f.name) for f in dataclasses.fields(record)}
+    with pytest.raises(ValueError, match="unscaled_star must have a trailing time"):
+        type(record)(**{**fields, "unscaled_star": jnp.asarray(1.0)})

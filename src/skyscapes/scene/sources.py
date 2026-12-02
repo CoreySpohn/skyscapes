@@ -19,7 +19,16 @@ class Sources(eqx.Module):
     rough its spectrum, and exact in the response to the degree of the rule.
     Contract the node axes with the quadrature that built them. The record
     holds the times it was read at (``time_d``), so a reader takes the time
-    from it and cannot be given a different one.
+    from it and is not given another. A record whose value rows and ``time_d``
+    disagree on the number of times is refused at construction; the times
+    themselves are trusted, and a record rebuilt with ``eqx.tree_at`` or
+    ``dataclasses.replace`` is not rechecked.
+
+    ``time_d`` is held in the scene's precision, so a caller time at a wider
+    dtype is rounded to it before a disk read.
+
+    Attributes are listed unbatched; a batched scene (``Scene.from_scenes``)
+    carries a leading batch axis on each.
 
     Attributes:
         time_d: Times the record was read at, days from the scene epoch, shape
@@ -77,6 +86,10 @@ class Sources(eqx.Module):
             "field_galaxies",
         ):
             value = getattr(self, name)
+            if value is not None and not jnp.ndim(value):
+                raise ValueError(
+                    f"{name} must have a trailing time axis, shape (..., T)"
+                )
             if value is not None and jnp.shape(value)[-1] != held[-1]:
                 raise ValueError(
                     f"{name} holds {jnp.shape(value)[-1]} times but time_d holds "
