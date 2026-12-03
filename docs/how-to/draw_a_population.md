@@ -189,3 +189,15 @@ so selecting or reordering the hosts leaves the planets of the remaining stars
 unchanged. `sample` prunes each star independently and keeps the innermost
 `max_planets`, which is the process the density describes before pruning, so
 treat the density as that of the unpruned process.
+
+## Place a batch on a device
+
+`Scene.from_scenes`, `to_scenes` and `from_table` take a `device` argument that says
+where the batch's leaves live. The default, `None`, uses the JAX default device and
+leaves the arrays uncommitted, so a computation places them as it needs. A scene that
+was never packed comes back from `to_scenes` unchanged, with its arrays' own
+placement.
+
+`device="cpu"` commits the batch to the CPU device. A jitted computation follows its
+committed arguments, so it runs on the CPU, or raises when it also receives arrays
+committed to an accelerator. Pass a JAX device or sharding to commit the batch there.
