@@ -1,64 +1,158 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+  display_name: Python 3
+mystnb:
+  execution_mode: force
+---
+
 # Band integrals of tabulated spectra
 
-A tabulated stellar spectrum is rough: a PHOENIX table has more lines in a
-band than any affordable number of wavelength nodes, so reading it at the
-nodes misses its band integral by an amount that depends on the table and the
-band, and more nodes do not converge. Splitting the band at every knot is exact but costs a set of nodes
-per knot. `Scene.sources` keeps the nodes of the band rule and changes the
-number read at each one instead.
+A coronagraph does not look at one wavelength. It collects light over a band, so the
+quantity that matters is the star's flux integrated over, say, 500 to 600 nm. For a
+blackbody that integral is easy. For a real star it is not, because the spectrum is
+full of lines. This page shows why a few well-chosen wavelengths cannot do the job, and
+what `Scene.sources` does instead.
 
-On one piece of a band, with nodes $\lambda_k$, weights $w_k$ and the Lagrange
-polynomials $\ell_k$ of the nodes, a spectrum $\phi$ has the node-effective value
+## A real spectrum across one band
+
+Let's take a PHOENIX model atmosphere for a Sun-like star at 10 pc. Its table holds
+far more points than any rule we can afford to evaluate.
+
+```{code-cell} ipython3
+import hwostyle
+import jax
+import jax.numpy as jnp
+import matplotlib.pyplot as plt
+import numpy as np
+from hwoutils.constants import Mearth2kg, Msun2kg, Rsun2m
+from optixstuff.spectral import Band, Quadrature, Resolution
+
+from skyscapes import Scene
+from skyscapes.io import from_phoenix
+from skyscapes.physical_model import LambertianPhysicalModel
+from skyscapes.scene import Planet
+
+jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
+
+star = from_phoenix(
+    5800.0, 4.5, dist_pc=10.0, radius_m=Rsun2m, wavelength_range_nm=(400.0, 900.0)
+)
+print(star)
+
+wavelength_nm = np.linspace(500.0, 600.0, 200001)
+flux = np.asarray(star.photon_flux_density(jnp.asarray(wavelength_nm), jnp.zeros(()), dist_pc=10.0))
+exact = np.trapezoid(flux, wavelength_nm)
+
+fig, ax = plt.subplots(figsize=(6.4, 3.4), layout="constrained")
+ax.plot(wavelength_nm, flux / 1e6)
+ax.set_xlabel("Wavelength [nm]")
+ax.set_ylabel("Photon flux density\n" r"[$10^6$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]")
+plt.show()
+print(f"integral over 500 to 600 nm, on a fine grid: {exact:.4e} ph/s/m^2")
+```
+
+The spectrum has deep absorption lines, and the exact integral on a fine grid is the
+number printed. Every rule below is judged against it.
+
+## Reading the table at a few wavelengths
+
+The usual way to integrate a smooth function is a Gauss rule: evaluate at a handful of
+nodes and add them with weights. Here are four Gauss-Legendre nodes on the band, drawn
+on the spectrum, and the error of the rule as the number of nodes grows.
+
+```{code-cell} ipython3
+def gauss_estimate(n_nodes):
+    x, w = np.polynomial.legendre.leggauss(n_nodes)
+    nodes = 550.0 + 50.0 * x
+    values = np.asarray(star.photon_flux_density(jnp.asarray(nodes), jnp.zeros(()), dist_pc=10.0))
+    return nodes, np.sum(50.0 * w * values)
+
+
+four_nodes, _ = gauss_estimate(4)
+counts = np.array([2, 4, 8, 16, 32, 64, 128])
+errors = np.array([gauss_estimate(n)[1] / exact - 1.0 for n in counts])
+
+fig, axes = plt.subplots(1, 2, figsize=(10, 3.4), layout="constrained")
+axes[0].plot(wavelength_nm, flux / 1e6)
+axes[0].vlines(four_nodes, 0.0, 1.4, color="gray", ls="--", label="four nodes")
+axes[0].set_xlabel("Wavelength [nm]")
+axes[0].set_ylabel("Photon flux density\n" r"[$10^6$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]")
+axes[0].legend(frameon=False, loc="lower right")
+axes[1].semilogy(counts, np.abs(errors), "o-")
+axes[1].set_xscale("log")
+axes[1].set_xlabel("Number of nodes")
+axes[1].set_ylabel("Relative error")
+plt.show()
+print("relative error with four nodes:", errors[1])
+```
+
+The error with four nodes is large, and the right panel shows the more important
+fact: more nodes do not make it small. The spectrum has more lines than any affordable
+number of nodes, so the rule keeps landing on or off a line by chance. Splitting the band at every line is exact but costs a set of
+nodes per line. What is needed is a rule that keeps four nodes and reads the table
+more cleverly.
+
+## Reading the whole table at each node
+
+`Scene.sources` keeps the nodes of the band rule and changes the number read at each
+one instead. On one piece of a band, with nodes $\lambda_k$, weights $w_k$ and the
+Lagrange polynomials $\ell_k$ of the nodes, a spectrum $\phi$ has the node-effective
+value
 
 $$\bar\phi_k = \frac{1}{w_k} \int \phi(\lambda)\, \ell_k(\lambda)\, d\lambda .$$
 
-Summed with the weights and a response $R$ at the nodes, these values give the
-integral of $\phi R$ over the piece: exactly in $\phi$, however rough, and
-exactly for any $R$ that is a polynomial of degree below the number of nodes.
+Read the equation in words: at each node, instead of the spectrum's value there, take
+its weighted average over the whole band, with the node's own Lagrange polynomial as
+the weight. Summed with the weights and a response $R$ at the nodes, these values give
+the integral of $\phi R$ over the piece: exactly in $\phi$, however rough, and exactly
+for any $R$ that is a polynomial of degree below the number of nodes.
 
-A table is linear in its values through its own interpolant, so $\bar\phi$ is a
-fixed matrix applied to the table values. The matrix depends on the nodes and
-on the table's knots, never on a value, so it is built once on the host
-(`optixstuff.spectral.Resolution`) and applied inside the traced program,
-where the table values stay live leaves: they can be fitted, and they change
-without a retrace.
+A table is linear in its values through its own interpolant, so $\bar\phi$ is a fixed
+matrix applied to the table values. The matrix depends on the nodes and on the table's
+knots, never on a value, so it is built once on the host
+(`optixstuff.spectral.Resolution`) and applied inside the traced program, where the
+table values stay live leaves: they can be fitted, and they change without a retrace.
 
-```python
-import jax.numpy as jnp
-import numpy as np
-from optixstuff.spectral import Band, Quadrature, Resolution
+## The same band through `Scene.sources`
 
-from skyscapes.physical_model import LambertianPhysicalModel
-from skyscapes.scene import Planet, Scene, Star
+Build the shared scene around this star, the rule for the band, and the operator that
+applies the equation. Then compare with the fine-grid integral.
 
-wavelengths_nm = np.linspace(400.0, 900.0, 2001)
-flux_jy = 1.0 + 0.5 * np.sin(wavelengths_nm)  # many lines per band
-star = Star(
-    wavelengths_nm=wavelengths_nm,
-    times_d=np.zeros(1),
-    flux_density_jy=flux_jy[:, None],
-    interpolation_method="linear",
-)
+```{code-cell} ipython3
 scene = Scene.from_classical(
     star,
     Planet(jnp.ones(1), LambertianPhysicalModel(jnp.array([0.3]))),
     star_mass_Msun=1.0,
-    planet_mass_Msun=0.0,
+    planet_mass_Msun=jnp.array([Mearth2kg / Msun2kg]),
     dist_pc=10.0,
-    a_AU=1.0,
-    e=0.0,
-    i_rad=0.5,
-    W_rad=0.0,
-    w_rad=0.0,
-    M0_rad=0.3,
+    a_AU=jnp.array([1.0]),
+    e=jnp.array([0.0167]),
+    i_rad=jnp.deg2rad(jnp.array([60.0])),
+    W_rad=jnp.array([0.0]),
+    w_rad=jnp.array([0.0]),
+    M0_rad=jnp.array([0.0]),
 )
 
 rule = Quadrature.build([Band(500.0, 600.0)])  # four nodes, no star knots
+print(rule)
 resolution = Resolution.build(rule, *scene.spectral_tables())
 sources = scene.sources(rule, resolution, jnp.zeros(1))
 star_band = rule.integrate(sources.star)  # (bands, times), exact in the table
 planet_band = rule.integrate(sources.planets)  # (bands, planets, times)
+
+print(f"fine grid:          {exact:.6e}")
+print(f"Scene.sources rule: {float(star_band[0, 0]):.6e}")
+print("relative difference:", float(star_band[0, 0]) / exact - 1.0)
 ```
+
+The same four nodes now reproduce the fine-grid integral to the relative difference printed, which is
+set by the fine grid's own accuracy. The planet's band flux comes out of the same call, and it is the
+star's node-effective flux times the planet's contrast.
+
+## What each source reduces
 
 `Scene.spectral_tables()` lists the sources that need an operator: the star
 when it is a `Star`, each planet group whose physical model declares knots, and
@@ -66,12 +160,23 @@ a `PrecomputedZodi`. `Resolution.build` builds one operator per pair of a band
 rule and a knot grid; stars that share a grid (all PHOENIX models) share it.
 Each source then has its own node method:
 
-| Source | Node method | What it returns |
-|---|---|---|
-| `Star` | `node_flux_density` | The table reduced by its operator. A smooth star (`BlackbodyStar`, `FlatStar`) is sampled at the nodes, which is exact Gauss on a smooth spectrum. |
-| Planet model without knots | `node_photon_flux_density` | Reflected light: its contrast at the nodes times the node-effective star. Thermal light (`BlackbodyPhysicalModel`): its own flux at the nodes; the star does not enter. |
-| Planet model with knots | `node_photon_flux_density` | Its flux evaluated on a fine grid between the union of the knots of its table and the star's (knots closer than the wavelength tolerance stay distinct edges), and reduced: exact in both tables. A `SumPhysicalModel` holding a tabulated component is reduced as one table on the union of its components' knots. |
-| Local zodi | `node_radiance` | `PrecomputedZodi`: its table reduced. `AYOZodi` and `LeinertZodi`: sampled at the nodes, which is exact when they are declared to `Quadrature.build`, because their knots are then piece edges. |
+- `Star`, through `node_flux_density`: the table reduced by its operator. A smooth
+  star (`BlackbodyStar`, `FlatStar`) is sampled at the nodes, which is exact Gauss on a
+  smooth spectrum.
+- A planet model without knots, through `node_photon_flux_density`: its contrast at
+  the nodes times the node-effective star for reflected light. For thermal light
+  (`BlackbodyPhysicalModel`) it returns its own flux at the nodes, and the star does
+  not enter.
+- A planet model with knots, through `node_photon_flux_density`: its flux evaluated on
+  a fine grid between the union of the knots of its table and the star's (knots closer
+  than the wavelength tolerance stay distinct edges), and reduced, so it is exact in
+  both tables. A `SumPhysicalModel` holding a tabulated component is reduced as one
+  table on the union of its components' knots.
+- The local zodi, through `node_radiance`: a `PrecomputedZodi` has its table reduced.
+  `AYOZodi` and `LeinertZodi` are sampled at the nodes, which is exact when they are
+  declared to `Quadrature.build`, because their knots are then piece edges.
+
+## The assembled record
 
 `Scene.sources` assembles them once into a `Sources` record: `star`
 (bands, nodes, times), `planets` (bands, nodes, planets, times) in flux form,
@@ -90,6 +195,8 @@ star's node-effective value instead of its point sample.
 planets the same way; the resolution is required, and a scene with no table
 takes an empty `Resolution()`.
 
+## What a fit can and cannot move
+
 A fit cannot move a knot grid the operators were built on: every table holds
 its knots as a static `optixstuff.spectral.Knots` (immutable float64 host data,
 compared by its digest), never as a leaf, so a fit request that names a knot
@@ -98,6 +205,8 @@ grid is refused and a gradient has no knot entry.
 `Scene.contrasts`, `Scene.planet_flux_densities` and `photon_flux_density` remain
 point reads: right for a monochromatic question and for a smooth contrast,
 wrong by the stellar line error for a band quantity under a rough star.
+
+## Three rules for the right operator
 
 Three rules keep an operator from being applied to the wrong table:
 
@@ -115,3 +224,13 @@ Three rules keep an operator from being applied to the wrong table:
 An operator belongs to the full rule: `Quadrature.band(i)` has no operator of
 its own, so a route that works band by band reads `Scene.sources` once on the
 full rule and carries the rows of each band.
+
+## What this page established
+
+- A real stellar spectrum has more lines than any affordable node count, so a point
+  rule on it does not converge as nodes are added.
+- `Scene.sources` keeps four nodes and reads the whole table at each, which reproduces
+  the exact band integral.
+
+The [band contrasts how-to](../how-to/band_contrasts.md) applies this to a planet's
+contrast in a set of bands.
