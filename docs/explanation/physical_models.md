@@ -420,5 +420,5 @@ the requested output wavelengths then add interpolation cost.
 
 ## See also
 
-- [Source models](source_models) -- `Planet` and the rest of the
+- [Source models](source_models.md) -- `Planet` and the rest of the
   scene hierarchy

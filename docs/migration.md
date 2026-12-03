@@ -112,7 +112,7 @@ code has nothing to migrate for them. The observer is a required
 where the telescope is: pass `L2HaloObserver.from_default()` for a telescope at L2 or
 `GeocentricObserver()` for data taken from the Earth, whose positions include the
 barycentric offset of the Sun. Pre-release builds took an optional `observer_AU=` keyword
-with an Earth default, which is removed. The [field sources](explanation/field_sources)
+with an Earth default, which is removed. The [field sources](explanation/field_sources.md)
 page has a runnable example.
 
 ## Dependency floors

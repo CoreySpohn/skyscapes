@@ -1,0 +1,172 @@
+# ExoVista systems in skyscapes
+
+[ExoVista](https://github.com/nasa/ExoVista) generates a complete simulated
+planetary system: a stellar spectrum, planets with time-resolved spectra, and a
+dust disk. {func}`skyscapes.from_exovista` turns one FITS file into a
+{class}`skyscapes.Scene`; skyscapes does not generate systems itself. This page
+records what the importer reads, how it converts it, and which conventions the
+resulting scene follows. The task-oriented steps are in
+[load an ExoVista system](../how-to/load_exovista.md).
+
+The importer fills the same slots as a hand-built scene (see
+[what a scene holds](the_scene.md)): a tabulated `Star`, planets with a
+`GridPhysicalModel` or `TimeSeriesPhysicalModel`, an `ExovistaDisk`, and a
+shared `orbix.system.System`.
+
+## Imported starspots and the stellar header
+
+`Star.spots` is either `None` or a `StarSpots` object imported from the
+optional ExoVista spot extension. It stores `times_d` and geometry
+arrays with shape `(n_times, n_spots)`:
+
+| Field | Meaning |
+|---|---|
+| `latitude_deg`, `longitude_deg` | Recorded positions in the source's stellar coordinate convention |
+| `area_m2` | Total spot area, including the umbra, converted from the FITS area units |
+| `area_ratio` | Total spot area divided by umbra area |
+| `umbra_temperature_K`, `penumbra_temperature_K` | Component temperatures from the stellar header, or `None` when absent |
+
+A `Star` carries no free-form header. Host data a scene does not model
+(`TEFF`, a target name, the original west-based `PA`) stays in the file; `RA`
+and `DEC` are read onto the scene's sky frame. `skyscapes.io.exovista_header(path)`
+returns the star extension's cards as a plain dictionary under uppercase keys,
+excluding blank, `COMMENT`, and `HISTORY` cards:
+
+Needs an ExoVista file on disk, so the block is not executed.
+
+```python notest
+from skyscapes.io import exovista_header, from_exovista
+
+path = "path/to/exovista_system.fits"
+scene = from_exovista(path, load_disk=False, local_zodi=None)
+teff_K = exovista_header(path)["TEFF"]
+```
+
+Because the dictionary lives beside the scene, scenes loaded from files whose
+headers differ still share one structure and batch with `Scene.from_scenes`,
+provided each is loaded with `load_disk=False, local_zodi=None` (batches carry
+no disk and no local zodi).
+The system's disk orientation uses `Scene.midplane_inc_deg = I`
+and `Scene.midplane_position_angle_deg = (90 + PA) % 360` in the east/north chart, for
+parametric disks and visualization outlines. The header does not supply
+spot evolution or an evaluator for spatially resolved stellar intensity. A downstream
+diameter-only coronagraph response does not acquire asymmetric
+starspot leakage merely by loading `Star.spots`. That calculation
+requires a surface-brightness model and an optical response evaluated
+across the stellar disk.
+
+## ExoVista layouts and time conventions
+
+The importer supports float32 and float64. It subtracts the stellar position
+and velocity in NumPy float64 before converting the relative states to the
+scene precision. ExoVista stores elapsed simulation
+years. The importer assigns simulation time zero to J2000.0 and
+converts Julian years using
+`absolute_dates = 2451545.0 + 365.25 * elapsed_years`. This assigned origin is
+not a measured observation date, and the year values are not calendar
+decimal years. The first stellar timestamp sets `system.epoch`, split
+into whole and fractional days on the host. The file states no time scale;
+the default `tdb` label applies without conversion. Stored stellar, spot,
+planet-table, and orbit reference times are always days from the first
+stellar timestamp. To observe several files on a common clock, pass
+`epoch=shared_epoch` to the importer. Scene reads, including stellar flux,
+time-series planet contrast and `system.dynamics.solve`, take offsets from
+the shared epoch. Pass `system.epoch.days(jd=absolute_dates)` as host float64
+so each scene can subtract its own first-sample offset before narrowing.
+For varying float32 time arguments inside JIT, use the default first-sample
+epoch and difference the dates on the host first.
+
+The importer locates the star and planets using their FITS headers.
+It supports the legacy stellar extension and the newer layout with a
+spot extension before the star, including ExoVista v2.6, without
+relying on an extension-count header alone.
+
+## Orbital dynamics of loaded planets
+
+At the first stored epoch, each selected planet reproduces its FITS position
+and velocity relative to the star, to rounding precision in the (east, north,
+away) frame. The Jacobi chain contains only the star and the selected planets.
+
+In a two-planet v2.6 file, extension 5 holds the star and extensions 6 and 7
+hold the planets. With the default scene epoch, day zero is the first stored
+epoch.
+
+```python notest
+import jax
+import numpy as np
+from astropy.io import fits
+
+from skyscapes.io import from_exovista
+
+jax.config.update("jax_enable_x64", True)
+path = "two_planets_v2.6.fits"
+scene = from_exovista(path, planet_indices=[0, 1], load_disk=False)
+with fits.open(path) as hdul:
+    states = np.stack([hdu.data[0, 9:15].astype(np.float64) for hdu in hdul[5:8]])
+relative = states[1:] - states[0]
+axes = np.array([-1, 1, -1])  # west/north/toward to east/north/away
+ephem = scene.ephemeris(np.array([0.0]))
+bodies = ephem.scene_planet_indices  # scene order on the ephemeris body axis
+r = ephem.position_AU[:, 0]
+v = ephem.velocity_AU_per_d[:, 0]
+np.testing.assert_allclose(r[bodies] - r[0], relative[:, :3] * axes, rtol=0, atol=1e-9)
+np.testing.assert_allclose(
+    v[bodies] - v[0], relative[:, 3:] * axes / 365.25, rtol=0, atol=1e-9
+)
+```
+
+Dynamics stores the stellar and planetary masses and the observer distance.
+These are available through
+`Scene.star_mass_Msun`, `Scene.planet_mass_Msun`, and `Scene.dist_pc`.
+`Scene.ephemeris(time_d)` propagates the shared system with Markley by
+default. Its barycentric states support star-relative planet geometry,
+stellar reflex motion, and radial velocity without separate orbit solves.
+
+With `planet_spectra="phase"`, the importer evaluates the shared ephemeris
+at each planet's recorded times. It uses the star-relative positions to
+assign a star-planet-observer angle to each spectrum and interpolates the
+contrast onto a regular phase grid. With `planet_spectra="time"`, the
+contrasts retain their FITS timestamps.
+
+The stellar angular diameter is $2 R_\star / d$, computed from the
+header's `RSTAR` (solar radii) and `DIST` (pc). ExoVista's `ANGDIAM`
+card is not used for it, because its meaning depends on the input: a
+scene built from a system file stores the angular radius there, while a
+scene built from the target catalog stores the angular diameter and
+derives `RSTAR` from it. Every ExoVista version this importer reads
+records `RSTAR` and `DIST`; a stellar header without a finite `RSTAR` of at least zero and a
+finite positive `DIST` is rejected rather than read from `ANGDIAM` at a
+possibly halved size.
+
+ExoVista documents the stellar spectral columns as observer flux
+density in Jy, but the v2.5 and v2.6 writers store the PHOENIX emergent
+surface flux density $F_\lambda$ in erg s$^{-1}$ cm$^{-2}$ cm$^{-1}$,
+multiplied by the area of their limb-darkening mask (0.91091 of the
+geometric disk for the solar coefficients they hard-code). A stellar
+extension marked `SPECUNIT='Jy'` is read as Jy. A newer-layout file
+without the marker is converted to the observer flux density
+
+$$F_\nu = \frac{F_\lambda^{\rm stored}}{0.91091}
+\left(\frac{R_\star}{d}\right)^2 \frac{\lambda^2}{c},$$
+
+using the header's `RSTAR` and `DIST`, with no factor of $\pi$ because
+PHOENIX tabulates flux rather than intensity. Both must be finite numbers,
+or the import fails. When the header carries a numeric `VMAG` and a
+channel lies within 60 nm of 550 nm, the converted spectrum there must lie
+within a factor of three of that magnitude's flux, or the import fails
+rather than guess the units. Without either, the spectrum is converted
+with a warning that it could not be checked. Legacy-layout files are read
+as Jy, and an explicitly different `SPECUNIT` is rejected.
+
+The `planet_spectra` argument determines the planet contrast model:
+
+| Mode | Behavior |
+|---|---|
+| `"auto"` (default) | Legacy layout uses `GridPhysicalModel`; newer layout uses `TimeSeriesPhysicalModel`. |
+| `"time"` | Retains contrast at recorded physical epochs in either layout. |
+| `"phase"` | Converts the record to a phase-only `GridPhysicalModel`, discarding time-dependent activity history. |
+
+The time-series model returns NaN outside a multi-epoch record and
+treats a single epoch as a constant snapshot. Its spectral queries
+remain bounded by the wavelength grid. See
+[physical models](physical_models.md) for the time-aware contrast API.
