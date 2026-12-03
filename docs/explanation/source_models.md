@@ -224,14 +224,10 @@ The native ExoVista cube is host contrast per pixel; its radiance divides by
 the native pixel solid angle before resampling as a density. Composites ask
 every component to render on the requested grid before summation.
 
-Parametric disks carry a typed `amplitude` and no orientation. The orientation
-belongs to the scene: `Scene.midplane_inc_deg` (zero face-on) and
-`Scene.midplane_position_angle_deg` (major axis north through east) are array
-leaves, so a fit can free them, and the scene passes them to every disk read.
-A disk read on its own takes the same two angles as required keyword arguments
-(`inclination_deg`, `position_angle_deg`). A composite reads every component at
-the one orientation. Stored cubes retain their native sky geometry and accept
-and ignore the angles. No detector handedness is implicit.
+Parametric disks carry a typed `amplitude` and no orientation: the scene owns it, as
+`Scene.midplane_inc_deg` and `Scene.midplane_position_angle_deg`, and a disk read on
+its own takes `inclination_deg` and `position_angle_deg` as required keywords. The
+conventions are on the [scene geometry page](scene_geometry.md).
 
 ```python
 import jax.numpy as jnp
@@ -269,9 +265,7 @@ image = disk.photon_radiance(
 )
 ```
 
-A standalone read tilts the same disk by passing other angles; a scene holds
-the same two angles as `midplane_inc_deg` and `midplane_position_angle_deg`
-and reads the same image:
+A standalone read tilts the same disk by passing other angles:
 
 ```python continuation
 tilted = disk.photon_radiance(

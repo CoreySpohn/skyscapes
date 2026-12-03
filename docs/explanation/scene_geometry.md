@@ -21,7 +21,8 @@ pip install 'skyscapes[viz]'
 ```
 
 Every figure below is drawn from the same synthetic system, built on the
-page, so each view can be checked against the others.
+page, so each view can be checked against the others. The first two show the
+system itself; the conventions they follow are collected after them.
 
 ```{code-cell} ipython3
 import hwostyle
@@ -80,31 +81,6 @@ system = Scene.from_classical(
 )
 ```
 
-(scene-frames)=
-## The frames
-
-| Quantity | Convention |
-|---|---|
-| Sky frame | `(x, y, z)`, star-centered. `x` is the east offset (Delta alpha* = Delta RA cos Dec), `y` the north (Dec) offset, and `+z` points away from the observer. This (east, north, away) frame is right-handed, with dz/dt positive receding. `Scene.ephemeris` holds barycentric states; `Scene.positions` returns star-relative `(x, y)` in arcsec. The phase angle is the standard star-planet-observer angle, 0 at full phase (planet behind the star) and pi at new phase, as orbix returns it, so `cos(beta) = z / r` in this frame. |
-| Sky images | Pixel centers and orientation come from the caller's `PixelGrid`. The standard north-up grid has `SkyOrientation(0, parity=-1)`, east to the left. Other rotations, parity and pixel bases are explicit. |
-| Disk orientation | `Scene.midplane_inc_deg` and `Scene.midplane_position_angle_deg` are the one live orientation; the scene passes them to every disk read, and a parametric disk carries none. A standalone disk read takes `inclination_deg` and `position_angle_deg` as keyword arguments. Loaded cubes retain their native geometry and ignore them. |
-| Inclination | Zero face-on; the projected axis ratio is `abs(cos(i))`. The representations `(i, PA)` and `(180-i, PA+180)` describe the same plane and near half. |
-| Position angle | Astronomical, north through east: PA=0 places the major axis north-south, PA=90 east-west. |
-| Near side | For inclination below 90, the near minor direction is `(-cos(PA), sin(PA))` in east/north; it reverses above 90. Grains toward the observer scatter forward. |
-| Scattering angle | Zero forward scattering; the planetary illumination phase is its supplement. |
-
-`plot_disk_radiance` displays photon radiance in east/north coordinates,
-resampling an oriented Image to a north-up display grid. Bare arrays are
-already north-up radiance and need an explicit pixel scale.
-
-The ExoVista loader converts header `(I, PA)` to astronomical
-`(I, (90+PA) % 360)`. Negating the writer's west and toward axes gives
-nodes `(-cos(PA), sin(PA), 0)` and near vector
-`(cos(I) sin(PA), cos(I) cos(PA), -sin(I))`. The converted angle preserves
-that node line and the near vector. Header `(60,30)` therefore becomes
-`(60,120)`, with the near half at astronomical PA 30. Stored images and
-already on-sky orbital states are not rotated again.
-
 ## The system on the sky and side on
 
 {func}`~skyscapes.viz.plot_system` draws a system in one physical frame.
@@ -126,6 +102,26 @@ The dashed line on the sky view is the line of nodes, at 30 degrees from
 `+x` toward `+y`, which is an astronomical position angle of 60 degrees
 east of north. The label marks the near side, which the side view puts on
 the observer's side of the sky plane.
+
+(scene-frames)=
+## The conventions in the figures
+
+| Quantity | Convention |
+|---|---|
+| Sky frame | East, north, away from the observer, star-centered, with the phase angle zero at full phase: orbix's frame, defined on its [conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html). `Scene.positions` returns star-relative `(x, y)` in arcsec. |
+| Sky images | Pixel centers and orientation come from the caller's `PixelGrid`. The standard north-up grid has `SkyOrientation(0, parity=-1)`, east to the left. Other rotations, parity and pixel bases are explicit. |
+| Disk orientation | `Scene.midplane_inc_deg` and `Scene.midplane_position_angle_deg` are the one live orientation; the scene passes them to every disk read, and a parametric disk carries none. A standalone disk read takes `inclination_deg` and `position_angle_deg` as keyword arguments. Loaded cubes retain their native geometry and ignore them. |
+| Inclination | Zero face-on; the projected axis ratio is `abs(cos(i))`. The representations `(i, PA)` and `(180-i, PA+180)` describe the same plane and near half. |
+| Position angle | Astronomical, north through east: PA=0 places the major axis north-south, PA=90 east-west. |
+| Near side | For inclination below 90, the near minor direction is `(-cos(PA), sin(PA))` in east/north; it reverses above 90. Grains toward the observer scatter forward. |
+| Scattering angle | Zero forward scattering; the planetary illumination phase is its supplement. |
+
+`plot_disk_radiance` displays photon radiance in east/north coordinates,
+resampling an oriented Image to a north-up display grid. Bare arrays are
+already north-up radiance and need an explicit pixel scale.
+
+The ExoVista header's midplane angles convert to this convention as described on
+the [ExoVista page](exovista.md).
 
 ## One grain, two angles
 

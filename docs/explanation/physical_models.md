@@ -1,11 +1,105 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+  display_name: Python 3
+mystnb:
+  execution_mode: force
+---
+
 # Physical models
 
-`skyscapes.physical_model` provides the **planet photon flux and contrast**
-model attached to every `Planet`. Given geometry, wavelength, radius,
-observation time and the host star, a physical model returns observer flux
-in ph/s/m²/nm or the dimensionless planet-to-star ratio $f_p / f_*$.
-The submodule covers atmospheric reflection, surface reflection, thermal
-emission, and sums of these contributions.
+A planet is bright for two reasons: it scatters its star's light, and it emits
+light of its own. A physical model is the rule that turns a planet's geometry into
+that light. `skyscapes.physical_model` provides the models attached to every
+{class}`~skyscapes.scene.Planet`, from a Lambert sphere to radiative transfer.
+Let's see what one returns before listing them.
+
+```{code-cell} ipython3
+import hwostyle
+import jax
+import jax.numpy as jnp
+import matplotlib.pyplot as plt
+
+from skyscapes.physical_model import (
+    BlackbodyPhysicalModel,
+    LambertianPhysicalModel,
+    SumPhysicalModel,
+)
+from skyscapes.scene import BlackbodyStar
+
+jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
+```
+
+## One planet, two kinds of light
+
+Take an Earth-sized planet at 1 AU from a Sun-like star 10 pc away, seen at a
+phase angle of 90 degrees. The reflected component is a Lambert sphere with
+geometric albedo 0.3. The thermal component is a 288 K blackbody. Each model
+returns the photon flux density at the observer, in photons s$^{-1}$ m$^{-2}$
+nm$^{-1}$, through the same method.
+
+```{code-cell} ipython3
+star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
+reflected = LambertianPhysicalModel(Ag=jnp.array([0.3]))
+thermal = BlackbodyPhysicalModel(teff_K=jnp.array([288.0]))
+total = SumPhysicalModel((reflected, thermal))
+print(total)
+
+geometry = dict(
+    phase_angle_rad=jnp.full((1, 1), jnp.pi / 2),
+    star_planet_distance_AU=jnp.ones((1, 1)),
+    Rp_Rearth=jnp.ones(1),
+    time_d=jnp.zeros(1),
+    star=star,
+    dist_pc=10.0,
+)
+wavelength_nm = jnp.logspace(2.8, 4.3, 200)
+
+fig, ax = plt.subplots(figsize=(6.4, 3.8), layout="constrained")
+for label, model in (("reflected", reflected), ("thermal", thermal), ("sum", total)):
+    flux = jax.vmap(lambda w: model.photon_flux_density(w, **geometry))(wavelength_nm)
+    ax.loglog(wavelength_nm / 1e3, flux[:, 0, 0], label=label)
+ax.set_ylim(1e-9, 1e-3)
+ax.set_xlabel("Wavelength [micron]")
+ax.set_ylabel("Photon flux density [ph/s/m$^2$/nm]")
+ax.legend()
+plt.show()
+```
+
+Reflected starlight dominates in the optical and near infrared, and the planet's own
+emission takes over beyond a few microns. The sum is the planet an observer sees
+across both.
+
+## Two questions a model answers
+
+Every model answers two questions, and the scene asks them for you.
+
+- The flux: `photon_flux_density(wavelength_nm, phase_angle_rad=...,
+  star_planet_distance_AU=..., Rp_Rearth=..., time_d=..., star=..., dist_pc=...)`
+  returns photons s$^{-1}$ m$^{-2}$ nm$^{-1}$, shape `(K, T) + wavelength_nm.shape`.
+  `Scene.planet_flux_densities` calls it with a scalar wavelength and returns
+  `(K, T)`.
+- The contrast: `contrast_at_time(phase_angle_rad, star_planet_distance_AU,
+  wavelength_nm, Rp_Rearth, time_d=..., star=..., dist_pc=...)` returns the
+  planet-to-star flux ratio $f_p / f_*$, shape `(K, T)`. `Scene.contrasts` and
+  `Scene.alpha_dMag` call it.
+
+The base implementation multiplies the contrast by the star's photon flux to get
+the flux. A thermal model does the reverse: it computes the observer flux
+directly, which needs the observer distance but not a defined stellar spectrum,
+and derives the contrast by dividing by the star's flux. The default
+`contrast_at_time` ignores time and forwards to the phase-dependent `contrast`, so
+phase-only models keep their behavior; time-dependent models override it.
+
+Each model carries per-planet parameters as JAX arrays of length $K$. The planet
+radius is passed in at call time from the host `Planet`, and the model does not
+store it. Planets with different model classes go in `Scene.planets` as one
+`Planet` per class; [source models](source_models.md) covers the grouping.
+Integrals over a band are not the model's job: consumers integrate photon
+densities with `optixstuff.spectral.Quadrature` (see
+[band integrals](band_integrals.md)).
 
 ## The hierarchy
 
@@ -30,36 +124,6 @@ flowchart TB
     APM --> EM
     APM --> SUM
 ```
-
-`Scene.planet_flux_densities` calls
-`physical_model.photon_flux_density(wavelength_nm, phase_angle_rad=...,
-star_planet_distance_AU=..., Rp_Rearth=..., time_d=..., star=..., dist_pc=...)`. This scene
-reader supplies a scalar wavelength and returns `(K, T)` in ph/s/m²/nm.
-The physical-model method accepts arbitrary wavelength shapes. The base implementation
-multiplies `contrast_at_time` by stellar photon flux. Thermal models
-compute observer flux directly, then derive contrast by dividing by the
-star's flux. Blackbody contrast against a `BlackbodyStar` retains the
-equivalent analytic ratio to avoid losing numerical range. Thermal flux
-needs the observer distance but does not require a nonzero or defined
-stellar spectrum; a contrast ratio still needs a valid denominator.
-Consumers integrate photon densities with `optixstuff.spectral.Quadrature`;
-source methods accept wavelength arrays and have no band or bin-width input.
-The model photon result has shape `(K, T) + wavelength_nm.shape`.
-
-`Scene.contrasts` and `Scene.alpha_dMag` call
-`physical_model.contrast_at_time(phase_angle_rad, star_planet_distance_AU,
-wavelength_nm, Rp_Rearth, time_d=..., star=..., dist_pc=...)`. This returns per-planet
-flux-ratio contrast, shape `(K, T)` for `K` planets and `T` epochs.
-The default `AbstractPhysicalModel.contrast_at_time` ignores the time
-argument and forwards the other arguments to `contrast`, so existing
-phase-dependent models retain their behavior. Time-dependent models
-override the hook to use the physical epochs directly.
-
-Each physical model carries per-planet state as JAX arrays of length
-`K`. Planet radius is passed in at call time from the host `Planet`;
-the model does not store it. Heterogeneous planets
-(different physical-model classes) compose into a `Scene.planets`
-tuple, with one `Planet` per physical-model type.
 
 ## Variants and when to use them
 
@@ -327,48 +391,6 @@ via `PrecomputedPhysicalModel.load(path)`.
 
 **Use for**: any time you need the same physical model in a hot inner
 loop (forward simulation, MCMC sampling, multi-target evaluation).
-
-## Composition with `Planet`
-
-A `Planet` carries its radii (`Rp_Rearth`) and a physical model.
-The shared `Scene.dynamics` owns masses and orbital state:
-
-```python
-import jax.numpy as jnp
-from skyscapes.scene import Planet
-from skyscapes.physical_model import LambertianPhysicalModel
-
-physical_model = LambertianPhysicalModel(Ag=jnp.array([0.3]))
-planet = Planet(
-    Rp_Rearth=jnp.array([1.0]),
-    physical_model=physical_model,
-)
-```
-
-Heterogeneous physical models compose at the `Scene.planets` level
--- one `Planet` per model type, each batching its own `K` planets:
-
-Requires a user-supplied `orbix.system.System` named `dynamics`,
-stellar data, and physical models.
-
-```python notest
-from skyscapes import Scene
-from skyscapes.physical_model import PrecomputedPhysicalModel
-
-lambertian_planet = Planet(
-    Rp_Rearth=...,
-    physical_model=LambertianPhysicalModel(...),
-)
-cached_planet = Planet(
-    Rp_Rearth=...,
-    physical_model=PrecomputedPhysicalModel.from_physical_model(...),
-)
-system = Scene(
-    star=star,
-    planets=(lambertian_planet, cached_planet),
-    dynamics=dynamics,
-)
-```
 
 ## Performance budget
 

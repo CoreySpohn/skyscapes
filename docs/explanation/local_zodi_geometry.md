@@ -7,88 +7,53 @@ mystnb:
   execution_mode: force
 ---
 
-# Local zodi + telescope geometry
+# Local zodi and telescope geometry
 
-The Leinert+1998 zodiacal-light surface brightness tables are indexed by
-two angles, the ecliptic latitude of the line of sight and the
-helio-ecliptic longitude difference between the line of sight and the
-Sun. For a moving observer pointing at a fixed sky target, neither angle
-is constant in any straightforward way, and the two are easy to confuse
-because they coincide along the ecliptic plane but diverge elsewhere on
-the sky. This page walks through the computation of those two angles
-using `orbix.observatory.ecliptic_pointing`, the common ways the geometry
-goes wrong, and the conventions `LeinertZodi`
-expects.
-
-## The two Leinert inputs
-
-The position-dependent factor in Leinert+1998 Table 17 depends on the
-ecliptic latitude of the look vector, written `β_⊙` in Leinert and
-computed by `LeinertZodi.photon_radiance` from its sky frame, and on the helio-ecliptic
-longitude difference between the look vector and the Sun, written
-`Δλ_⊙` in Leinert and computed the same way. The ecliptic latitude
-is essentially time-invariant for a fixed sky target because stellar
-parallax is negligible at typical mission distances and obliquity drift
-is sub-arcsecond per year. By contrast, the helio-ecliptic longitude
-difference sweeps the full range from 0° (target behind the Sun) to
-180° (target opposite the Sun) and back over the course of one year as
-the Sun's apparent ecliptic longitude rotates through 360°.
-
-Both angles come from one function,
-{func}`orbix.observatory.ecliptic_pointing`, which takes the target's
-right ascension and declination in degrees, the reference `Epoch` and a
-time in days from it. A scene that carries a sky position supplies the
-first three through `scene.sky_frame`, so a caller never computes the angles:
-`LeinertZodi.photon_radiance(wavelength_nm, sky_frame, time_d)` takes the
-frame and the time and derives both. A scene without a position (`ra_deg` is
-`None`) raises a `ValueError` naming the missing position; `AYOZodi` and
-`PrecomputedZodi` ignore the frame.
-
-```python
-import jax.numpy as jnp
-from orbix.observatory import ecliptic_pointing
-from orbix.system import SkyFrame
-
-from skyscapes import LeinertZodi
-
-zodi = LeinertZodi()
-frame = SkyFrame(10.0, ra_deg=100.0, dec_deg=-20.0)
-wavelength_nm = jnp.array([500.0, 600.0])
-
-flux = zodi.photon_radiance(wavelength_nm, frame, 120.0)  # ph/s/m^2/nm/sr
-
-# The angles the model derives, for a sightline plot or a keep-out check:
-ecl_lat, helio_lon = ecliptic_pointing(frame.ra_deg, frame.dec_deg, frame.epoch, 120.0)
-```
-
-{func}`skyscapes.viz.plot_local_zodi_geometry` draws what the two inputs
-mean. Seen from the ecliptic pole, the sightline's projection leaves the
-observer at the helio-ecliptic longitude difference from the Sun
-direction; seen in the sightline's own vertical plane, it rises at the
-ecliptic latitude. The brightness integrates along the half-ray from the
-observer, and the inset shows, for one grain on that ray, the scattering
-angle between the sunlight it receives and the light it sends back. The
-readout under each panel gives the 3D solar elongation too, which is 128
-degrees here against a 135 degree longitude difference, the distinction
-the next section is about.
+The zodiacal light a telescope sees depends on where it looks relative to the
+Sun. {class}`skyscapes.LeinertZodi` reads the Leinert et al. (1998) brightness
+tables, which are indexed by two angles, and this page shows what those angles
+are, how skyscapes gets them, and how they are confused with a third angle that
+looks similar.
 
 ```{code-cell} ipython3
 import hwostyle
+import jax
+import jax.numpy as jnp
 import matplotlib.pyplot as plt
+import numpy as np
+from orbix.observatory import ecliptic_pointing
+from orbix.system import SkyFrame
 
-from skyscapes import viz
+from skyscapes import LeinertZodi, viz
 
+jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
-fig, axes = plt.subplots(1, 2, figsize=(10, 4.4), layout="constrained")
-viz.plot_local_zodi_geometry(30.0, 135.0, ax=axes[0])
-viz.plot_local_zodi_geometry(30.0, 135.0, view="side", ax=axes[1]);
 ```
 
-Every grain on the sightline is lit by the Sun at its own distance, not
-from the observer. Passing several distances marks several grains, each
-with its own sunlight ray, and `show=` keeps the view to the parts a
-figure needs; here the longitude arc, the readout and the scattered rays
-are left out.
+## The two angles in a picture
+
+Zodiacal light is sunlight scattered by dust spread through the inner solar
+system, and the telescope sits inside that cloud. The brightness along a
+sightline is the integral over every grain on it, and each grain is lit from the
+Sun at its own distance. The sightline is fixed by two angles: its ecliptic
+latitude, and the helio-ecliptic longitude difference between the sightline and
+the Sun.
+
+{func}`skyscapes.viz.plot_local_zodi_geometry` draws both. Seen from the ecliptic
+pole, the sightline leaves the observer at the longitude difference from the Sun
+direction. Seen in its own vertical plane, it rises at the latitude.
+
+```{code-cell} ipython3
+fig, axes = plt.subplots(1, 2, figsize=(10, 4.4), layout="constrained")
+viz.plot_local_zodi_geometry(30.0, 135.0, ax=axes[0])
+viz.plot_local_zodi_geometry(30.0, 135.0, view="side", ax=axes[1])
+plt.show()
+```
+
+The inset shows one grain on the sightline: the scattering angle between the
+sunlight it receives and the light it sends to the observer. Passing several
+`grain_distance_AU` values marks several grains, each with its own sunlight ray,
+and `show=` keeps only the parts a figure needs.
 
 ```{code-cell} ipython3
 fig, ax = plt.subplots(figsize=(5.2, 4.4), layout="constrained")
@@ -98,113 +63,114 @@ viz.plot_local_zodi_geometry(
     grain_distance_AU=[0.4, 1.0, 1.4],
     show=("orbit", "sun", "observer", "sightline", "grain", "incident", "inset"),
     ax=ax,
-);
+)
+plt.show()
 ```
 
-The inset draws the first grain.
+## Getting the angles for a sky position
 
-The longitude arc takes its label text as a template given the angle in
-degrees (`look_angle_label`), its radius (`look_angle_radius_AU`) and, when
-the automatic placement does not suit a figure, a fixed label position
-about the observer (`look_angle_label_at`, an angle and a distance). The
-observer's label can be kept while its mark is left out
-(`"observer_label"` without `"observer_mark"`) and renamed
-(`observer_text`).
+A scene that carries a sky position (`ra_deg`, `dec_deg`) supplies it through
+`scene.sky_frame`, and `LeinertZodi.photon_radiance(wavelength_nm, sky_frame,
+time_d)` derives both angles itself. A scene without a position raises a
+`ValueError`; `AYOZodi` and `PrecomputedZodi` ignore the frame.
+
+The angles come from {func}`orbix.observatory.ecliptic_pointing`, which takes a
+right ascension, a declination, the reference epoch and a time in days. It is
+the call to use when a figure or a keep-out check needs the angles on their own.
 
 ```{code-cell} ipython3
-fig, ax = plt.subplots(figsize=(5.2, 4.4), layout="constrained")
-viz.plot_local_zodi_geometry(
-    30.0,
-    135.0,
-    look_angle_label="longitude difference\n= {value:.0f}$\\degree$",
-    look_angle_radius_AU=0.45,
-    look_angle_label_at=(100.0, 0.6),
-    observer_text="telescope",
-    show=(
-        "orbit",
-        "sun",
-        "observer_label",
-        "sightline",
-        "grain",
-        "incident",
-        "look_angle",
-        "inset",
-    ),
-    ax=ax,
-);
+zodi = LeinertZodi()
+frame = SkyFrame(10.0, ra_deg=100.0, dec_deg=-20.0)
+
+radiance = zodi.photon_radiance(jnp.array([500.0, 600.0]), frame, 120.0)
+ecl_lat, helio_lon = ecliptic_pointing(frame.ra_deg, frame.dec_deg, frame.epoch, 120.0)
+print("photon radiance [ph/s/m^2/nm/sr]:", radiance)
+print("ecliptic latitude, helio-ecliptic longitude [deg]:", ecl_lat, helio_lon)
 ```
 
-The EXOSIMS documentation gives an equivalent walk-through of the
-Leinert convention and the resulting brightness tables, and that
-reference is helpful when cross-checking values against the original
-Leinert paper.
+## One target over a year
 
-## Why the 3D solar elongation is not the Leinert input
+The ecliptic latitude of a fixed target is nearly constant, because stellar
+parallax and the drift of the obliquity are negligible. The helio-ecliptic
+longitude is not: it sweeps through every value as the Sun's apparent longitude
+goes around the ecliptic once a year. The brightness follows it.
 
-The observatory also exposes `L2HaloObserver.solar_elongation_deg`, which
-returns the great-circle angular distance between the Sun and the target
-as seen from the observer. That quantity is what telescope field-of-regard
-keep-out logic actually wants, but it is not the Leinert table input.
-For an ecliptic-plane target the great-circle distance and the
-helio-ecliptic longitude difference are mathematically identical, so the
-two quantities agree, and either name happens to give the right
-brightness. For high-latitude targets the two diverge by tens of
-degrees, and feeding `solar_elongation_deg` into the Leinert lookup
-returns the wrong brightness.
+```{code-cell} ipython3
+days = jnp.arange(0.0, 365.25, 3.0)
+targets = {"on the ecliptic": (90.0, 23.44), "ecliptic latitude 53 deg": (0.0, 60.0)}
 
-| Target | ecl_lat | 3D solar elongation | helio-ecliptic longitude | match? |
-|---|---|---|---|---|
-| (RA=0°, Dec=0°)   | +0°  | 179° | 179° | yes |
-| (RA=90°, Dec=+23.44°) | +0°  | 89°  | 89°  | yes |
-| (RA=0°, Dec=+60°) | +53° | 119° | 145° | **no** |
-| (RA=0°, Dec=+80°) | +65° | 99°  | 113° | **no** |
+fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.5), layout="constrained")
+for name, (ra, dec) in targets.items():
+    sky = SkyFrame(10.0, ra_deg=ra, dec_deg=dec)
+    _, lon = ecliptic_pointing(sky.ra_deg, sky.dec_deg, sky.epoch, days)
+    radiance = jax.vmap(lambda d: zodi.photon_radiance(550.0, sky, d))(days)
+    axes[0].plot(days, jnp.abs(lon), label=name)
+    axes[1].plot(days, radiance, label=name)
+axes[0].set_xlabel("Time [days]")
+axes[0].set_ylabel("Longitude difference [deg]")
+axes[1].set_xlabel("Time [days]")
+axes[1].set_ylabel("Radiance at 550 nm [ph/s/m$^2$/nm/sr]")
+axes[1].legend()
+plt.show()
+```
 
-Always use the helio-ecliptic longitude from `ecliptic_pointing` for
-Leinert lookups. The keyword `helioecliptic_longitude_deg` names that
-quantity and no other, which keeps the Leinert lookup correct at every
-call site.
+Both targets reach a longitude difference near zero once a year, but only the
+target on the ecliptic is then close to the Sun on the sky, and only it shows a
+radiance spike. At the other target the Sun passes 53 degrees to the side, which is
+why the longitude difference alone is not the angle between the Sun and the target.
 
-## The obliquity gotcha
+## The solar elongation is not the Leinert input
 
-A natural way to validate an annual-zodi pipeline is to pick four
-targets equally spaced in right ascension and confirm that their
-brightness curves peak at sequentially-shifted dates 90 days apart. That
-argument is wrong as stated, because the ecliptic plane is tilted by
-23.44° relative to the celestial equator, and only some equatorial
-coordinates land on the ecliptic plane. A target at `(RA=90°, Dec=0°)`
-sits at ecliptic latitude −23.44° and never has the Sun pass behind it,
-so its brightness curve never peaks the way the other three targets'
-curves do.
+The angular distance between the Sun and the target as the observer sees it, the
+solar elongation, is what a telescope's keep-out logic wants. It is not the
+Leinert input. On the ecliptic the elongation and the longitude difference are
+the same angle. Away from the ecliptic they differ, because the elongation is the
+great-circle distance and obeys $\cos\epsilon = \cos\beta\cos\Delta\lambda$ for
+ecliptic latitude $\beta$ and longitude difference $\Delta\lambda$.
 
-| Equatorial (RA, Dec) | Ecliptic (lon, lat) | On the ecliptic plane? |
-|---|---|---|
-| (0°, 0°)           | (0°, 0°)        | yes |
-| (90°, 0°)          | (90°, **−23.44°**) | no |
-| (90°, **+23.44°**) | (90°, 0°)       | yes |
-| (180°, 0°)         | (180°, 0°)      | yes |
-| (270°, **−23.44°**)| (270°, 0°)      | yes |
+```{code-cell} ipython3
+print("RA  Dec   ecl_lat  longitude  elongation")
+for ra, dec in [(0.0, 0.0), (90.0, 23.44), (0.0, 60.0), (0.0, 80.0)]:
+    sky = SkyFrame(10.0, ra_deg=ra, dec_deg=dec)
+    lat, lon = (float(x) for x in ecliptic_pointing(sky.ra_deg, sky.dec_deg, sky.epoch, 120.0))
+    elongation = np.degrees(np.arccos(np.cos(np.radians(lat)) * np.cos(np.radians(lon))))
+    print(f"{ra:4.0f} {dec:5.1f} {lat:8.1f} {abs(lon):10.1f} {elongation:10.1f}")
+```
 
-To validate the four-phases-of-the-year geometry, place each target on
-the ecliptic plane by setting the declination to ±23.44° as appropriate
-for the longitude. With those choices the four conjunction dates land
-roughly 92 days apart, and the four peak amplitudes agree to within the
-sampling cadence.
+The two columns agree at zero latitude and drift apart as the latitude grows.
+Feeding the elongation into the Leinert lookup at high latitude returns the wrong
+brightness. The keyword `helioecliptic_longitude_deg` names the longitude
+difference and nothing else, so a call site cannot mix them up.
 
-## Unobservability and the Leinert table edge
+## Placing targets on the ecliptic
 
-Near-Sun exclusion cells and out-of-range pointings are clamped by the
-`zodi` library to its filled table. Radiance is finite there; telescope
-keepout geometry must decide whether the target can be observed.
+A check that spaces four targets equally in right ascension and expects their
+brightness peaks to be 90 days apart goes wrong, because the ecliptic is tilted by
+23.44 degrees from the celestial equator and an equatorial coordinate usually
+lands off it. The ecliptic latitude shows which targets are on the plane.
 
-## See also
+```{code-cell} ipython3
+for ra, dec in [(0.0, 0.0), (90.0, 0.0), (90.0, 23.44), (180.0, 0.0), (270.0, -23.44)]:
+    sky = SkyFrame(10.0, ra_deg=ra, dec_deg=dec)
+    lat, _ = ecliptic_pointing(sky.ra_deg, sky.dec_deg, sky.epoch, 0.0)
+    print(f"RA {ra:5.1f}  Dec {dec:6.2f}  ecliptic latitude {float(lat):6.2f}")
+```
 
-The `coronagraphoto` doc *Simulating zodi with a telescope orbit* shows
-how to thread these two angles through the per-frame detector
-simulation. {func}`orbix.observatory.ecliptic_pointing` documents the sky geometry
-used above, and {class}`orbix.observatory.L2HaloObserver` the L2 halo
-orbit.
-[Leinert+1998 A&A] contains the original tabulation, and the EXOSIMS
-documentation provides an equivalent description of the table indexing
-convention.
+To test the four phases of the year, set the declination to plus or minus 23.44
+degrees as the right ascension requires, so each target has zero latitude.
 
-[Leinert+1998 A&A]: https://ui.adsabs.harvard.edu/abs/1998A%26AS..127....1L/abstract
+## Near the Sun
+
+Cells close to the Sun and pointings outside the table are clamped by the `zodi`
+library to its filled table. The radiance stays finite there, so whether a target
+can be observed is a question for the telescope's keep-out geometry, not for the
+zodi model.
+
+## Further reading
+
+- {func}`orbix.observatory.ecliptic_pointing` and
+  {class}`orbix.observatory.L2HaloObserver` document the geometry used here.
+- The coronagraphoto page "Simulating zodi with a telescope orbit" threads the two
+  angles through a per-frame simulation.
+- [Leinert et al. 1998](https://ui.adsabs.harvard.edu/abs/1998A%26AS..127....1L/abstract)
+  contains the tabulation.

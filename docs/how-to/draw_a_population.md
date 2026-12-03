@@ -11,9 +11,9 @@ mystnb:
 
 {mod}`skyscapes.population` draws the planets of a synthetic universe from
 occurrence rates. Give it the luminosities and masses of the stars in a target
-list and it returns, for every star, a set of planets with masses, radii,
-orbits and albedo types. The draw is a pure function of a JAX PRNG key, so the
-same key and the same stars always give the same planets.
+list and it returns, for every star, a set of planets with masses, radii, orbits
+and albedo types. The draw is a pure function of a JAX PRNG key: the same key and
+the same stars always give the same planets.
 
 ## One world
 
@@ -69,6 +69,34 @@ eccentric = draw_population(
     jax.random.key(0), occurrence, types, luminosity_Lsun, mass_Msun, config
 )
 print("eccentricities of star 0:", eccentric.e[0, :4])
+```
+
+## See the population
+
+Many stars make the shape of the draw visible. Let's draw a hundred Sun-like stars
+and plot each planet's radius against its semi-major axis.
+
+```{code-cell} ipython3
+import hwostyle
+import matplotlib.pyplot as plt
+
+hwostyle.use("light")
+n_stars = 100
+many = draw_population(
+    jax.random.key(2),
+    occurrence,
+    types,
+    jnp.ones(n_stars),
+    jnp.ones(n_stars),
+)
+present = many.present
+fig, ax = plt.subplots(figsize=(6, 4), layout="constrained")
+ax.scatter(many.a_AU[present], many.radius_Rearth[present], s=8)
+ax.set_xscale("log")
+ax.set_yscale("log")
+ax.set_xlabel("Semi-major axis [AU]")
+ax.set_ylabel("Radius [R$_\\oplus$]")
+plt.show()
 ```
 
 ## Find the exoEarth candidates

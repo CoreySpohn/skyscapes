@@ -170,3 +170,14 @@ The time-series model returns NaN outside a multi-epoch record and
 treats a single epoch as a constant snapshot. Its spectral queries
 remain bounded by the wavelength grid. See
 [physical models](physical_models.md) for the time-aware contrast API.
+
+## Disk orientation
+
+The loader converts the header's `(I, PA)` to the astronomical `(I, (90+PA) % 360)`
+used by `Scene.midplane_inc_deg` and `Scene.midplane_position_angle_deg` (see
+[scene geometry](scene_geometry.md)). Negating the writer's west and toward axes
+gives nodes `(-cos(PA), sin(PA), 0)` and near vector
+`(cos(I) sin(PA), cos(I) cos(PA), -sin(I))`, and the converted angle preserves that
+node line and near vector. Header `(60, 30)` therefore becomes `(60, 120)`, with the
+near half at astronomical position angle 30. Stored images and already on-sky
+orbital states are not rotated again.

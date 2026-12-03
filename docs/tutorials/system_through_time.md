@@ -20,9 +20,11 @@ an `orbix.system.System`, and every position, phase angle and separation below i
 read from it. Its
 [frame and angle conventions](https://orbix.readthedocs.io/en/latest/explanation/conventions.html)
 (east, north, away; the node and phase-angle definitions) apply here unchanged, and
-[the observatory page](https://orbix.readthedocs.io/en/latest/examples/observatory.html)
+[the observatory page](https://orbix.readthedocs.io/en/latest/how-to/observatory.html)
 covers where the telescope itself sits. This page adds what skyscapes owns: the
-light.
+light. The orbix page
+[Using orbix with skyscapes](https://orbix.readthedocs.io/en/latest/explanation/with_skyscapes.html)
+points back here.
 
 ```{code-cell} ipython3
 import hwostyle
@@ -43,8 +45,9 @@ hwostyle.use("light")
 
 The star is a solar blackbody. The planet is a one-Earth-radius Lambert sphere with
 geometric albedo 0.3, on a nearly circular orbit tilted 60 degrees from face-on.
-Every orbital angle other than the inclination is zero, so the line of nodes lies
-along the east-west direction and the planet starts at the node.
+Every orbital angle other than the inclination is zero. The ascending node sits at
+position angle $\Omega$, so the line of nodes runs north and south, and the planet
+starts at the node.
 
 ```{code-cell} ipython3
 star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)

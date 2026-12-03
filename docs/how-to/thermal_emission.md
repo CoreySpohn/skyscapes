@@ -1,32 +1,13 @@
 # Get the thermal-emission spectrum of a planet
 
-{class}`~skyscapes.physical_model.ExoJaxEmissionModel` is the thermal-infrared
-counterpart of {class}`~skyscapes.physical_model.ExoJaxPhysicalModel`. It
-shares the species records, HITRAN opacity engines and mixing-ratio profiles
-of the reflected-light model. Pure-absorption transfer is integrated locally
-over an opaque, emitting ground using ExoJAX's pressure grid, opacity and
-Gauss-Legendre quadrature over mu. The integration is two-stream-free and
-includes no scattering; it does not call ExoJAX's transfer solver. It needs the
-HITRAN line lists for each molecule in the ExoJAX cache (they are downloaded
-on first use).
+{class}`~skyscapes.physical_model.ExoJaxEmissionModel` computes the thermal-infrared
+spectrum of a planet. It shares the species records, HITRAN opacity engines and
+mixing-ratio profiles of the reflected-light
+{class}`~skyscapes.physical_model.ExoJaxPhysicalModel`, and it needs the HITRAN line
+lists for each molecule in the ExoJAX cache (they are downloaded on first use).
+The blocks on this page need those line lists, so they are shown and not executed.
 
-Ozone and sulfur dioxide use cross-section tables in the reflected-light
-model, and those tables stop short of the infrared. The thermal builder always
-uses HITRAN lines, so the 9.6 micron ozone band is present.
-
-Atmospheric layer boundaries span `pressure_top_bar` to exactly
-`surface_pressure_bar`. Opacity and atmospheric temperatures use the geometric
-layer centers; the default ground temperature uses the profile at the exact
-surface boundary. The hydrostatic column mass is the pressure difference
-divided by gravity (Pierrehumbert 2010, *Principles of Planetary Climate*, Ch. 4).
-The formal transfer solution and angular flux integral follow Rybicki and
-Lightman (1979), *Radiative Processes in Astrophysics*, Sec. 1.4.
-
-`flux_density_jy` uses linear interpolation in wavenumber to preserve
-nonnegative flux. Requested wavelengths outside the engine's spectral grid
-return NaN, including under JIT.
-
-## An Earth twin at 10 pc
+## Compute an Earth twin at 10 pc
 
 The temperature-pressure profile is the polynomial
 $T(P) = \sum_i a_i (\log_{10} P[\mathrm{bar}])^i$ of
@@ -126,6 +107,24 @@ Blocks overlapping by at least half the narrower spectral interval are treated
 as measurements of the same band. At repeated temperatures, later measurements
 replace earlier ones only within their own coverage; adjacent bands remain
 separate and add where their edges overlap.
+
+## What the model solves
+
+Ozone and sulfur dioxide use cross-section tables in the reflected-light
+model, and those tables stop short of the infrared. The thermal builder always
+uses HITRAN lines, so the 9.6 micron ozone band is present.
+
+Atmospheric layer boundaries span `pressure_top_bar` to exactly
+`surface_pressure_bar`. Opacity and atmospheric temperatures use the geometric
+layer centers; the default ground temperature uses the profile at the exact
+surface boundary. The hydrostatic column mass is the pressure difference
+divided by gravity (Pierrehumbert 2010, *Principles of Planetary Climate*, Ch. 4).
+The formal transfer solution and angular flux integral follow Rybicki and
+Lightman (1979), *Radiative Processes in Astrophysics*, Sec. 1.4.
+
+`flux_density_jy` uses linear interpolation in wavenumber to preserve
+nonnegative flux. Requested wavelengths outside the engine's spectral grid
+return NaN, including under JIT.
 
 ## Reflected light on the same axis
 
