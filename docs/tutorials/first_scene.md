@@ -9,18 +9,20 @@ mystnb:
 
 # Build a scene, one piece at a time
 
-A {class}`skyscapes.Scene` is everything on the sky that a telescope sees around
-one star. Let's build one from nothing: a Sun-like star 10 pc away, an Earth-like
-planet at 1 AU, and the zodiacal light the observer looks through. Each step adds
-one piece and prints it, so the structure of the scene is visible before the
-scene exists.
+Before a telescope can look for a planet, someone has to say what is there to see: how
+bright the star is, where the planet is and how much of it is lit, and what the sky
+itself adds. A {class}`skyscapes.Scene` is the object that holds all of it around one
+star. Let's build one from nothing: a Sun-like star 10 pc away, an Earth-like planet at
+1 AU, and the zodiacal light the observer looks through. Each step adds one piece and
+prints it, so the structure of the scene is visible before the scene exists.
 
 ```{code-cell} ipython3
 import hwostyle
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
-from hwoutils.constants import Mearth2kg, Msun2kg
+from hwoutils.constants import AU2m, Mearth2kg, Msun2kg, Rearth2m
+from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 
 from skyscapes import AYOZodi, Scene, viz
 from skyscapes.physical_model import LambertianPhysicalModel
@@ -32,66 +34,107 @@ hwostyle.use("light")
 
 ## A star
 
-{class}`skyscapes.scene.BlackbodyStar` is a star defined by two numbers, an
-effective temperature and a radius. Every star in skyscapes answers the same
-question: how many photons per second per square metre per nanometre arrive at
-the observer, given a wavelength, a time and a distance.
+{class}`skyscapes.scene.BlackbodyStar` is a star defined by two numbers, an effective
+temperature and a radius. Every star in skyscapes answers the same question: how many
+photons per second per square metre per nanometre arrive at the observer, given a
+wavelength, a time and a distance.
 
 ```{code-cell} ipython3
 star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
 print(star)
-print(star.photon_flux_density(wavelength_nm=550.0, time_d=0.0, dist_pc=10.0))
+flux = star.photon_flux_density(wavelength_nm=550.0, time_d=0.0, dist_pc=10.0)
+print(f"photon flux density at 550 nm, 10 pc: {float(flux):.3e} ph/s/m^2/nm")
 ```
 
-The star owns its spectrum and nothing else. Where it sits and how far away it is
-belong to the scene.
+Estimate that number. The Sun seen from 10 pc has an apparent V magnitude of 4.83,
+because that is what absolute magnitude means. A star of magnitude zero delivers about
+$10^8$ photons per second per square metre per nanometre in V, and each magnitude
+dims it by a factor $10^{-0.4}$.
+
+```{code-cell} ipython3
+zero_magnitude = jy_to_photons_per_nm_per_m2(3636.0, 550.0)  # Vega, Johnson V
+print(f"zero-magnitude flux: {zero_magnitude:.2e}")
+print(f"estimate for V = 4.83: {zero_magnitude * 10 ** (-0.4 * 4.83):.2e}")
+```
+
+The estimate and the blackbody agree to a few percent. The star owns its spectrum and
+nothing else. Where it sits and how far away it is belong to the scene.
 
 ## A physical model for the planet
 
-A planet's brightness comes from a physical model: a rule that turns geometry
-into light. The simplest is a Lambert sphere with one geometric albedo; 0.3 is close
-to the Earth's, and a larger albedo scales the whole curve up. Its contrast, the
-planet flux divided by the star flux, depends on the phase angle and on the planet's
-distance from the star. The phase angle is the star, planet, observer angle: zero
-when the planet is behind the star and fully lit, and 180 degrees when it is between
-the observer and the star. The
-[orbix conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html)
-draws it.
+A planet's brightness comes from a physical model: a rule that turns geometry into
+light. The simplest is a Lambert sphere with one geometric albedo, and 0.3 is close to
+the Earth's. Its contrast is the planet's flux divided by the star's flux, and the
+rule needs two geometric inputs, the planet's distance from the star and the phase
+angle $\beta$. The phase angle is defined and drawn on the
+[orbix conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html).
+
+Start with one instance. At full phase, when the planet is behind the star and fully
+lit, a Lambert sphere reflects a fraction $A_g$ of the starlight that falls on it, and
+the planet intercepts a fraction $(R/a)^2$ of the star's light, so the contrast is
+$A_g (R/a)^2$. For an Earth-like planet at 1 AU:
 
 ```{code-cell} ipython3
-model = LambertianPhysicalModel(Ag=jnp.array([0.3]))
-beta = jnp.linspace(0.0, jnp.pi, 181)[None, :]
-contrast = model.contrast(
-    phase_angle_rad=beta,
-    star_planet_distance_AU=jnp.ones_like(beta),
-    wavelength_nm=550.0,
-    Rp_Rearth=jnp.ones(1),
-)
-
-fig, ax = plt.subplots(figsize=(5.5, 3.6), layout="constrained")
-ax.plot(jnp.rad2deg(beta[0]), contrast[0])
-ax.set_xlabel("Phase angle [deg]")
-ax.set_ylabel("Contrast at 1 AU")
-plt.show()
+full_phase = 0.3 * (Rearth2m / AU2m) ** 2
+print(f"contrast at full phase: {full_phase:.2e}")
 ```
 
-The contrast is largest at full phase and falls to zero at new phase. The
-model holds only its own parameters (`Ag`); the planet radius and the geometry
-are handed to it when a contrast is asked for.
+At other phase angles the lit fraction changes. The general statement is
+
+$$
+C(\beta) = A_g \left(\frac{R}{a}\right)^2 \Phi(\beta),
+\qquad
+\Phi(\beta) = \frac{\sin\beta + (\pi - \beta)\cos\beta}{\pi},
+$$
+
+where $\Phi$ is the Lambert phase function, one at $\beta = 0$ and zero at 180 degrees.
+It multiplies the full-phase contrast by the fraction of the lit face the observer
+sees. Now ask the library for the whole curve, for two albedos.
+
+```{code-cell} ipython3
+beta = jnp.linspace(0.0, jnp.pi, 181)[None, :]
+
+
+def lambert_contrast(albedo):
+    model = LambertianPhysicalModel(Ag=jnp.array([albedo]))
+    return model, model.contrast(
+        phase_angle_rad=beta,
+        star_planet_distance_AU=jnp.ones_like(beta),
+        wavelength_nm=550.0,
+        Rp_Rearth=jnp.ones(1),
+    )
+
+
+model, contrast = lambert_contrast(0.3)
+_, contrast_bright = lambert_contrast(0.6)
+
+fig, ax = plt.subplots(figsize=(5.5, 3.6), layout="constrained")
+ax.plot(jnp.rad2deg(beta[0]), contrast[0], label=r"$A_g = 0.3$")
+ax.plot(jnp.rad2deg(beta[0]), contrast_bright[0], label=r"$A_g = 0.6$")
+ax.set_xlabel("Phase angle [deg]")
+ax.set_ylabel("Contrast at 1 AU")
+ax.legend(frameon=False)
+plt.show()
+print(f"peak of the first curve: {float(contrast.max()):.2e}")
+```
+
+The curve peaks at the full-phase estimate, and the larger albedo scales the whole
+curve up. The model holds only its own parameters (`Ag`); the planet radius and the
+geometry are handed to it when a contrast is asked for.
 
 ## A planet
 
-{class}`skyscapes.scene.Planet` pairs a radius with a physical model. Its fields
-are arrays of length $K$, one entry per planet, so a single `Planet` can carry
-several planets that share one kind of physical model.
+{class}`skyscapes.scene.Planet` pairs a radius with a physical model. Its fields are
+arrays of length $K$, one entry per planet, so a single `Planet` can carry several
+planets that share one kind of physical model.
 
 ```{code-cell} ipython3
 planet = Planet(Rp_Rearth=jnp.array([1.0]), physical_model=model)
 print(planet)
 ```
 
-The planet still has no orbit. Orbits, masses and the distance to the observer
-live together in the scene, because they have to be consistent with one another.
+The planet still has no orbit. Orbits, masses and the distance to the observer live
+together in the scene, because they have to be consistent with one another.
 
 ## The scene
 
@@ -99,8 +142,8 @@ live together in the scene, because they have to be consistent with one another.
 
 - the `star` and the `planet` (or a sequence of `Planet` objects),
 - `star_mass_Msun`, `planet_mass_Msun` and `dist_pc`,
-- the orbital elements of each planet, `a_AU`, `e`, `i_rad`, `W_rad`, `w_rad`
-  and `M0_rad`, in the conventions of
+- the orbital elements of each planet, `a_AU`, `e`, `i_rad`, `W_rad`, `w_rad` and
+  `M0_rad`, in the conventions of
   [orbix](https://orbix.readthedocs.io/en/latest/explanation/conventions.html),
 - optional extras: `disk`, `local_zodi`, and a sky position and proper motion
   (`ra_deg`, `dec_deg`, `pm_east_mas_per_yr`, `pm_north_mas_per_yr`).
@@ -123,8 +166,8 @@ print(scene)
 ```
 
 The printout is the scene's structure: the star, the shared `dynamics` (an
-`orbix.system.System` holding the masses, the orbits and the observer
-distance), and the planet group. The slots for a disk and a local zodi are empty.
+`orbix.system.System` holding the masses, the orbits and the observer distance), and
+the planet group. The slots for a disk and a local zodi are empty.
 
 ## Asking the scene questions
 
@@ -132,75 +175,123 @@ Every question about the sky takes times in days from the scene epoch.
 
 ```{code-cell} ipython3
 times = jnp.linspace(0.0, 365.25, 5)
-print("positions (east, north) [arcsec]:\n", scene.positions(times)[:, 0])
-print("contrast at 550 nm:", scene.contrasts(550.0, times)[0])
+print("east offset [arcsec]: ", scene.positions(times)[0, 0])
+print("north offset [arcsec]:", scene.positions(times)[1, 0])
+print("contrast at 550 nm:   ", scene.contrasts(550.0, times)[0])
 ```
 
-The scene combined the orbit from `dynamics` with the planet's physical model:
-it solved the orbit, found the phase angle and the star-planet distance at each
-time, and passed them to the model. {func}`skyscapes.viz.plot_system` draws the
-same orbit on the sky.
+The first row of positions is east and the second is north. At time zero the east
+offset is zero and the north offset is positive, so the planet starts due north of the
+star, at its ascending node. {func}`skyscapes.viz.plot_system` draws the same orbit on
+the sky.
 
 ```{code-cell} ipython3
 fig, ax = plt.subplots(figsize=(4.6, 4.6), layout="constrained")
 viz.plot_system(scene, 0.0, ax=ax, track_time_d=jnp.linspace(0.0, 365.25, 200))
+ax.set_xlabel("East offset [arcsec]")
+ax.set_ylabel("North offset [arcsec]")
 plt.show()
 ```
 
-## Light from the sky itself
+## What the scene did for you
+
+The scene combined the orbit from `dynamics` with the planet's physical model. The
+steps can be taken by hand. Solve the orbit to get the ephemeris, read the phase angle
+and the star-planet distance from it, and hand them to the model.
+
+```{code-cell} ipython3
+ephemeris = scene.ephemeris(times)
+index = ephemeris.scene_planet_indices
+phase = ephemeris.phase_angle_rad(index, 0)
+distance_AU = ephemeris.distance_AU(index, 0)
+by_hand = model.contrast(
+    phase_angle_rad=phase,
+    star_planet_distance_AU=distance_AU,
+    wavelength_nm=550.0,
+    Rp_Rearth=planet.Rp_Rearth,
+)
+print("phase angle [deg]:", jnp.rad2deg(phase[0]))
+print("star-planet distance [AU]:", distance_AU[0])
+print("largest difference from the scene:", float(jnp.max(jnp.abs(by_hand - scene.contrasts(550.0, times)))))
+```
+
+The difference is zero. That is all a scene's contrast is: the orbit supplies the
+geometry and the model supplies the light.
+
+## Swap one piece
 
 The telescope also sees the zodiacal light of our own solar system, and the
-coronagraph has to find the planet against it. {class}`skyscapes.AYOZodi` is a
-fixed surface brightness, 22 AB magnitudes per square arcsecond at 550 nm by
-default, with a wavelength dependence. Every part of the scene is an `equinox`
-module, so `eqx.tree_at` returns a new scene with one piece swapped and the rest
-untouched.
+coronagraph has to find the planet against it. Adding it shows the other useful
+property of a scene. Every part of the scene is an `equinox` module, so `eqx.tree_at`
+returns a new scene with one piece swapped and the rest untouched.
 
 ```{code-cell} ipython3
 import equinox as eqx
 
 zodi = AYOZodi(surface_brightness_mag_arcsec2=22.0)
 scene = eqx.tree_at(lambda s: s.local_zodi, scene, zodi, is_leaf=lambda x: x is None)
+print(scene.local_zodi)
+```
 
+## Light from the sky itself
+
+{class}`skyscapes.AYOZodi` is a fixed surface brightness with a wavelength dependence.
+The default is 22 AB magnitudes per square arcsecond at 550 nm, the order of the
+zodiacal light seen from the Earth's orbit at a high elongation from the Sun, and the
+value used for yield estimates. A different sky is a different number, and the
+[local zodi geometry](../explanation/local_zodi_geometry.md) page shows how it changes
+with the sightline.
+
+```{code-cell} ipython3
 radiance = scene.local_zodi.photon_radiance(550.0, scene.sky_frame, 0.0)
 print("zodi radiance [ph/s/m^2/nm/sr]:", radiance)
 ```
 
-The radiance is per steradian. To compare it with the planet, take the zodi in a
-patch of sky one diffraction width across, $\lambda/D$ for a 6 m aperture at
-550 nm, and the planet's flux at the same time.
+The radiance is per steradian, a brightness of the sky, and a planet is a point. To
+compare the two, the sky has to be turned into a flux.
+
+## Planet against zodi
+
+A telescope cannot isolate a point source more finely than its diffraction limit, so
+the zodi that competes with the planet is the zodi inside a patch about one diffraction
+width, $\lambda/D$, across. Take a 6 m aperture, the scale of the large telescopes that
+HWO studies, and 550 nm. The patch width in arcseconds is $\lambda/D$ in radians times
+the number of arcseconds in a radian, and the patch is a square of that side.
 
 ```{code-cell} ipython3
-import numpy as np
+from hwoutils.constants import nm2m, rad2arcsec
 
-width_arcsec = np.degrees(550e-9 / 6.0) * 3600
-patch_sr = (width_arcsec / 206265.0) ** 2
+width_rad = 550.0 * nm2m / 6.0
+patch_sr = width_rad**2
 zodi_in_patch = radiance * patch_sr
 planet_flux = scene.planet_flux_densities(550.0, times)[0]
-print(f"patch width: {width_arcsec:.3f} arcsec")
+print(f"patch width: {width_rad * rad2arcsec:.3f} arcsec")
 print("zodi in the patch:", zodi_in_patch)
 print("planet over the year:", planet_flux)
+print("planet over zodi:", planet_flux / zodi_in_patch)
 ```
 
-The planet is brighter than the zodi in its patch by less than a factor of ten at
-best, and at its faintest phase it falls below it. A coronagraph removes the starlight but
-not the zodi, which is why the zodi is a scene component. Swapping `AYOZodi` for
+The last line is the ratio of the planet to the zodi, at each time. The planet
+rises several times above the zodi near its brightest phase and falls below it at
+the faintest. A coronagraph removes the starlight
+but not the zodi, which is why the zodi is a scene component. Swapping `AYOZodi` for
 {class}`skyscapes.LeinertZodi` changes the model and needs a sky position; see
 [add zodiacal light and a sky position](../how-to/add_zodi_and_sky_position.md).
 
 ## What you built
 
 - A star, a planet with a physical model, and a scene that places them on an orbit.
-- The scene answers questions about positions and contrasts at any times, in days
-  from its epoch.
-- Every piece is replaceable without rebuilding the others.
+- The scene answers questions about positions and contrasts at any times, in days from
+  its epoch, and each answer can be rebuilt from the orbit and the model by hand.
+- Every piece is replaceable without rebuilding the others, as the zodi swap showed.
+- Headline numbers checked against estimates: the star's flux from its magnitude, the
+  contrast from $A_g (R/a)^2$.
 
 ## Where to go next
 
-- [A planetary system over an observing season](system_through_time.md) follows
-  this system through a year: sky positions, phase angle and contrast against
-  time.
+- [A planetary system over an observing season](system_through_time.md) follows this
+  system through a year: sky positions, phase angle and contrast against time.
 - [Source models](../explanation/source_models.md) describes every kind of star,
   planet, disk and zodi.
-- [Physical models](../explanation/physical_models.md) describes how a planet's
-  light is computed, from a Lambert sphere to radiative transfer.
+- [Physical models](../explanation/physical_models.md) describes how a planet's light
+  is computed, from a Lambert sphere to radiative transfer.
