@@ -1,12 +1,26 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+  display_name: Python 3
+mystnb:
+  execution_mode: force
+---
+
 # ExoVista systems in skyscapes
 
-[ExoVista](https://github.com/nasa/ExoVista) generates a complete simulated
-planetary system: a stellar spectrum, planets with time-resolved spectra, and a
-dust disk. {func}`skyscapes.from_exovista` turns one FITS file into a
-{class}`skyscapes.Scene`; skyscapes does not generate systems itself. This page
-records what the importer reads, how it converts it, and which conventions the
-resulting scene follows. The task-oriented steps are in
-[load an ExoVista system](../how-to/load_exovista.md).
+A simulated system arrives as a FITS file in another code's conventions: its own flux
+units, its own angle origin, its own time axis. Before the system can be a
+{class}`skyscapes.Scene`, each of those has to be converted, and a wrong conversion
+fails quietly by giving a star ten times too bright or a disk tilted the wrong way.
+[ExoVista](https://github.com/nasa/ExoVista) generates a complete simulated planetary
+system: a stellar spectrum, planets with time-resolved spectra, and a dust disk.
+{func}`skyscapes.from_exovista` turns one FITS file into a scene; skyscapes does not
+generate systems itself. This page records what the importer reads, how it converts it,
+and which conventions the resulting scene follows. The task-oriented steps are in
+[load an ExoVista system](../how-to/load_exovista.md). The sky frame the importer
+targets, east, north, away, is defined on the
+[orbix conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html).
 
 The importer fills the same slots as a hand-built scene (see
 [what a scene holds](the_scene.md)): a tabulated `Star`, planets with a
@@ -19,6 +33,8 @@ star, including ExoVista v2.6) without relying on an extension-count header alon
 
 ## The star
 
+### The stellar diameter
+
 The stellar angular diameter is $2 R_\star / d$, computed from the
 header's `RSTAR` (solar radii) and `DIST` (pc). ExoVista's `ANGDIAM`
 card is not used for it, because its meaning depends on the input: a
@@ -29,25 +45,64 @@ records `RSTAR` and `DIST`; a stellar header without a finite `RSTAR` of at leas
 finite positive `DIST` is rejected rather than read from `ANGDIAM` at a
 possibly halved size.
 
-ExoVista documents the stellar spectral columns as observer flux
-density in Jy, but the v2.5 and v2.6 writers store the PHOENIX emergent
-surface flux density $F_\lambda$ in erg s$^{-1}$ cm$^{-2}$ cm$^{-1}$,
-multiplied by the area of their limb-darkening mask (0.91091 of the
-geometric disk for the solar coefficients they hard-code). A stellar
-extension marked `SPECUNIT='Jy'` is read as Jy. A newer-layout file
-without the marker is converted to the observer flux density
+### The stellar spectrum and its units
+
+ExoVista documents the stellar spectral columns as observer flux density in Jy, but the
+v2.5 and v2.6 writers store the PHOENIX emergent surface flux density $F_\lambda$ in
+erg s$^{-1}$ cm$^{-2}$ cm$^{-1}$, multiplied by the area of their limb-darkening mask.
+That mask covers 0.91091 of the geometric disk for the solar coefficients the writers
+hard-code, a constant of the ExoVista writer. A stellar extension marked
+`SPECUNIT='Jy'` is read as Jy. A newer-layout file without the marker is converted to
+the observer flux density
 
 $$F_\nu = \frac{F_\lambda^{\rm stored}}{0.91091}
 \left(\frac{R_\star}{d}\right)^2 \frac{\lambda^2}{c},$$
 
-using the header's `RSTAR` and `DIST`, with no factor of $\pi$ because
-PHOENIX tabulates flux rather than intensity. Both must be finite numbers,
-or the import fails. When the header carries a numeric `VMAG` and a
-channel lies within 60 nm of 550 nm, the converted spectrum there must lie
-within a factor of three of that magnitude's flux, or the import fails
-rather than guess the units. Without either, the spectrum is converted
-with a warning that it could not be checked. Files in the older layout are read
-as Jy, and an explicitly different `SPECUNIT` is rejected.
+using the header's `RSTAR` and `DIST`, with no factor of $\pi$ because PHOENIX
+tabulates flux rather than intensity. Let's run the conversion on a file-free instance.
+Take the PHOENIX surface flux of a Sun-like star as the writer would store it, convert
+it with the equation, and compare with what a solar star at 10 pc should be.
+
+```{code-cell} ipython3
+import hwostyle
+import jax
+import jax.numpy as jnp
+import matplotlib.pyplot as plt
+import numpy as np
+from hwoutils.constants import Rsun2m, c, pc2m
+
+from skyscapes.io import phoenix_surface_flux
+
+jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
+
+wavelength_nm, surface_flux = phoenix_surface_flux(5800.0, 4.5)  # W / m^2 / nm
+at_550 = np.argmin(abs(wavelength_nm - 550.0))
+
+# What the writer stores: erg / s / cm^2 / cm, times the mask area.
+to_erg_per_s_cm2_cm = 1e7 * 1e-4 * 1e7  # W/m^2/nm to erg/s/cm^2/cm
+stored = surface_flux[at_550] * to_erg_per_s_cm2_cm * 0.91091
+
+# The importer's conversion back, in CGS, to observer flux density in Jy.
+wavelength_cm = wavelength_nm[at_550] * 1e-7
+dilution = (Rsun2m / (10.0 * pc2m)) ** 2
+f_nu_cgs = (stored / 0.91091) * dilution * wavelength_cm**2 / (c * 100.0)
+f_nu_jy = f_nu_cgs / 1e-23  # one Jy is 1e-23 erg/s/cm^2/Hz
+expected_jy = 3636.0 * 10 ** (-0.4 * 4.83)
+print(f"converted flux density at 550 nm: {f_nu_jy:.1f} Jy")
+print(f"flux of a V = 4.83 star:          {expected_jy:.1f} Jy")
+print(f"the stored number read as Jy, over the star's flux: {stored / expected_jy:.1e}")
+```
+
+The converted flux sits within about ten percent of the flux of a star of V magnitude 4.83.
+Reading the stored number as Jy instead would be wrong by the last printed factor.
+The importer's own check uses this comparison: when the header carries a numeric `VMAG`
+and a channel lies within 60 nm of 550 nm, the converted spectrum there must lie within
+a factor of three of that magnitude's flux, or the import fails rather than guess the
+units. Without a `VMAG`, the spectrum is converted with a warning
+that it could not be checked. Both `RSTAR` and `DIST` must be finite numbers, or the
+import fails. Files in the older layout are read as Jy, and an explicitly different
+`SPECUNIT` is rejected.
 
 ## The planets
 
@@ -59,17 +114,18 @@ The `planet_spectra` argument determines the planet contrast model:
 | `"time"` | Retains contrast at recorded physical epochs in either layout. |
 | `"phase"` | Converts the record to a phase-only `GridPhysicalModel`, discarding time-dependent activity history. |
 
-The time-series model returns NaN outside a multi-epoch record and
-treats a single epoch as a constant snapshot. Its spectral queries
-remain bounded by the wavelength grid. See
-[physical models](physical_models.md) for the time-aware contrast API.
-
+The time-series model returns NaN outside a multi-epoch record and treats a single
+epoch as a constant snapshot. Its spectral queries remain bounded by the wavelength
+grid. See [physical models](physical_models.md) for the time-aware contrast API.
 
 ### Orbits of loaded planets
 
-At the first stored epoch, each selected planet reproduces its FITS position
-and velocity relative to the star, to rounding precision in the (east, north,
-away) frame. The Jacobi chain contains only the star and the selected planets.
+At the first stored epoch, each selected planet reproduces its FITS position and
+velocity relative to the star, to rounding precision in the frame of the orbix
+conventions. The Jacobi chain contains only the star and the selected planets. In a
+Jacobi chain each planet's orbit is measured about the centre of mass of the star and
+every planet interior to it, rather than about the star alone, which is how a Kepler
+hierarchy stays consistent when planets have mass.
 
 In a two-planet v2.6 file, extension 5 holds the star and extensions 6 and 7
 hold the planets. With the default scene epoch, day zero is the first stored
@@ -114,14 +170,64 @@ contrasts retain their FITS timestamps.
 
 ## The disk
 
-Parametric disks and visualization outlines use the scene's midplane angles. The loader converts the header's `(I, PA)` to the astronomical `(I, (90+PA) % 360)`
-used by `Scene.midplane_inc_deg` and `Scene.midplane_position_angle_deg` (see
-[scene geometry](scene_geometry.md)). Negating the writer's west and toward axes
-gives nodes `(-cos(PA), sin(PA), 0)` and near vector
+Parametric disks and visualization outlines use the scene's midplane angles, and the
+hardest conversion on this page is the disk orientation. Take a header that says
+inclination 60 and position angle 30. In the writer's convention the position angle is
+measured from north toward the west, and the writer's second axis points toward the
+observer. The astronomical position angle that `Scene.midplane_position_angle_deg`
+carries is the major axis, measured from north through east, so the same disk is at 120
+degrees in the astronomical convention, a rotation by 90 degrees. The figure draws that
+disk on the sky.
+
+```{code-cell} ipython3
+import skyscapes
+from skyscapes.disk import GraterDisk
+from skyscapes.physical_model import LambertianPhysicalModel
+from skyscapes.scene import BlackbodyStar, Planet
+from zodi import SurfaceBrightnessDust
+
+header_inclination, header_pa = 60.0, 30.0
+inclination = header_inclination
+position_angle = (90.0 + header_pa) % 360.0
+print(f"header (I, PA) = ({header_inclination:.0f}, {header_pa:.0f}) -> "
+      f"astronomical ({inclination:.0f}, {position_angle:.0f})")
+
+disk = GraterDisk(
+    sma_AU=jnp.array(3.0), alpha_in=jnp.array(5.0), alpha_out=jnp.array(-3.0),
+    ksi0_AU=jnp.array(0.1), gamma=jnp.array(2.0), beta=jnp.array(1.0),
+    rmin_AU=jnp.array(1.5), rmax_AU=jnp.array(5.0),
+    wavelengths_nm=jnp.array([400.0, 1000.0]),
+    g_HG_grid=jnp.array([0.4, 0.4]), Ag_grid=jnp.array([0.3, 0.3]),
+    amplitude=SurfaceBrightnessDust(level=3, reference_radius_au=3.0),
+    n_slices_los=41,
+)
+scene = skyscapes.Scene.from_classical(
+    BlackbodyStar(teff_K=5772.0, radius_m=6.957e8),
+    Planet(jnp.ones(1), LambertianPhysicalModel(jnp.array([0.3]))),
+    star_mass_Msun=1.0, planet_mass_Msun=3e-6, dist_pc=10.0,
+    a_AU=jnp.array([1.0]), e=jnp.array([0.0]), i_rad=jnp.array([0.0]),
+    W_rad=jnp.array([0.0]), w_rad=jnp.array([0.0]), M0_rad=jnp.array([0.0]),
+    disk=disk, midplane_inc_deg=inclination, midplane_position_angle_deg=position_angle,
+)
+
+fig, ax = plt.subplots(figsize=(4.6, 4.6), layout="constrained")
+skyscapes.viz.plot_system(scene, 0.0, ax=ax, labels=False)
+near = np.radians(header_pa)  # near half sits at astronomical position angle 30
+ax.annotate("", xy=(-0.4 * np.sin(near), 0.4 * np.cos(near)), xytext=(0.0, 0.0),
+            arrowprops=dict(arrowstyle="->", color="k"))
+ax.text(-0.42 * np.sin(near), 0.42 * np.cos(near), "near half", ha="right")
+ax.set_xlabel("East offset [arcsec]")
+ax.set_ylabel("North offset [arcsec]")
+plt.show()
+```
+
+The line of nodes drawn is the major axis at the astronomical position angle, and the
+arrow marks the near half of the disk, the side tilted toward the observer. Negating the
+writer's west and toward axes gives nodes `(-cos(PA), sin(PA), 0)` and near vector
 `(cos(I) sin(PA), cos(I) cos(PA), -sin(I))`, and the converted angle preserves that
-node line and near vector. Header `(60, 30)` therefore becomes `(60, 120)`, with the
-near half at astronomical position angle 30. Stored images and already on-sky
-orbital states are not rotated again.
+node line and near vector. Stored images and already on-sky orbital states are not
+rotated again. The astronomical angles are defined on the
+[scene geometry](scene_geometry.md) page.
 
 ## Time
 
@@ -129,11 +235,19 @@ The importer supports float32 and float64. It subtracts the stellar position
 and velocity in NumPy float64 before converting the relative states to the
 scene precision.
 
-ExoVista stores elapsed simulation years. The importer assigns simulation time zero to J2000.0 and
-converts Julian years using
-`absolute_dates = 2451545.0 + 365.25 * elapsed_years`. This assigned origin is
-not a measured observation date, and the year values are not calendar
-decimal years.
+ExoVista stores elapsed simulation years. The importer assigns simulation time zero to
+J2000.0 and converts Julian years using
+`absolute_dates = 2451545.0 + 365.25 * elapsed_years`. This assigned origin is not a
+measured observation date, and the year values are not calendar decimal years. Two
+elapsed years, for example, become two Julian years after J2000.0:
+
+```{code-cell} ipython3
+from hwoutils.epoch import Epoch
+
+epoch = Epoch(2451545.0)
+absolute_dates = 2451545.0 + 365.25 * 2.0
+print("scene time of two elapsed years [d]:", epoch.days(jd=absolute_dates))
+```
 
 The first stellar timestamp sets `system.epoch`, split
 into whole and fractional days on the host. The file states no time scale;
@@ -190,3 +304,12 @@ diameter-only coronagraph response does not acquire asymmetric
 starspot leakage merely by loading `Star.spots`. That calculation
 requires a surface-brightness model and an optical response evaluated
 across the stellar disk.
+
+## What this page established
+
+- The importer converts three things that fail quietly: the stellar flux units, the
+  disk's angle convention and the simulation clock.
+- Each conversion is checked on the page, against the flux of a V = 4.83 star, the
+  astronomical position angle of a header disk, and the J2000.0 origin.
+
+The [load an ExoVista system how-to](../how-to/load_exovista.md) applies them to a file.
