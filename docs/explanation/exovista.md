@@ -13,6 +13,7 @@ A simulated system arrives as a FITS file in another code's conventions: its own
 units, its own angle origin, its own time axis. Before the system can be a
 {class}`skyscapes.Scene`, each of those has to be converted, and a wrong conversion
 fails quietly by giving a star ten times too bright or a disk tilted the wrong way.
+
 [ExoVista](https://github.com/nasa/ExoVista) generates a complete simulated planetary
 system: a stellar spectrum, planets with time-resolved spectra, and a dust disk.
 {func}`skyscapes.from_exovista` turns one FITS file into a scene; skyscapes does not
