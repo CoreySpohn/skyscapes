@@ -1,11 +1,23 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+  display_name: Python 3
+mystnb:
+  execution_mode: force
+---
+
 # Source models
 
-skyscapes represents an astrophysical scene as a tree of `eqx.Module`
-sources. This page covers what each source type is, how they compose,
-and which variant to reach for in a given situation.
+A scene needs a star, planets, perhaps a disk and always some zodiacal light, and
+each has more than one reasonable model. A planet-finding yield calculation wants the
+cheapest model that is not wrong, a retrieval wants the most detailed one, and the
+reader has to choose. This page opens each kind of source, shows what its variants look like, and ends each section
+with which one to pick. skyscapes represents an astrophysical scene as a tree of
+`eqx.Module` sources.
 
-The sky frame, the phase-angle definition and the node conventions are
-orbix's; they are written down once in the
+The sky frame, the phase-angle definition and the node conventions are orbix's; they
+are written down once in the
 [orbix conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html)
 and not repeated here. [Scene geometry and views](scene_geometry.md) lists the
 conventions that are specific to skyscapes (disk orientation, scattering angle).
@@ -28,190 +40,204 @@ flowchart TB
     Planet --> PM
 ```
 
-A `Scene` holds one star, a tuple of planets, the shared `dynamics`, and the optional `disk` (the only exozodi) and `local_zodi`. [The scene](the_scene.md) describes it in full.
+A `Scene` holds one star, a tuple of planets, the shared `dynamics`, and the optional
+`disk` (the only exozodi) and `local_zodi`. [The scene](the_scene.md) describes it in
+full. The sky position is not a star property: `scene.ra_deg` and `scene.dec_deg` read
+the `dynamics.frame` (ICRS degrees, set with
+`Scene.from_classical(..., ra_deg=, dec_deg=)`), and are `None` for an unplaced scene.
 
-The sky position is not a star property: `scene.ra_deg` and `scene.dec_deg` read the
-`dynamics.frame` (ICRS degrees, set with `Scene.from_classical(..., ra_deg=, dec_deg=)`),
-and are `None` for an unplaced scene.
-
-Every level is an `eqx.Module`, which means: PyTree-registered for
-JAX, fields are checked at construction, and `eqx.tree_at` works
-end-to-end.
+Every level is an `eqx.Module`, which means: PyTree-registered for JAX, fields are
+checked at construction, and `eqx.tree_at` works end-to-end.
 
 ## Stars
 
-Three concrete `AbstractStar` implementations:
+### Three stars, one question
 
-| Class | When to use |
-|---|---|
-| `Star` | Tabulated stellar spectral flux, interpolated over wavelength and time with `interpax`. A single epoch is a static spectrum. ExoVista-loaded systems use this. |
-| `FlatStar` | Simplification: constant flux independent of wavelength or time. Sandbox / testing / closed-form sanity checks. |
-| `BlackbodyStar` | Planck blackbody spectrum from effective temperature, stellar radius, and distance. Static physical approximation for converting planet contrast to flux. |
+Every star answers one question: how many photons per second per square metre per
+nanometre arrive at the observer, given a wavelength, a time and a distance. Three
+concrete `AbstractStar` implementations answer it at different levels of detail. Let's
+build one of each for a Sun-like star at 10 pc and ask them all.
 
-```python notest
+```{code-cell} ipython3
+import hwostyle
 import jax
+import jax.numpy as jnp
+import matplotlib.pyplot as plt
+import numpy as np
+from hwoutils.constants import (
+    Rsun2m,
+    c,
+    h,
+    k_B,
+    nm2m,
+    pc2m,
+)
+from hwoutils.conversions import jy_to_photons_per_nm_per_m2
+
+from skyscapes.io import from_phoenix
+from skyscapes.scene import BlackbodyStar, FlatStar
 
 jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
 
-from skyscapes.scene import Star, FlatStar, BlackbodyStar
-import jax.numpy as jnp
-
-# Realistic: wavelength + time dependence; days from the scene epoch
-star = Star(
-    wavelengths_nm=jnp.linspace(400, 1000, 60),
-    times_d=jnp.array([0.0, 730.5]),
-    flux_density_jy=...,  # shape (n_wl, n_time)
+blackbody = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
+phoenix = from_phoenix(
+    5800.0, 4.5, dist_pc=10.0, radius_m=Rsun2m, wavelength_range_nm=(400.0, 900.0)
 )
+level = blackbody.photon_flux_density(wavelength_nm=550.0, time_d=0.0, dist_pc=10.0)
+flat = FlatStar(flux_phot_per_nm_m2=level)
 
-# Sandbox: constant flux
-flat = FlatStar(
-    flux_phot_per_nm_m2=1e9,
-)
+wavelength_nm = jnp.linspace(400.0, 900.0, 1500)
+stars = {"FlatStar": flat, "BlackbodyStar": blackbody, "Star (PHOENIX table)": phoenix}
 
-# Physical approximation: a solar-temperature blackbody at 10 pc
-blackbody = BlackbodyStar(
-    teff_K=5772.0,
-    radius_m=6.957e8,
-)
+fig, ax = plt.subplots(figsize=(6.6, 3.6), layout="constrained")
+for name, star in stars.items():
+    flux = star.photon_flux_density(wavelength_nm, 0.0, dist_pc=10.0)
+    ax.plot(wavelength_nm, flux / 1e6, label=name, lw=0.8 if "Star (" in name else 1.4)
+ax.set_xlabel("Wavelength [nm]")
+ax.set_ylabel("Photon flux density\n" r"[$10^6$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]")
+ax.legend(frameon=False)
+plt.show()
 
-# All implement the same interface
-print(star.photon_flux_density(wavelength_nm=550.0, time_d=365.0, dist_pc=10.0))
-print(flat.photon_flux_density(wavelength_nm=550.0, time_d=365.0, dist_pc=10.0))
-print(
-    blackbody.photon_flux_density(
-        wavelength_nm=550.0,
-        time_d=365.0,
-        dist_pc=10.0,
-    )
-)
+for name, star in stars.items():
+    print(f"{name:22s} at 550 nm: {float(star.photon_flux_density(550.0, 0.0, dist_pc=10.0)):.3e}")
 ```
 
-How a `Star` is filled from an ExoVista file, including units and starspots, is on the [ExoVista page](exovista.md).
+The flat star is a single number, chosen here to match the blackbody at 550 nm. The
+blackbody is a smooth curve set by a temperature and a radius. The tabulated star
+has the lines of a real atmosphere. All three agree to roughly ten percent at
+550 nm and differ elsewhere, and they all implement the same interface, so a
+scene can swap one for another with `eqx.tree_at`.
 
-`Star` is the canonical choice for any real target. It ingests
-ExoVista-style time- and wavelength-dependent flux tables. `FlatStar`
-is the sandbox stand-in when you only need a single constant flux
-value.
+- `FlatStar`: constant flux independent of wavelength or time. A sandbox for
+  testing and closed-form sanity checks.
+- `BlackbodyStar`: a Planck spectrum from an effective temperature, a stellar radius
+  and the distance. A static physical approximation for converting planet contrast to
+  flux.
+- `Star`: a tabulated spectral flux, interpolated over wavelength and time with
+  `interpax`. A single epoch is a static spectrum. ExoVista-loaded systems and PHOENIX
+  stars (`skyscapes.io.from_phoenix`, see [the PHOENIX how-to](../how-to/phoenix_star.md))
+  use this.
 
-`BlackbodyStar` evaluates the Planck function in photon units and returns
-the observer flux in photons/s/m^2/nm. Following Rybicki and Lightman
-(1979), *Radiative Processes in Astrophysics*, the surface flux is
-`pi * B_photon`, diluted by `(radius_m / (dist_pc * pc2m))**2` at the
-observer. All stars expose `angular_diameter_arcsec(dist_pc)`, and
-`photon_flux_density` multiplies the private `_photon_flux_density` hook by
-`flux_scale` (see [source brightness](flux_scale.md)). Apparent-flux
-`Star` and `FlatStar` ignore the supplied distance and return their
-`fixed_diameter_arcsec` value. Wavelengths are in nanometers,
-and the result retains their shape. The spectrum is static, so `time_d` is ignored. Both `jax.jit`
-and `jax.vmap` over wavelength are supported.
+### What the blackbody computes
 
-`flux_density_jy` is the observer's disk-integrated spectral flux
-density, shape `(n_wl, n_time)`. `Star` converts this table once to photon
-density at construction. `photon_flux_density` interpolates that photon table
-and returns photons/s/m^2/nm.
-`spectral_breaks_nm()` exposes table breakpoints for every interpolation method.
-A Gauss-Legendre rule split at the knots integrates a linear photon table
-exactly, even at order one. A rule that is not split at the knots integrates
-the table exactly through `Scene.sources` instead (see
-[band integrals](band_integrals.md)). Direct construction uses cubic interpolation by
-default; stars imported with `from_exovista` use linear interpolation
-(`interpolation_method="linear"`) to avoid overshooting nonnegative
-samples.
+Before trusting the blackbody number, estimate it. The Sun's absolute V magnitude is
+4.83, so at 10 pc it has V of 4.83. A zero-magnitude source has a flux of about
+$10^8$ photons per second per square metre per nanometre in V, and 4.83 magnitudes
+dim it by $10^{-0.4 \times 4.83}$.
 
-Multi-epoch tables return NaN outside their time range. A single-epoch table is static at any
-time, while the wavelength range remains bounded.
-`Star.wavelengths_nm` exposes the tabulated wavelength grid in nm without
-copying it. `Star.wavelength_range_nm` returns its minimum and maximum
-as a tuple of Python floats. Both properties are read-only.
+```{code-cell} ipython3
+zero_magnitude = jy_to_photons_per_nm_per_m2(3636.0, 550.0)  # Vega, Johnson V
+print(f"zero-magnitude flux in V: {zero_magnitude:.2e}")
+print(f"estimate for the Sun at 10 pc: {zero_magnitude * 10 ** (-0.4 * 4.83):.2e}")
+print(f"BlackbodyStar:                {float(level):.2e}")
+```
+
+The estimate and the blackbody agree to a few percent. The blackbody follows
+Rybicki and Lightman (1979), *Radiative Processes in Astrophysics*. The photon
+radiance of a blackbody is
+
+$$
+B_\mathrm{ph}(\lambda) = \frac{2c}{\lambda^4}\,\frac{1}{e^{hc/\lambda k_B T} - 1},
+$$
+
+the surface flux is $\pi B_\mathrm{ph}$, and the observer sees it diluted by
+$(R/d)^2$ for stellar radius $R$ and distance $d$. In words: the star's surface sends
+$\pi B_\mathrm{ph}$ photons per second per square metre per nanometre, and a distant
+observer collects the fraction of that spread over a sphere of radius $d$ that fits
+the star's disk. The cell below evaluates the three factors by hand.
+
+```{code-cell} ipython3
+wl_m = 550.0 * nm2m
+planck = 2 * c / wl_m**4 / np.expm1(h * c / (wl_m * k_B * 5772.0))  # per m, per sr
+by_hand = np.pi * planck * (6.957e8 / (10.0 * pc2m)) ** 2 * nm2m  # per nm
+print(f"by hand: {by_hand:.6e}   BlackbodyStar: {float(level):.6e}")
+```
+
+### The table behind a `Star`
+
+`flux_density_jy` is the observer's disk-integrated spectral flux density, shape
+`(n_wl, n_time)`. `Star` converts this table once to photon density at construction,
+and `photon_flux_density` interpolates that photon table and returns
+photons/s/m$^2$/nm. Direct construction uses cubic interpolation by default; stars
+imported with `from_exovista` use linear interpolation
+(`interpolation_method="linear"`) to avoid overshooting nonnegative samples.
+Multi-epoch tables return NaN outside their time range, while a single-epoch table is
+static at any time and its wavelength range remains bounded. `Star.wavelengths_nm`
+and `Star.wavelength_range_nm` expose the grid. `spectral_breaks_nm()` exposes the table
+breakpoints for every interpolation method, which the
+[band integrals](band_integrals.md) page uses.
+
+```{code-cell} ipython3
+print(phoenix.wavelength_range_nm)
+print("diameter [arcsec]:", float(phoenix.angular_diameter_arcsec(10.0)))
+```
+
+All stars expose `angular_diameter_arcsec(dist_pc)`, and `photon_flux_density`
+multiplies the private `_photon_flux_density` hook by `flux_scale` (see
+[source brightness](flux_scale.md)). An apparent-flux `Star` and `FlatStar` ignore the
+supplied distance and return their `fixed_diameter_arcsec` value. Wavelengths are in
+nanometres, the result retains their shape, and both `jax.jit` and `jax.vmap` over
+wavelength are supported. How a `Star` is filled from an ExoVista file, including
+units and starspots, is on the [ExoVista page](exovista.md).
+
+### Which star to use
+
+Use `Star` for any real target, including every ExoVista system and every PHOENIX
+model. Use `BlackbodyStar` when you need a physical flux and a smooth spectrum and a
+temperature and radius are all you know. Use `FlatStar` only for tests.
 
 ## Planets
 
-`Planet` owns the planet radii (`Rp_Rearth`) and a physical model
-(from `skyscapes.physical_model`). Orbital state, masses, and observer
-distance live on the shared `Scene.dynamics` object.
+A `Planet` owns the planet radii (`Rp_Rearth`) and a physical model, one of the
+classes in `skyscapes.physical_model`. Orbital state, masses and observer distance
+live on the shared `Scene.dynamics` object. A single `Planet` instance carries $K$
+planets that share the same physical-model type, so every per-planet field (`Rp_Rearth`,
+model parameters) is an array of length $K$. Let's build one with two planets.
 
-```python
-import jax.numpy as jnp
-
-from skyscapes.scene import Planet
-from skyscapes.physical_model import LambertianPhysicalModel
-
-physical_model = LambertianPhysicalModel(Ag=jnp.array([0.3]))
-planet = Planet(
-    Rp_Rearth=jnp.array([1.0]),
-    physical_model=physical_model,
-)
-```
-
-A single `Planet` instance carries `K` planets that share the same
-physical-model type, so every per-planet field
-(`Rp_Rearth`, model parameters)
-is an array of length `K`. This is the "per-Planet-type batching"
-convention; heterogeneous planets (different physical-model classes)
-go into `Scene.planets` as a tuple of `Planet` instances.
-
-Scenes are batched and placed on devices with `Scene.from_scenes` and `to_scenes`; see [The scene](the_scene.md).
-
-`Scene.from_classical` takes masses in solar masses and orbital-element
-arrays in flattened scene order. It sorts the Jacobi chain by `a_AU` on
-the host by default; supply an explicit `order` permutation when building
-from traced elements. The scene keeps the original planet order for
-observables. `epoch_d`, `time_d`, and stored `times_d` are days from the
-scene epoch. The read-only `system.epoch` returns `dynamics.frame.epoch`.
-Convert absolute dates once on the host with
-`time_d = system.epoch.days(jd=absolute_dates)`; pass only offsets to JAX.
-
-```python
-import jax.numpy as jnp
-
+```{code-cell} ipython3
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import Planet
 
-# Two planets sharing a Lambertian physical model
 two_planet = Planet(
     Rp_Rearth=jnp.array([1.0, 11.2]),
     physical_model=LambertianPhysicalModel(Ag=jnp.array([0.3, 0.5])),
 )
+print(two_planet)
 ```
 
-`Scene.planet_flux_densities` delegates to each physical model's
-photon-flux method, supplying geometry and observer distance.
-`SumPhysicalModel` combines reflected and thermal components for one planet; see [Physical models](physical_models.md) for its common
-`(K, T)` flux and contrast interfaces.
+The printout reads `K=2`, one radius and one albedo per planet. This is the
+per-planet-type batching convention. Planets whose physical models are different
+classes go into `Scene.planets` as a tuple of `Planet` instances, one per class.
+
+`Scene.from_classical` takes masses in solar masses and orbital-element arrays in
+flattened scene order. It sorts the Jacobi chain by `a_AU` on the host by default;
+supply an explicit `order` permutation when building from traced elements. The scene
+keeps the original planet order for observables. `epoch_d`, `time_d` and stored
+`times_d` are days from the scene epoch, and the read-only `system.epoch` returns
+`dynamics.frame.epoch`. Convert absolute dates once on the host with
+`time_d = system.epoch.days(jd=absolute_dates)`; pass only offsets to JAX.
+
+`Scene.planet_flux_densities` delegates to each physical model's photon-flux method,
+supplying geometry and observer distance. `SumPhysicalModel` combines reflected and
+thermal components for one planet; see [Physical models](physical_models.md) for its
+common `(K, T)` flux and contrast interfaces. Scenes are batched and placed on devices
+with `Scene.from_scenes` and `to_scenes`; see [The scene](the_scene.md).
 
 ## Disks
 
-`AbstractDisk` has several concrete implementations under
-`skyscapes.disk`:
+### What a disk looks like
 
-| Class | What it is |
-|---|---|
-| `ExovistaDisk` | Disk loaded from an ExoVista FITS file; runtime-tabulated brightness map |
-| `ExovistaParametricDisk` | Three-component Henyey-Greenstein fit to an ExoVista disk; differentiable surrogate |
-| `GraterDisk` | Two-power-law density × Henyey-Greenstein scattering; parametric / synthetic |
-| `CompositeDisk` | Sum of any other disks (e.g. main disk + a clump) |
+A disk returns an `Image` of radiance on a caller-owned pixel grid. Let's render a
+parametric `GraterDisk` face-on and tilted by 60 degrees to see what the classes
+produce.
 
-Disks return `photon_radiance(wavelength_nm, time_d, *, star, dist_pc,
-inclination_deg, position_angle_deg, grid)`:
-an `Image` in ph s^-1 m^-2 nm^-1 sr^-1 on a caller-owned arcsec `PixelGrid`
-with `SkyOrientation`. Call `image.integrated()` for per-pixel photon flux density. Leading image axes match the wavelength array.
-The native ExoVista cube is host contrast per pixel; its radiance divides by
-the native pixel solid angle before resampling as a density. Composites ask
-every component to render on the requested grid before summation.
-
-Parametric disks carry a typed `amplitude` and no orientation: the scene owns it, as
-`Scene.midplane_inc_deg` and `Scene.midplane_position_angle_deg`, and a disk read on
-its own takes `inclination_deg` and `position_angle_deg` as required keywords. The
-conventions are on the [scene geometry page](scene_geometry.md).
-
-```python
-import jax.numpy as jnp
-from zodi import SurfaceBrightnessDust
+```{code-cell} ipython3
 from optixstuff.grids import PixelGrid, SkyOrientation
-from skyscapes.disk import GraterDisk
-from skyscapes.scene import FlatStar
+from zodi import SurfaceBrightnessDust
 
-star = FlatStar(flux_phot_per_nm_m2=1e9)
+import skyscapes
+from skyscapes.disk import GraterDisk
 
 disk = GraterDisk(
     sma_AU=1.0,
@@ -226,93 +252,143 @@ disk = GraterDisk(
     g_HG_grid=jnp.array([0.3, 0.3]),
     Ag_grid=jnp.array([0.5, 0.5]),
     amplitude=SurfaceBrightnessDust(level=3),
-    n_slices_los=48,
+    n_slices_los=24,
 )
-grid = PixelGrid.regular((101, 101), 0.01, "arcsec", orientation=SkyOrientation(0.0))
-image = disk.photon_radiance(
-    550.0,
-    0.0,
-    star=star,
-    dist_pc=10.0,
-    grid=grid,
-    inclination_deg=0.0,
-    position_angle_deg=0.0,
-)
+grid = PixelGrid.regular((81, 81), 0.01, "arcsec", orientation=SkyOrientation(0.0))
+
+fig, axes = plt.subplots(1, 2, figsize=(8, 3.8), layout="constrained")
+for ax, (inclination, angle) in zip(axes, [(0.0, 0.0), (60.0, 35.0)]):
+    image = disk.photon_radiance(
+        550.0,
+        0.0,
+        star=blackbody,
+        dist_pc=10.0,
+        grid=grid,
+        inclination_deg=inclination,
+        position_angle_deg=angle,
+    )
+    skyscapes.viz.plot_disk_radiance(
+        image.data,
+        pixel_scale_arcsec=grid.step,
+        incl_deg=inclination,
+        position_angle_deg=angle,
+        dist_pc=10.0,
+        ax=ax,
+    )
+    ax.set_title(f"inclination {inclination:.0f} deg")
+    ax.set_xlabel("East offset [arcsec]")
+    ax.set_ylabel("North offset [arcsec]")
+plt.show()
 ```
 
-A standalone read tilts the same disk by passing other angles:
+Parametric disks carry a typed `amplitude` and no orientation: the scene owns it, as
+`Scene.midplane_inc_deg` and `Scene.midplane_position_angle_deg`, and a disk read on its
+own takes `inclination_deg` and `position_angle_deg` as required keywords, as above.
+The conventions are on the [scene geometry page](scene_geometry.md). A disk returns
+`photon_radiance(wavelength_nm, time_d, *, star, dist_pc, inclination_deg,
+position_angle_deg, grid)` in ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$ on an arcsec
+`PixelGrid` with `SkyOrientation`. Call `image.integrated()` for per-pixel photon flux
+density. Leading image axes match the wavelength array.
 
-```python continuation
-tilted = disk.photon_radiance(
-    550.0,
-    0.0,
-    star=star,
-    dist_pc=10.0,
-    grid=grid,
-    inclination_deg=60.0,
-    position_angle_deg=35.0,
-)
-```
+### The disk classes
 
-The brightness calibration of parametric disks has its own page: [Disk calibration](disk_calibration.md).
+`AbstractDisk` has several concrete implementations under `skyscapes.disk`.
+
+- `ExovistaDisk`: a disk loaded from an ExoVista FITS file, a runtime-tabulated
+  brightness map. The native cube is host contrast per pixel; its radiance divides by
+  the native pixel solid angle before resampling as a density.
+- `ExovistaParametricDisk`: a three-component Henyey-Greenstein fit to an ExoVista
+  disk, a differentiable surrogate.
+- `GraterDisk`: a two-power-law density times Henyey-Greenstein scattering, for
+  parametric and synthetic disks.
+- `CompositeDisk`: the sum of any other disks, such as a main disk and a clump. It asks
+  every component to render on the requested grid before summation.
+
+The brightness calibration of parametric disks has its own page: [Disk
+calibration](disk_calibration.md).
 
 ### Analytic exozodi
 
-`scene.disk` is the scene's only exozodi. An analytic exozodi is a disk too:
-`AYOExozodi(level_zodis=3.0)` is the AYO analytic exozodi, whose radiance depends only on the projected physical separation from the
-star. It ignores time, the star and the midplane angles, and diverges at
-zero separation.
+`scene.disk` is the scene's only exozodi, and an analytic exozodi is a disk too.
+`AYOExozodi(level_zodis=3.0)` is the AYO analytic exozodi, whose radiance depends only
+on the projected physical separation from the star. It ignores time, the star and the
+midplane angles, and diverges at zero separation.
+
+### Which disk to use
+
+Use `ExovistaDisk` to reproduce a simulated system exactly. Use `GraterDisk` or
+`ExovistaParametricDisk` when the disk's parameters are fitted or varied. Use
+`AYOExozodi` for a yield calculation that needs only a level in zodis.
 
 ## Zodi (backgrounds)
 
-Backgrounds are anything in the field of view that is not part of the
-planetary system itself. Local zodiacal-light models live in skyscapes and
-are attached to the `Scene`; the `zodi` library supplies their physics.
+### The three zodi models
 
-Three variants implement `AbstractLocalZodi.photon_radiance(wavelength_nm,
-sky_frame, time_d)`, returning ph/s/m^2/nm/sr (the public method applies
-`flux_scale` to the private `_photon_radiance` hook each variant implements). The model is given the scene's
-`SkyFrame` and the time in days from its epoch, and derives what it needs:
+Backgrounds are anything in the field of view that is not part of the planetary
+system itself. Local zodiacal-light models live in skyscapes and are attached to the
+`Scene`; the `zodi` library supplies their physics. Three variants implement
+`AbstractLocalZodi.photon_radiance(wavelength_nm, sky_frame, time_d)`, returning
+ph/s/m$^2$/nm/sr (the public method applies `flux_scale` to the private
+`_photon_radiance` hook each variant implements). The model is given the scene's
+`SkyFrame` and the time in days from its epoch, and derives what it needs.
 
-| Class | What it is |
-|---|---|
-| `AYOZodi` | AYO-convention defaults: a fixed AB magnitude at a reference wavelength (550 nm by default) times the AYO Table 19 colour. Sightline-independent; the frame and time are ignored. |
-| `LeinertZodi` | Full Leinert+1998 position-dependent model: surface brightness varies with ecliptic latitude and solar longitude, which it derives from the frame's position and the time. Raises when the scene has no sky position. |
-| `PrecomputedZodi` | Wraps an externally computed photon-radiance array in per-steradian units (e.g. from EXOSIMS) for fast lookup. The frame and time are accepted but ignored. |
+- `AYOZodi`: AYO-convention defaults, a fixed AB magnitude at a reference wavelength
+  (550 nm by default) times the AYO Table 19 colour. It is independent of the sightline,
+  and the frame and time are ignored.
+- `LeinertZodi`: the full Leinert et al. (1998) position-dependent model. The surface
+  brightness varies with ecliptic latitude and solar longitude, which it derives from
+  the frame's position and the time. It raises when the scene has no sky position.
+- `PrecomputedZodi`: wraps an externally computed photon-radiance array in
+  per-steradian units (for example from EXOSIMS) for fast lookup. The frame and time
+  are accepted but ignored.
 
-```python notest
-from skyscapes import AYOZodi, LeinertZodi, PrecomputedZodi
-import jax.numpy as jnp
+### How much the choice matters
 
-# Sandbox / AYO-compatible
-zodi = AYOZodi(
-    surface_brightness_mag_arcsec2=22.0,
-)
+The two analytic models differ in whether the sightline matters. The cell below
+evaluates the Leinert table at two helio-ecliptic longitudes as the ecliptic latitude
+grows, and draws the constant `AYOZodi` beside it.
 
-# Realistic position-dependent
-zodi = LeinertZodi()
+```{code-cell} ipython3
+import zodi
 
-# Externally computed
-zodi = PrecomputedZodi(
-    wavelengths_nm=...,
-    radiance_phot_per_s_m2_nm_sr=...,
-)
+from skyscapes import AYOZodi
 
-scene = eqx.tree_at(lambda s: s.local_zodi, scene, zodi, is_leaf=lambda x: x is None)
-# or pass local_zodi=zodi to Scene(...) / Scene.from_classical(...)
+latitude_deg = jnp.linspace(0.0, 90.0, 91)
+fig, ax = plt.subplots(figsize=(6.2, 3.6), layout="constrained")
+for longitude_deg in (90.0, 135.0):
+    radiance = zodi.specific_intensity(
+        longitude_deg, latitude_deg, 550.0, photon_units=True, anchor="table19"
+    ) / 1000.0  # per micron to per nm
+    ax.plot(latitude_deg, radiance / 1e9, label=rf"Leinert, $\Delta\lambda_\mathrm{{ecl}}$ = {longitude_deg:.0f} deg")
+ayo = AYOZodi().photon_radiance(550.0, None, 0.0)
+ax.axhline(float(ayo) / 1e9, ls="--", color="gray", label="AYOZodi")
+ax.set_xlabel(r"Ecliptic latitude $\beta_\mathrm{ecl}$ [deg]")
+ax.set_ylabel("Radiance at 550 nm\n" r"[$10^9$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]")
+ax.legend(frameon=False)
+plt.show()
 ```
 
-The `AbstractLocalZodi` base class covers all three:
+A target near the ecliptic sits in a zodiacal light a few times brighter than one at
+the pole, which the constant model cannot show. The constant model matches the table
+only where the table is at its brightest. How the two angles are derived for a
+given target is on the [local zodi geometry page](local_zodi_geometry.md).
 
-```python
-from skyscapes import AbstractLocalZodi
+### Which zodi to use
 
+Use `AYOZodi` for yield estimates that follow the AYO conventions or when the sky
+position is unknown. Use `LeinertZodi` when the target position and the time of year
+matter, and `PrecomputedZodi` to reuse radiances computed elsewhere. The base class
+`AbstractLocalZodi` covers all three, so a function that accepts a zodi can be written
+once against it. A zodi is swapped into a scene with
+`eqx.tree_at(lambda s: s.local_zodi, scene, zodi, is_leaf=lambda x: x is None)`, or
+passed as `local_zodi=` to `Scene.from_classical`.
 
-def my_function(zodi: AbstractLocalZodi):
-    # accepts any local-zodi model
-    ...
-```
+## What this page established
 
-For the geometry `LeinertZodi` derives (ecliptic latitude, helioecliptic
-longitude), see
-[local zodi + telescope geometry](local_zodi_geometry.md).
+- The stars differ in how much of the spectrum they carry, and the blackbody's flux is
+  a number that can be checked against a magnitude.
+- Planets come in per-model arrays, disks are rendered on a grid, and the zodi
+  choice matters when the target sits near the ecliptic.
+
+The next page, [physical models](physical_models.md), describes how a planet's light is
+computed.
