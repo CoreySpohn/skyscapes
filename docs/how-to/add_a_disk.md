@@ -10,8 +10,8 @@ mystnb:
 # Add a disk to a scene
 
 A scene holds at most one disk, the exozodi, and the scene owns its orientation.
-This page builds a parametric {class}`skyscapes.disk.GraterDisk`, attaches it
-to a scene with an inclination and a position angle, and reads its radiance on a
+The steps below build a parametric {class}`skyscapes.disk.GraterDisk`, attach it
+to a scene with an inclination and a position angle, and read its radiance on a
 sky grid. For how the angles are defined, see
 [scene geometry and views](../explanation/scene_geometry.md).
 
@@ -116,6 +116,10 @@ skyscapes.viz.plot_disk_radiance(
     dist_pc=10.0,
     ax=ax,
 )
+ax.set_xlabel("East offset [arcsec]")
+ax.set_ylabel("North offset [arcsec]")
+for child in ax.child_axes:
+    child.set_ylabel(r"Disk radiance [ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]")
 plt.show()
 ```
 

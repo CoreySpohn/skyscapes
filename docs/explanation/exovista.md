@@ -17,8 +17,8 @@ fails quietly by giving a star ten times too bright or a disk tilted the wrong w
 [ExoVista](https://github.com/nasa/ExoVista) generates a complete simulated planetary
 system: a stellar spectrum, planets with time-resolved spectra, and a dust disk.
 {func}`skyscapes.from_exovista` turns one FITS file into a scene; skyscapes does not
-generate systems itself. This page records what the importer reads, how it converts it,
-and which conventions the resulting scene follows. The task-oriented steps are in
+generate systems itself. The sections below follow the star, the planets, the disk and the time axis through the
+conversion. The task-oriented steps are in
 [load an ExoVista system](../how-to/load_exovista.md). The sky frame the importer
 targets, east, north, away, is defined on the
 [orbix conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html).
@@ -42,7 +42,7 @@ card is not used for it, because its meaning depends on the input: a
 scene built from a system file stores the angular radius there, while a
 scene built from the target catalog stores the angular diameter and
 derives `RSTAR` from it. Every ExoVista version this importer reads
-records `RSTAR` and `DIST`; a stellar header without a finite `RSTAR` of at least zero and a
+records `RSTAR` and `DIST`; a stellar header without a finite positive `RSTAR` and a
 finite positive `DIST` is rejected rather than read from `ANGDIAM` at a
 possibly halved size.
 
@@ -97,13 +97,14 @@ print(f"the stored number read as Jy, over the star's flux: {stored / expected_j
 
 The converted flux sits within about ten percent of the flux of a star of V magnitude 4.83.
 Reading the stored number as Jy instead would be wrong by the last printed factor.
+
 The importer's own check uses this comparison: when the header carries a numeric `VMAG`
 and a channel lies within 60 nm of 550 nm, the converted spectrum there must lie within
 a factor of three of that magnitude's flux, or the import fails rather than guess the
 units. Without a `VMAG`, the spectrum is converted with a warning
-that it could not be checked. Both `RSTAR` and `DIST` must be finite numbers, or the
-import fails. Files in the older layout are read as Jy, and an explicitly different
-`SPECUNIT` is rejected.
+that it could not be checked. The check needs `RSTAR` and `DIST` to be finite numbers;
+otherwise the import fails. Files in the older layout are read as Jy, and a file whose
+`SPECUNIT` names a different unit is rejected.
 
 ## The planets
 
@@ -123,8 +124,8 @@ grid. See [physical models](physical_models.md) for the time-aware contrast API.
 
 At the first stored epoch, each selected planet reproduces its FITS position and
 velocity relative to the star, to rounding precision in the frame of the orbix
-conventions. The Jacobi chain contains only the star and the selected planets. In a
-Jacobi chain each planet's orbit is measured about the centre of mass of the star and
+conventions. The scene's orbits form a Jacobi chain containing only the star and the
+selected planets: each planet's orbit is measured about the centre of mass of the star and
 every planet interior to it, rather than about the star alone, which is how a Kepler
 hierarchy stays consistent when planets have mass.
 
@@ -214,9 +215,9 @@ scene = skyscapes.Scene.from_classical(
 fig, ax = plt.subplots(figsize=(4.6, 4.6), layout="constrained")
 skyscapes.viz.plot_system(scene, 0.0, ax=ax, labels=False)
 near = np.radians(header_pa)  # near half sits at astronomical position angle 30
-ax.annotate("", xy=(-0.4 * np.sin(near), 0.4 * np.cos(near)), xytext=(0.0, 0.0),
+ax.annotate("", xy=(0.4 * np.sin(near), 0.4 * np.cos(near)), xytext=(0.0, 0.0),
             arrowprops=dict(arrowstyle="->", color="k"))
-ax.text(-0.42 * np.sin(near), 0.42 * np.cos(near), "near half", ha="right")
+ax.text(0.42 * np.sin(near), 0.42 * np.cos(near), "near half", ha="right")
 ax.set_xlabel("East offset [arcsec]")
 ax.set_ylabel("North offset [arcsec]")
 plt.show()
@@ -265,7 +266,7 @@ For varying float32 time arguments inside JIT, use the default first-sample
 epoch and difference the dates on the host first. The conventions for time in
 any scene are on [what a scene holds](the_scene.md).
 
-## Starspots and the stellar header
+## Reference: starspots and the stellar header
 
 `Star.spots` is either `None` or a `StarSpots` object imported from the
 optional ExoVista spot extension. It stores `times_d` and geometry
@@ -306,7 +307,7 @@ starspot leakage merely by loading `Star.spots`. That calculation
 requires a surface-brightness model and an optical response evaluated
 across the stellar disk.
 
-## What this page established
+## What the importer guarantees
 
 - The importer converts three things that fail quietly: the stellar flux units, the
   disk's angle convention and the simulation clock.

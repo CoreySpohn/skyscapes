@@ -30,6 +30,7 @@ wavelengths_nm = np.linspace(400.0, 900.0, 2001)
 star = Star(
     wavelengths_nm=wavelengths_nm,
     times_d=np.zeros(1),
+    # A deliberately wiggly table: its fine structure is what a point read cannot follow.
     flux_density_jy=(1.0 + 0.5 * np.sin(wavelengths_nm))[:, None],
     interpolation_method="linear",
 )

@@ -74,9 +74,9 @@ Reflected starlight dominates in the optical and near infrared, and the planet's
 emission takes over beyond a few microns. The sum is the planet an observer sees
 across both.
 
-## Checking the reflected light by hand
+## Estimating the reflected light by hand
 
-The reflected curve should be explainable without the library. At full
+The reflected curve can be written down without the library. At full
 phase the planet presents its whole lit disk; a Lambert sphere of geometric
 albedo $A_g$ sends back a fraction $A_g (R_p/a)^2$ of the star's flux, and the
 Lambert phase function dims it away from full phase. The next cell computes
@@ -115,10 +115,12 @@ ax.legend()
 plt.show()
 ```
 
-The model and the estimate agree to rounding, and the contrast at full phase
-is about five ten-billionths for an Earth twin: the number every
-coronagraph is built around. Any other model on this page can be checked the
-same way, by asking what it should give in a limit with a closed form.
+The estimate is the formula the model implements, so agreement to rounding shows
+that the library computes what it says, not that the formula is right. The
+[first scene tutorial](../tutorials/first_scene.md) derives the Lambert phase function
+a second way, by summing over a sphere of patches, and matches it to the same curve.
+The contrast at full phase is about five ten-billionths for an Earth twin. Any other
+model on this page can be checked against a limit with a closed form in the same way.
 
 ## Two questions a model answers
 
@@ -303,9 +305,9 @@ print("interpolated:", interpolated[0])
 print("closed form: ", exact[0])
 ```
 
-Ten-degree nodes keep the interpolation within a fraction of a percent at
-37 degrees, and between the nodes the error grows where the phase function
-bends most, so a table needs nodes dense enough for the curve it holds.
+The 100 degree query sits on a node, so it matches the closed form exactly. The 37
+degree query sits between nodes and is off by under a fifth of a percent, so a table
+needs nodes dense enough for the curve it holds.
 
 **Use for**: tabulated atmospheres from grid-based RT codes;
 phase-only ExoVista approximations; comparison studies; when you have a
@@ -373,12 +375,12 @@ explicit phase-only approximation.
 
 ### `ExoJaxPhysicalModel`
 
-Full ExoJax 2-stream radiative transfer. Computes reflectivity from
+Full ExoJAX 2-stream radiative transfer. Computes reflectivity from
 first principles given molecular mass mixing ratios (H2O, CO2, CH4,
 O2, O3, ...). The full constructor has many arguments; the
 usual entry point is `ExoJaxPhysicalModel.from_default_setup`:
 
-Building HITRAN line-opacity engines requires float64 and locally configured
+Building HITRAN (a molecular line database) line-opacity engines requires float64 and locally configured
 line lists. A model using only tabulated cross sections supports either
 precision.
 
@@ -407,88 +409,13 @@ The first call triggers a HITRAN download and a 1-3 minute setup
 (see `PrecomputedPhysicalModel` below to avoid this cost in inner
 loops).
 
-#### Spectral grid resolution
-
-The opacity grid must resolve molecular lines before the emergent spectrum is
-binned to an instrument resolution. A coarse grid misjudges the depths of
-line-resolved bands such as the O2 A-band and H2O, even when the final spectrum
-is binned to R=140. Use sampling resolving power $R_{\rm grid} \gtrsim 10^5$.
-This is distinct from the instrument resolving power.
-
-ExoJAX models and their precomputed reflectivity caches declare their native
-wavelength grid through `spectral_breaks_nm()`, so a band integral places
-quadrature nodes between every pair of grid points and resolves line cores.
-Four Gauss nodes across the O2 A-band instead of the native grid move the band
-mean by about 4%. Integration cost therefore scales with the grid size.
-
-The default is `resolving_power=1.5e5`. For the logarithmic wavenumber grid,
-$R_{\rm grid} = N / \ln(\nu_{\max}/\nu_{\min})$, using the point-count convention.
-Thus `N = ceil(resolving_power * ln(nu_max / nu_min))`, rounded up to even
-because ExoJAX premodit requires an even point count. The logarithmic sampling
-follows [Kawahara et al. (2022), ApJS 258, 31, Section 2.1.2](https://arxiv.org/abs/2105.14782);
-see also the [ExoJAX grid documentation](https://secondearths.sakura.ne.jp/exojax/exojax/exojax.utils.html#exojax.utils.grids.wavenumber_grid).
-Over 400-1000 nm the default uses about $1.4\times10^5$ points; a 2000-point grid
-would give only $R_{\rm grid} \simeq 2200$ (the same formula, $N / \ln(\nu_{\max}/\nu_{\min})$).
-
-The size of the effect depends on the line widths and spacing, so it is
-easiest to see on a synthetic band. The next cell builds a comb of narrow
-Lorentzian lines near 762 nm, samples it on logarithmic grids of increasing
-resolving power, bins it to $R=140$ with a boxcar, and reports the
-minimum-to-continuum ratio of the binned band. A grid that does not resolve
-the lines gives a different ratio from the converged one.
-
-```{code-cell} ipython3
-centers = np.arange(759.0, 770.0, 0.1)
-half_width_nm, tau_peak = 0.001, 300.0
-
-
-def binned_minimum(grid_resolving_power):
-    n = int(np.ceil(grid_resolving_power * np.log(770.0 / 759.0)))
-    wl = np.exp(np.linspace(np.log(759.0), np.log(770.0), n))
-    tau = np.zeros(n)
-    for c in centers:
-        tau += tau_peak * half_width_nm**2 / ((wl - c) ** 2 + half_width_nm**2)
-    cumulative = np.cumsum(np.insert(np.exp(-tau), 0, 0.0))
-    bin_width = 762.0 / 140.0
-    ratios = []
-    for mid in np.linspace(761.0, 768.0, 8):
-        lo = np.searchsorted(wl, mid - bin_width / 2)
-        hi = np.searchsorted(wl, mid + bin_width / 2)
-        ratios.append((cumulative[hi] - cumulative[lo]) / (hi - lo))
-    return min(ratios)
-
-
-for resolving_power in (1700, 26000, 150000, 300000, 1000000):
-    print(f"R_grid = {resolving_power:8d}: minimum/continuum = "
-          f"{binned_minimum(resolving_power):.4f}")
-```
-
-The ratio settles once the grid resolves the line cores, which is the
-criterion behind the default. Real band depths converge at a rate that
-depends on the band and the atmosphere, so the cached-data regression test
-in `tests/test_physical_model_exojax.py` compares the default and 300000
-sampling over 750-780 nm with identical $R=140$ bins and atmosphere at both
-samplings.
-
-Memory and opacity evaluation time grow with `n_layers * n_wavenumbers` per
-absorbing species; premodit also stores line-density tables. Prefer a narrow
-wavelength window, for example `low_nm=750, high_nm=780`,
-to retain line accuracy at lower cost. To choose speed explicitly, pass
-`n_wavenumbers=2000`; an explicit count overrides `resolving_power` and is
-rounded up to even. Line-list models emit a `UserWarning` below
-$R_{\rm grid}=10^5$, including when an explicit point count is supplied.
-PSG-only cross-section models do not emit this band-depth warning. Both
-`from_default_setup` and `from_default_setup_cached` accept these grid options;
-the cached factory includes resolving power in its cache key.
-
-Reflected outputs, including precomputed models, use linear interpolation to
-preserve nonnegative values inside the grid. Linear extrapolation remains
-enabled outside the modeled wavelength range and can produce negative values;
-evaluate within the configured range for physical band predictions.
+The opacity grid must resolve molecular lines, so the model is fine-grained and slow
+to build; the [spectral grid notes](#exojax-spectral-grid-notes) at the end of this
+page give the resolving power to use and the options that set it.
 
 ### `PrecomputedPhysicalModel`
 
-Wraps an ExoJax model's full per-planet reflectivity grid as a fast
+Wraps an ExoJAX model's full per-planet reflectivity grid as a fast
 lookup. Once the underlying `ExoJaxPhysicalModel` is built,
 freeze it for inner-loop reuse:
 
@@ -529,7 +456,7 @@ ExoJAX figure depends on the spectral grid and hardware. In order from cheapest:
 Time your own setup before relying on a number.
 
 `PrecomputedPhysicalModel` is the right tool for inner loops that
-need ExoJax-quality physics without repeated radiative transfer.
+need ExoJAX-quality physics without repeated radiative transfer.
 Pre-compute once at simulation setup, then use the cached version for
 all subsequent calls.
 
@@ -560,15 +487,95 @@ calculation across all requested wavelengths per planet. Its cost depends
 primarily on the opacity grid width, resolving power, layers, and species;
 the requested output wavelengths then add interpolation cost.
 
-## See also
+(exojax-spectral-grid-notes)=
+## ExoJAX spectral grid notes
 
-- [Source models](source_models.md): `Planet` and the rest of the scene hierarchy
+This section is for readers who build `ExoJAXPhysicalModel` objects themselves.
 
-## What you can do now
+The opacity grid must resolve molecular lines before the emergent spectrum is
+binned to an instrument resolution. A coarse grid misjudges the depths of
+line-resolved bands such as the O2 A-band and H2O, even when the final spectrum
+is binned to R=140. Use sampling resolving power $R_{\rm grid} \gtrsim 10^5$.
+This is distinct from the instrument resolving power.
+
+ExoJAX models and their precomputed reflectivity caches declare their native
+wavelength grid through `spectral_breaks_nm()`, so a band integral places
+quadrature nodes between every pair of grid points and resolves line cores.
+Using a few Gauss nodes across the O2 A-band instead of the native grid would change the
+band mean noticeably. Integration cost therefore scales with the grid size.
+
+The default is `resolving_power=1.5e5`. For the logarithmic wavenumber grid,
+$R_{\rm grid} = N / \ln(\nu_{\max}/\nu_{\min})$, using the point-count convention.
+Thus `N = ceil(resolving_power * ln(nu_max / nu_min))`, rounded up to even
+because ExoJAX's premodit opacity algorithm requires an even point count. The logarithmic sampling
+follows [Kawahara et al. (2022), ApJS 258, 31, Section 2.1.2](https://arxiv.org/abs/2105.14782);
+see also the [ExoJAX grid documentation](https://secondearths.sakura.ne.jp/exojax/exojax/exojax.utils.html#exojax.utils.grids.wavenumber_grid).
+Over 400-1000 nm the default uses about $1.4\times10^5$ points; a 2000-point grid
+would give only $R_{\rm grid} \simeq 2200$ (the same formula, $N / \ln(\nu_{\max}/\nu_{\min})$).
+
+The size of the effect depends on the line widths and spacing, so it is
+easiest to see on a synthetic band. The next cell builds a comb of narrow
+Lorentzian lines near 762 nm, samples it on logarithmic grids of increasing
+resolving power, bins it to $R=140$ with a boxcar, and reports the
+minimum-to-continuum ratio of the binned band. A grid that does not resolve
+the lines gives a different ratio from the converged one.
+
+```{code-cell} ipython3
+centers = np.arange(759.0, 770.0, 0.1)
+half_width_nm, tau_peak = 0.001, 300.0
+
+
+def binned_minimum(grid_resolving_power):
+    n = int(np.ceil(grid_resolving_power * np.log(770.0 / 759.0)))
+    wl = np.exp(np.linspace(np.log(759.0), np.log(770.0), n))
+    tau = np.zeros(n)
+    for c in centers:
+        tau += tau_peak * half_width_nm**2 / ((wl - c) ** 2 + half_width_nm**2)
+    cumulative = np.cumsum(np.insert(np.exp(-tau), 0, 0.0))
+    bin_width = 762.0 / 140.0
+    ratios = []
+    for mid in np.linspace(761.0, 768.0, 8):
+        lo = np.searchsorted(wl, mid - bin_width / 2)
+        hi = np.searchsorted(wl, mid + bin_width / 2)
+        ratios.append((cumulative[hi] - cumulative[lo]) / (hi - lo))
+    return min(ratios)
+
+
+for resolving_power in (1700, 26000, 150000, 300000, 1000000):
+    print(f"R_grid = {resolving_power:8d}: minimum/continuum = "
+          f"{binned_minimum(resolving_power):.4f}")
+```
+
+The ratio settles once the grid resolves the line cores, which for this synthetic
+comb happens near 26000. Real molecular bands have narrower and denser lines than the
+comb, and the rate of convergence depends on the band and the atmosphere, which is why
+the default is higher at 150000 and the library warns below 100000.
+
+Memory and opacity evaluation time grow with `n_layers * n_wavenumbers` per
+absorbing species; premodit also stores line-density tables. Prefer a narrow
+wavelength window, for example `low_nm=750, high_nm=780`,
+to retain line accuracy at lower cost. To choose speed explicitly, pass
+`n_wavenumbers=2000`; an explicit count overrides `resolving_power` and is
+rounded up to even. Line-list models emit a `UserWarning` below
+$R_{\rm grid}=10^5$, including when an explicit point count is supplied.
+PSG-only cross-section models do not emit this band-depth warning. Both
+`from_default_setup` and `from_default_setup_cached` accept these grid options;
+the cached factory includes resolving power in its cache key.
+
+Reflected outputs, including precomputed models, use linear interpolation to
+preserve nonnegative values inside the grid. Linear extrapolation remains
+enabled outside the modeled wavelength range and can produce negative values;
+evaluate within the configured range for physical band predictions.
+
+## Choosing a physical model
 
 - Attach a physical model to a planet, and read its flux and contrast
   through the two methods every model shares.
-- Check a reflected-light model against `Ag (Rp/a)^2` times the Lambert
-  phase function before trusting it.
+- Estimate a reflected-light model with `Ag (Rp/a)^2` times the Lambert
+  phase function, and know what that estimate does and does not check.
 - Pick the variant that fits the data: a closed form, a table over phase or
   time, a radiative-transfer model, or its cached copy for inner loops.
+
+## See also
+
+- [Source models](source_models.md): `Planet` and the rest of the scene hierarchy

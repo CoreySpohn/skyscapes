@@ -12,12 +12,10 @@ mystnb:
 A telescope pointed at one star also sees whatever lies behind and around it:
 background stars, and galaxies that are either too small to resolve or large
 enough to show a profile. These are not bound to the host, so they do not move
-with it. Let's build a scene that carries some and follow them across a year.
+with it. This page builds a scene that carries some and follows them across a year.
 
-A scene holds them in two optional, keyword-only slots. This page uses $F$ and $G$
-for the numbers of stacked sources, $\mu$ for proper motion and $\Pi$ for parallax;
-none of these is the orbix symbol of the same letter (the Thiele-Innes constants, the
-gravitational parameter, and the longitude of periapsis $\varpi$).
+A scene holds them in two optional, keyword-only slots. This page writes $F$ and $G$
+for the numbers of stacked sources, $\mu$ for proper motion and $\Pi$ for parallax.
 
 - `field_sources` holds a {class}`~skyscapes.scene.FieldSources`: $F$ stacked
   point sources (stars, and galaxies too small to resolve).
@@ -113,8 +111,7 @@ star's `flux_scale` never scales a field source: its own amplitude is
 ## Put them in a scene
 
 The host needs a sky position and a proper motion, because a field source's motion
-relative to the host is defined against them. Zero is a value to give, not a
-default.
+relative to the host is defined against them. A host with no motion takes zeros.
 
 ```{code-cell} ipython3
 planet = Planet(
@@ -157,6 +154,8 @@ taken from the Earth.
 
 ```{code-cell} ipython3
 observer = L2HaloObserver.from_default()
+# A placeholder planet: a flat contrast table. The three-effects scenes below
+# give it zero mass, so it does not move the host.
 planet = Planet(
     jnp.ones(1),
     GridPhysicalModel(
@@ -222,14 +221,17 @@ years = jnp.linspace(0.0, 2.0, 60)
 times = years * 365.25
 track = displacement_mas(one_source_scene((30.0, 0.0), parallax_mas=100.0), times)
 
-fig, ax = plt.subplots(figsize=(5.0, 2.6), layout="constrained")
-plot_track(ax, track)
+fig, ax = plt.subplots(figsize=(5.0, 3.0), layout="constrained")
+ax.plot(years, track[0])
+ax.set_xlabel("Time [yr]")
+ax.set_ylabel("East displacement [mas]")
 plt.show()
 print(f"east displacement after two years: {track[0, -1]:.1f} mas")
 ```
 
-The displacement is a straight line, $\mu\,\Delta t$ with $\Delta t$ in Julian years,
-which is 60 mas after two years. The host's own proper motion enters with the opposite sign: a source
+The east displacement is a straight line against time, $\mu\,\Delta t$ with
+$\Delta t$ in Julian years, which is 60 mas after two years. The north displacement
+stays at zero, so a sky track of this source would lie along the east axis. The host's own proper motion enters with the opposite sign: a source
 with none of its own moves by minus the host's proper motion, because the sky frame
 carries the host's motion.
 
@@ -248,9 +250,8 @@ plot_track(ax, track)
 plt.show()
 ```
 
-The loop repeats every year, so two years give two loops. Its size is the difference
-$\Pi - \Pi_\mathrm{host}$ times the observer's parallax factor $P(t)$, which traces
-the loop. A source with the host's parallax would show no loop at all, which is why
+Its size is the difference $\Pi - \Pi_\mathrm{host}$ times the observer's parallax
+factor $P(t)$, which traces the loop once a year. A source with the host's parallax would show no loop at all, which is why
 the proper-motion scene above gave it exactly that.
 
 ### The host's reflex motion moves it the other way
@@ -289,7 +290,7 @@ $$
 + (\Pi - \Pi_{\rm host})\,P(t) - \mathrm{reflex}(t).
 $$
 
-The first term is the line, the second is the loop, and the third is the reflex curve
+The second term is the line, the third is the loop, and the fourth is the reflex curve
 of the last figure. The host's motion and parallax belong to the sky frame, and
 $\mathrm{reflex}(t)$ is the host's motion about the system barycentre. A galaxy's
 centre moves by the same rule (`Scene.field_galaxy_offsets`). Now use the scene built
@@ -337,7 +338,8 @@ The renderer treats a field source like a planet without an orbit, and a galaxy
 like a disk: its profile is sampled on the scene grid and passed through the
 coronagraph's scene operator. Both put their light in the field-source term of the image, not
 in the exozodi. `Sources.field_sources` has shape `(W, Q, F, T)` and
-`Sources.field_galaxies` shape `(W, Q, G, T)`, in photons s$^{-1}$ m$^{-2}$
+`Sources.field_galaxies` shape `(W, Q, G, T)`, where `W` indexes the bands, `Q` the
+quadrature nodes inside a band (see [band integrals](band_integrals.md)), and `T` the times, in photons s$^{-1}$ m$^{-2}$
 nm$^{-1}$.
 
 Every star model declares through the class trait `apparent_spectrum` whether its
@@ -359,7 +361,7 @@ source, because the distance it would read is the host's.
 A galaxy adds `half_light_radius_arcsec`, `sersic_index`, `axis_ratio` and
 `position_angle_deg`.
 
-## What this page established
+## Following a source across the sky
 
 - A field source is a stacked, padded record, so the number of real sources can change
   without recompiling.

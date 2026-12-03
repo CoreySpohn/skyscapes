@@ -12,8 +12,8 @@ mystnb:
 A coronagraph does not look at one wavelength. It collects light over a band, so the
 quantity that matters is the star's flux integrated over, say, 500 to 600 nm. For a
 blackbody that integral is easy. For a real star it is not, because the spectrum is
-full of lines. This page shows why a few well-chosen wavelengths cannot do the job, and
-what `Scene.sources` does instead.
+full of lines. A few well-chosen wavelengths cannot do the job, so `Scene.sources` reads the
+whole table at each node instead.
 
 ## A real spectrum across one band
 
@@ -90,7 +90,7 @@ print("relative error with four nodes:", errors[1])
 ```
 
 The error with four nodes is large, and the right panel shows the more important
-fact: more nodes do not make it small. The spectrum has more lines than any affordable
+fact: more nodes make it fall to about one percent and then stall. The spectrum has more lines than any affordable
 number of nodes, so the rule keeps landing on or off a line by chance. Splitting the band at every line is exact but costs a set of
 nodes per line. What is needed is a rule that keeps four nodes and reads the table
 more cleverly.
@@ -103,6 +103,25 @@ Lagrange polynomials $\ell_k$ of the nodes, a spectrum $\phi$ has the node-effec
 value
 
 $$\bar\phi_k = \frac{1}{w_k} \int \phi(\lambda)\, \ell_k(\lambda)\, d\lambda .$$
+
+A figure makes the equation concrete. The Lagrange polynomial $\ell_k$ of a node is the
+curve that equals one at that node and zero at the other three. The weight function at
+each node is a smooth hump spread across the whole band, not a spike at one wavelength.
+
+```{code-cell} ipython3
+x_nodes, _ = np.polynomial.legendre.leggauss(4)
+x = np.linspace(-1.0, 1.0, 400)
+fig, ax = plt.subplots(figsize=(6.4, 3.2), layout="constrained")
+for k in range(4):
+    others = np.delete(x_nodes, k)
+    ell = np.prod([(x - o) / (x_nodes[k] - o) for o in others], axis=0)
+    ax.plot(550.0 + 50.0 * x, ell, label=f"node {k + 1}")
+    ax.plot(550.0 + 50.0 * x_nodes[k], 1.0, "ko", ms=3)
+ax.set_xlabel("Wavelength [nm]")
+ax.set_ylabel(r"Lagrange polynomial $\ell_k$")
+ax.legend(frameon=False, ncols=2)
+plt.show()
+```
 
 Read the equation in words: at each node, instead of the spectrum's value there, take
 its weighted average over the whole band, with the node's own Lagrange polynomial as
@@ -152,7 +171,15 @@ The same four nodes now reproduce the fine-grid integral to the relative differe
 set by the fine grid's own accuracy. The planet's band flux comes out of the same call, and it is the
 star's node-effective flux times the planet's contrast.
 
-## What each source reduces
+## Reference: how a scene reduces its tables
+
+The rest of the page is for readers who extend the sources or build operators by hand.
+Three terms recur. A knot is one wavelength at which a table stores a value; the knots of
+a table are fixed when it is built. The node-effective value is the quantity
+$\bar\phi_k$ above. A digest is a short fingerprint of a table's knots, which lets a
+traced program find the operator built for them.
+
+### What each source reduces
 
 `Scene.spectral_tables()` lists the sources that need an operator: the star
 when it is a `Star`, each planet group whose physical model declares knots, and
@@ -176,12 +203,12 @@ Each source then has its own node method:
   `AYOZodi` and `LeinertZodi` are sampled at the nodes, which is exact when they are
   declared to `Quadrature.build`, because their knots are then piece edges.
 
-## The assembled record
+### The assembled record
 
 `Scene.sources` assembles them once into a `Sources` record: `star`
 (bands, nodes, times), `planets` (bands, nodes, planets, times) in flux form,
 `local_zodi`, and the star's scale. `Sources.contrast` is `planets / star`, the
-star-weighted node contrast. It is a transport quantity: multiplied by the
+star-weighted node contrast. It is an intermediate quantity: multiplied by the
 node-effective star it returns the planet's node flux, which a route that
 takes a contrast needs, but it is not a physical contrast to plot.
 
@@ -195,18 +222,18 @@ star's node-effective value instead of its point sample.
 planets the same way; the resolution is required, and a scene with no table
 takes an empty `Resolution()`.
 
-## What a fit can and cannot move
+### What a fit can and cannot move
 
 A fit cannot move a knot grid the operators were built on: every table holds
 its knots as a static `optixstuff.spectral.Knots` (immutable float64 host data,
-compared by its digest), never as a leaf, so a fit request that names a knot
+compared by its digest), never as a fitted parameter, so a fit request that names a knot
 grid is refused and a gradient has no knot entry.
 
 `Scene.contrasts`, `Scene.planet_flux_densities` and `photon_flux_density` remain
 point reads: right for a monochromatic question and for a smooth contrast,
 wrong by the stellar line error for a band quantity under a rough star.
 
-## Three rules for the right operator
+### Three rules for the right operator
 
 Three rules keep an operator from being applied to the wrong table:
 
@@ -225,7 +252,7 @@ An operator belongs to the full rule: `Quadrature.band(i)` has no operator of
 its own, so a route that works band by band reads `Scene.sources` once on the
 full rule and carries the rows of each band.
 
-## What this page established
+## Why four nodes are enough
 
 - A real stellar spectrum has more lines than any affordable node count, so a point
   rule on it does not converge as nodes are added.

@@ -105,8 +105,9 @@ for name, star in stars.items():
 
 The flat star is a single number, chosen here to match the blackbody at 550 nm. The
 blackbody is a smooth curve set by a temperature and a radius. The tabulated star
-has the lines of a real atmosphere. All three agree to roughly ten percent at
-550 nm and differ elsewhere, and they all implement the same interface, so a
+has the lines of a real atmosphere. The flat star matches the blackbody at 550 nm by
+construction; the blackbody and the tabulated star differ by about eleven percent there
+and by more elsewhere. They all implement the same interface, so a
 scene can swap one for another with `eqx.tree_at`.
 
 - `FlatStar`: constant flux independent of wavelength or time. A sandbox for
@@ -175,8 +176,8 @@ print("diameter [arcsec]:", float(phoenix.angular_diameter_arcsec(10.0)))
 
 All stars expose `angular_diameter_arcsec(dist_pc)`, and `photon_flux_density`
 multiplies the private `_photon_flux_density` hook by `flux_scale` (see
-[source brightness](flux_scale.md)). An apparent-flux `Star` and `FlatStar` ignore the
-supplied distance and return their `fixed_diameter_arcsec` value. Wavelengths are in
+[source brightness](flux_scale.md)). A `Star` whose table already holds the flux at the observer (an apparent-flux star, as an
+ExoVista star is) and `FlatStar` ignore the supplied distance and return their `fixed_diameter_arcsec` value. Wavelengths are in
 nanometres, the result retains their shape, and both `jax.jit` and `jax.vmap` over
 wavelength are supported. How a `Star` is filled from an ExoVista file, including
 units and starspots, is on the [ExoVista page](exovista.md).
@@ -210,19 +211,9 @@ The printout reads `K=2`, one radius and one albedo per planet. This is the
 per-planet-type batching convention. Planets whose physical models are different
 classes go into `Scene.planets` as a tuple of `Planet` instances, one per class.
 
-`Scene.from_classical` takes masses in solar masses and orbital-element arrays in
-flattened scene order. It sorts the Jacobi chain by `a_AU` on the host by default;
-supply an explicit `order` permutation when building from traced elements. The scene
-keeps the original planet order for observables. `epoch_d`, `time_d` and stored
-`times_d` are days from the scene epoch, and the read-only `system.epoch` returns
-`dynamics.frame.epoch`. Convert absolute dates once on the host with
-`time_d = system.epoch.days(jd=absolute_dates)`; pass only offsets to JAX.
-
-`Scene.planet_flux_densities` delegates to each physical model's photon-flux method,
-supplying geometry and observer distance. `SumPhysicalModel` combines reflected and
-thermal components for one planet; see [Physical models](physical_models.md) for its
-common `(K, T)` flux and contrast interfaces. Scenes are batched and placed on devices
-with `Scene.from_scenes` and `to_scenes`; see [The scene](the_scene.md).
+The printout is the whole planet group. How a `Planet` is placed on an orbit and read
+through a scene is on the [first scene tutorial](../tutorials/first_scene.md); the details
+of ordering and time conversion are in the reference section at the end of this page.
 
 ## Disks
 
@@ -239,6 +230,9 @@ from zodi import SurfaceBrightnessDust
 import skyscapes
 from skyscapes.disk import GraterDisk
 
+# The parameters follow the dust-density law of the GRATER code: a radial profile peaking
+# at sma_AU with inner and outer slopes alpha_in and alpha_out, and a vertical profile
+# of scale height ksi0_AU at sma_AU (exponent gamma, flaring index beta).
 disk = GraterDisk(
     sma_AU=1.0,
     alpha_in=5.0,
@@ -278,8 +272,13 @@ for ax, (inclination, angle) in zip(axes, [(0.0, 0.0), (60.0, 35.0)]):
     ax.set_title(f"inclination {inclination:.0f} deg")
     ax.set_xlabel("East offset [arcsec]")
     ax.set_ylabel("North offset [arcsec]")
+    for child in ax.child_axes:
+        child.set_ylabel(r"Disk radiance [ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]")
 plt.show()
 ```
+
+Each panel has its own color scale, so the tilted disk is not brighter or fainter than the
+face-on one by what the colorbars show.
 
 Parametric disks carry a typed `amplitude` and no orientation: the scene owns it, as
 `Scene.midplane_inc_deg` and `Scene.midplane_position_angle_deg`, and a disk read on its
@@ -310,8 +309,9 @@ calibration](disk_calibration.md).
 ### Analytic exozodi
 
 `scene.disk` is the scene's only exozodi, and an analytic exozodi is a disk too.
-`AYOExozodi(level_zodis=3.0)` is the AYO analytic exozodi, whose radiance depends only
-on the projected physical separation from the star. It ignores time, the star and the
+`AYOExozodi(level_zodis=3.0)` is the analytic exozodi of AYO (Altruistic Yield Optimization),
+an exoplanet yield code. Its level is in zodis, multiples of the Solar System's
+zodiacal dust. Its radiance depends only on the projected physical separation from the star. It ignores time, the star and the
 midplane angles, and diverges at zero separation.
 
 ### Which disk to use
@@ -345,8 +345,9 @@ ph/s/m$^2$/nm/sr (the public method applies `flux_scale` to the private
 ### How much the choice matters
 
 The two analytic models differ in whether the sightline matters. The cell below
-evaluates the Leinert table at two helio-ecliptic longitudes as the ecliptic latitude
-grows, and draws the constant `AYOZodi` beside it.
+evaluates the Leinert table at two longitudes from the Sun, measured along the ecliptic
+(the plane of the planets' orbits), as the ecliptic latitude above that plane
+grows (the [local zodi geometry](local_zodi_geometry.md) page draws both angles), and draws the constant `AYOZodi` beside it.
 
 ```{code-cell} ipython3
 import zodi
@@ -383,7 +384,23 @@ once against it. A zodi is swapped into a scene with
 `eqx.tree_at(lambda s: s.local_zodi, scene, zodi, is_leaf=lambda x: x is None)`, or
 passed as `local_zodi=` to `Scene.from_classical`.
 
-## What this page established
+## Reference: planets inside a scene
+
+`Scene.from_classical` takes masses in solar masses and orbital-element arrays in
+flattened scene order. It sorts the Jacobi chain (each planet placed relative to the barycentre of the star and the planets inside it) by `a_AU` on the host by default;
+supply an explicit `order` permutation when building from traced elements. The scene
+keeps the original planet order for observables. `epoch_d`, `time_d` and stored
+`times_d` are days from the scene epoch, and the read-only `system.epoch` returns
+`dynamics.frame.epoch`. Convert absolute dates once on the host with
+`time_d = system.epoch.days(jd=absolute_dates)`; pass only offsets to JAX.
+
+`Scene.planet_flux_densities` delegates to each physical model's photon-flux method,
+supplying geometry and observer distance. `SumPhysicalModel` combines reflected and
+thermal components for one planet; see [Physical models](physical_models.md) for its
+common `(K, T)` flux and contrast interfaces. Scenes are batched and placed on devices
+with `Scene.from_scenes` and `to_scenes`; see [The scene](the_scene.md).
+
+## Choosing a source model
 
 - The stars differ in how much of the spectrum they carry, and the blackbody's flux is
   a number that can be checked against a magnitude.

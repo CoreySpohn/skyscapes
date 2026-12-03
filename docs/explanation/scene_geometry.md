@@ -13,7 +13,7 @@ A disk image and a planet position look like two unrelated products, yet
 both come from one three-dimensional scene seen from one direction. If a
 reader cannot tell which way the disk is tilted, which half of it faces the
 telescope, or why one side is brighter, the picture cannot be checked
-against the physics. This page draws that geometry step by step: the whole
+against the physics. The geometry is drawn step by step below: the whole
 system on the sky and side on, one grain and its two angles, then the disk
 image that results. It uses {mod}`skyscapes.viz`, which needs the `viz`
 extra:
@@ -27,6 +27,7 @@ page, so each view can be checked against the others. The first view shows
 the system itself; the conventions it follows are collected after it.
 
 ```{code-cell} ipython3
+import eyepiece as ep
 import hwostyle
 import jax
 import jax.numpy as jnp
@@ -43,6 +44,22 @@ from skyscapes.scene import FlatStar, Planet
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
+
+planet_styles = ep.style.SourceStyles(["b", "c"])
+styles = {"star": {"color": ep.style.role("star")}, "b": planet_styles["b"], "c": planet_styles["c"]}  # one color per body
+
+
+def tidy(fig):
+    """Label sky axes East/North and write the colorbar units as mathtext."""
+    every = [*fig.axes, *(child for ax in fig.axes for child in ax.child_axes)]
+    for ax in every:
+        if ax.get_xlabel().startswith("RA offset"):
+            ax.set_xlabel("East offset [arcsec]")
+        if ax.get_ylabel().startswith("Dec offset"):
+            ax.set_ylabel("North offset [arcsec]")
+        for label, setter in ((ax.get_ylabel(), ax.set_ylabel), (ax.get_xlabel(), ax.set_xlabel)):
+            if label.startswith("disk radiance"):
+                setter(r"Disk radiance [ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]")
 
 star = FlatStar(flux_phot_per_nm_m2=1e9)
 planets = Planet(
@@ -96,13 +113,15 @@ toward or away from the observer.
 ```{code-cell} ipython3
 fig, axes = plt.subplots(1, 2, figsize=(10, 4.6), layout="constrained")
 track = jnp.linspace(0.0, 1500.0, 300)
-viz.plot_system(system, 0.0, ax=axes[0], track_time_d=track)
-viz.plot_system(system, 0.0, view="side", ax=axes[1], track_time_d=track);
+viz.plot_system(system, 0.0, ax=axes[0], track_time_d=track, styles=styles)
+viz.plot_system(system, 0.0, view="side", ax=axes[1], track_time_d=track, styles=styles)
+tidy(fig)
+plt.show()
 ```
 
-The dashed line on the sky view is the line of nodes, at 30 degrees from
-`+x` toward `+y`, which is an astronomical position angle of 60 degrees
-east of north. The label marks the near side, which the side view puts on
+The dashed line on the sky view is the line of nodes, the disk's major axis. It lies at
+a position angle of 60 degrees, measured from north toward east, which is the same line
+as 30 degrees from the east axis toward north. The label marks the near side, which the side view puts on
 the observer's side of the sky plane.
 
 Two numbers describe how the disk is turned: the inclination, which tilts
@@ -137,9 +156,10 @@ for incl in (30.0, 60.0, 80.0):
           f"{axis_ratio(render(incl, 60.0)):.3f}, cos(i) = {np.cos(np.radians(incl)):.3f}")
 ```
 
-The measured axis ratio follows the cosine of the inclination to within a
+The measured axis ratio follows the cosine of the inclination to within three
 percent: a ring tilted by `i` is an ellipse whose minor axis is shorter by
-`cos(i)`. The position angle only turns the ellipse, so it never changes
+`cos(i)`. The residual is the finite thickness of the disk and the pixel grid, and it
+is largest at 60 degrees in this printout. The position angle only turns the ellipse, so it never changes
 this ratio.
 
 A tilt is ambiguous by itself. Tilting the near side toward the observer
@@ -206,25 +226,6 @@ disk inclined by 60 degrees, and the scattered ray leaves along the line
 of sight, so the grain scatters at 30 degrees. Three-element directions
 are also accepted and are laid into the plane they span.
 
-`values="arcs"` prints the two values on the arc labels instead of in the
-corners (`values=None` prints neither), and `theta_radius` and
-`alpha_radius` set the arc radii in units of the ray length; a narrow
-illumination wedge reads better on a larger arc. `gid_prefix="inset"`
-gives the drawing the gids the geometry views' insets carry, so a figure
-that introduces the grain on its own can restyle it with the same code
-as the inset it later becomes.
-
-```{code-cell} ipython3
-fig, ax = plt.subplots(figsize=(4.2, 3.6), layout="constrained")
-viz.plot_scattering_angle(
-    [-np.sin(incl), np.cos(incl)],
-    [-1.0, 0.0],
-    values="arcs",
-    alpha_radius=0.55,
-    ax=ax,
-);
-```
-
 ## From the midplane to the projected image
 
 {func}`~skyscapes.viz.plot_disk_geometry` draws the disk side on with one
@@ -235,7 +236,9 @@ renders the disk's `photon_radiance` on the sky. Passing both the same
 ```{code-cell} ipython3
 fig, axes = plt.subplots(1, 2, figsize=(10, 4.6), layout="constrained")
 viz.plot_disk_geometry(system, grain_radius_AU=3.0, thickness_AU=0.6, ax=axes[0])
-viz.plot_disk_radiance(system, grid=grid, wavelength_nm=550.0, grain_radius_AU=3.0, ax=axes[1]);
+viz.plot_disk_radiance(system, grid=grid, wavelength_nm=550.0, grain_radius_AU=3.0, ax=axes[1])
+tidy(fig)
+plt.show()
 ```
 
 A grain on the minor axis of the near side scatters at `90 - i` degrees,
@@ -245,53 +248,6 @@ near side is the brighter half of the image. The inset magnifies the grain
 and sets the scattering angle beside the illumination angle, the
 quantity a planetary phase function takes; passing one where the other is
 expected exchanges forward and back scattering.
-
-## Drawing part of a view
-
-`plot_disk_geometry` and `plot_local_zodi_geometry` take `show=`, the
-parts to draw, so a figure can build a view up one idea at a time with a
-single constructor. The parts left out are created hidden and keep their
-gids, so a later figure that shows them draws them from the same numbers.
-
-```{code-cell} ipython3
-fig, axes = plt.subplots(1, 2, figsize=(10, 4.6), layout="constrained")
-viz.plot_disk_geometry(
-    system,
-    grain_radius_AU=3.0,
-    thickness_AU=0.6,
-    show=("star", "sky_plane", "disk", "layer", "inclination", "observer"),
-    ax=axes[0],
-)
-viz.plot_disk_geometry(system, grain_radius_AU=3.0, thickness_AU=0.6, ax=axes[1]);
-```
-
-The left panel is the tilted disk alone; the right adds the sightline, the
-grain, its rays and the inset. Each view's docstring lists its part names.
-The observer's mark and its label are separate parts, `"observer_mark"`
-and `"observer_label"` (`"observer"` names both), so a figure that draws
-its own observer can keep the label, renamed with `observer_text`. The
-image view takes `show=` too, for its overlays: `"star"`, `"outline"` and
-`"sightline"`. A small inset has room for its angle values on the arcs
-(`inset_values="arcs"`) rather than in its corners.
-
-```{code-cell} ipython3
-fig, axes = plt.subplots(1, 2, figsize=(10, 4.6), layout="constrained")
-viz.plot_disk_geometry(
-    system,
-    grain_radius_AU=3.0,
-    inset_values="arcs",
-    observer_text="to the telescope",
-    ax=axes[0],
-)
-viz.plot_disk_radiance(
-    system,
-    grid=grid,
-    wavelength_nm=550.0,
-    grain_radius_AU=3.0,
-    show=("star", "outline"),
-    ax=axes[1],
-);
-```
 
 ## Sweeping the inclination
 
@@ -331,6 +287,7 @@ image = viz.plot_disk_radiance(
     colorbar="figure",
     ax=axes[1],
 )
+tidy(fig)
 
 
 def draw(fig, k):
@@ -362,6 +319,7 @@ for ax, k in zip(axes, picks, strict=True):
         ax=ax,
     )
     ax.set_title(f"inclination {float(inclinations[k]):.0f} deg")
+tidy(fig)
 plt.show()
 ```
 
@@ -377,7 +335,80 @@ observer is inside that cloud rather than far outside it. The
 {doc}`local zodi geometry <local_zodi_geometry>` page draws that case with
 {func}`~skyscapes.viz.plot_local_zodi_geometry`.
 
-## What you can do now
+## Plotting options in detail
+
+The views above take options that matter when a figure builds a drawing up in steps. They are collected here so that the geometry reads straight through.
+
+### The scattering-angle drawing
+
+`values="arcs"` prints the two values on the arc labels instead of in the
+corners (`values=None` prints neither), and `theta_radius` and
+`alpha_radius` set the arc radii in units of the ray length; a narrow
+illumination wedge reads better on a larger arc. `gid_prefix="inset"`
+gives the drawing the gids the geometry views' insets carry, so a figure
+that introduces the grain on its own can restyle it with the same code
+as the inset it later becomes.
+
+```{code-cell} ipython3
+fig, ax = plt.subplots(figsize=(4.2, 3.6), layout="constrained")
+viz.plot_scattering_angle(
+    [-np.sin(incl), np.cos(incl)],
+    [-1.0, 0.0],
+    values="arcs",
+    alpha_radius=0.55,
+    ax=ax,
+);
+```
+
+### Drawing part of a view
+
+`plot_disk_geometry` and `plot_local_zodi_geometry` take `show=`, the
+parts to draw, so a figure can build a view up one idea at a time with a
+single constructor. The parts left out are created hidden and keep their
+gids, so a later figure that shows them draws them from the same numbers.
+
+```{code-cell} ipython3
+fig, axes = plt.subplots(1, 2, figsize=(10, 4.6), layout="constrained")
+viz.plot_disk_geometry(
+    system,
+    grain_radius_AU=3.0,
+    thickness_AU=0.6,
+    show=("star", "sky_plane", "disk", "layer", "inclination", "observer"),
+    ax=axes[0],
+)
+viz.plot_disk_geometry(system, grain_radius_AU=3.0, thickness_AU=0.6, ax=axes[1]);
+```
+
+The left panel is the tilted disk alone; the right adds the sightline, the
+grain, its rays and the inset. Each view's docstring lists its part names.
+The observer's mark and its label are separate parts, `"observer_mark"`
+and `"observer_label"` (`"observer"` names both), so a figure that draws
+its own observer can keep the label, renamed with `observer_text`. The
+image view takes `show=` too, for its overlays: `"star"`, `"outline"` and
+`"sightline"`. A small inset can print its angle values on the arcs
+(`inset_values="arcs"`) rather than in its corners.
+
+```{code-cell} ipython3
+fig, axes = plt.subplots(1, 2, figsize=(10, 4.6), layout="constrained")
+viz.plot_disk_geometry(
+    system,
+    grain_radius_AU=3.0,
+    observer_text="to the telescope",
+    ax=axes[0],
+)
+viz.plot_disk_radiance(
+    system,
+    grid=grid,
+    wavelength_nm=550.0,
+    grain_radius_AU=3.0,
+    show=("star", "outline"),
+    ax=axes[1],
+)
+tidy(fig)
+plt.show()
+```
+
+## Reading a disk view
 
 - Read a skyscapes disk view: the line of nodes, the near half, and the
   inclination that sets the axis ratio `cos(i)`.

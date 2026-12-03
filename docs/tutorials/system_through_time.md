@@ -17,19 +17,9 @@ Earth-like planet at 1 AU, place it in a {class}`skyscapes.Scene`, and ask three
 things of it over a year: where is the planet, how bright is it, and on which days can
 the telescope look?
 
-```{admonition} Before you start
-The orbit itself belongs to [orbix](https://orbix.readthedocs.io): the scene holds an
-`orbix.system.System`, and every position, phase angle and separation below is read
-from it. Its
+The orbit itself belongs to [orbix](https://orbix.readthedocs.io), whose
 [frame and angle conventions](https://orbix.readthedocs.io/en/latest/explanation/conventions.html)
-(east, north, away; the node and phase-angle definitions) apply here unchanged, and
-[the observatory page](https://orbix.readthedocs.io/en/latest/how-to/observatory.html)
-covers where the telescope sits. This page adds what skyscapes owns, the light. The
-orbix page
-[Using orbix with skyscapes](https://orbix.readthedocs.io/en/latest/explanation/with_skyscapes.html)
-points back here, and
-[build a scene one piece at a time](first_scene.md) introduces the objects used below.
-```
+apply unchanged below. This page adds what skyscapes owns, the light.
 
 ```{code-cell} ipython3
 import equinox as eqx
@@ -113,7 +103,8 @@ drawn. The orbit seen on the sky is an ellipse, because the planet's circle is t
 Each dot below is one observing epoch, colored by its time.
 
 ```{code-cell} ipython3
-styles = ep.style.SourceStyles(["star", "Earth-like"])
+planet_styles = ep.style.SourceStyles(["Earth-like"])
+styles = {"star": {"color": ep.style.role("star")}, "Earth-like": planet_styles["Earth-like"]}
 
 fig, ax = plt.subplots(figsize=(5.4, 4.6), layout="constrained")
 viz.plot_system(
@@ -248,8 +239,9 @@ for beta_deg in (30.0, 150.0):
     print(f"estimate at beta = {beta_deg:.0f} deg: {estimate:.2e}")
 ```
 
-The scene's contrast should land close to these, up to the 1.7 percent change in
-distance over the eccentric orbit.
+The scene's contrast should land close to these, up to the 3.4 percent change in
+contrast that the 1.7 percent change in distance causes over the eccentric orbit, since
+contrast goes as the inverse square of the distance.
 
 ```{code-cell} ipython3
 contrast = scene.contrasts(550.0, times)
@@ -268,12 +260,12 @@ axes[1].set_ylabel("Contrast at 550 nm")
 plt.show()
 ```
 
-The left panel is the contrast against time. The right panel is the view a
-coronagraph cares about, contrast against separation, with each epoch colored by its
-phase angle. Contrast is not a function of separation alone. A given separation is
-reached twice per orbit, once with the planet behind the star (phase angle below 90
-degrees, mostly lit and bright) and once in front of it (a crescent, and faint). Those
-are the upper and lower branches of the right panel.
+The right panel is the view a coronagraph cares about, contrast against separation,
+with each epoch colored by its phase angle. Contrast is not a function of separation
+alone. The separation oscillates twice per orbit, so a given separation is reached four
+times per orbit: twice with the planet behind the star (phase angle below 90 degrees,
+mostly lit and bright) and twice in front of it (a crescent, and faint). Those are the
+upper and lower branches of the right panel.
 
 ## When can the telescope look?
 
@@ -385,7 +377,8 @@ two_planets = Scene.from_classical(
     dec_deg=0.0,
 )
 names = ["Earth-like", "Jupiter-like"]
-styles = ep.style.SourceStyles(["star", *names])
+planet_styles = ep.style.SourceStyles(names)
+styles = {"star": {"color": ep.style.role("star")}, **{n: planet_styles[n] for n in names}}
 
 jupiter_estimate = 0.5 * (11.2 * Rearth2m / (5.2 * AU2m)) ** 2
 period_yr = 5.2**1.5 / (1.0 + 9.5e-4) ** 0.5
@@ -409,7 +402,9 @@ axes[1].legend()
 plt.show()
 ```
 
-The Jupiter-like contrast is nearly flat over the year because the planet covers only
+The full-phase estimate is a ceiling. The scene's values sit below it because the
+planet is not at full phase over this arc, and the Lambert phase function
+is below one there. The Jupiter-like contrast is nearly flat over the year because the planet covers only
 a short arc of a twelve-year orbit. Every method keeps the planets on an axis of their
 own, in the order they were given to the scene, so `contrasts[1]` is the Jupiter-like
 planet.

@@ -12,9 +12,8 @@ mystnb:
 The zodiacal light a telescope sees depends on where it looks relative to the
 Sun, and a coronagraph that has found a planet still has to look through that
 light. {class}`skyscapes.LeinertZodi` reads the Leinert et al. (1998) brightness
-tables, which are indexed by two angles. This page shows what those angles are, how
-skyscapes gets them, and how they are confused with a third angle that looks
-similar. Ecliptic latitude is written $\beta_\mathrm{ecl}$ and the helio-ecliptic
+tables, which are indexed by two angles. The angles, how skyscapes gets them, and a third
+angle that is easily confused with them are drawn below. Ecliptic latitude is written $\beta_\mathrm{ecl}$ and the helio-ecliptic
 longitude difference $\Delta\lambda_\mathrm{ecl}$ throughout.
 
 ```{code-cell} ipython3
@@ -44,7 +43,12 @@ $\Delta\lambda_\mathrm{ecl}$ between the sightline and the Sun.
 {func}`skyscapes.viz.plot_local_zodi_geometry` draws both. Seen from the ecliptic
 pole, the sightline leaves the observer at $\Delta\lambda_\mathrm{ecl}$ from the Sun
 direction. Seen in its own vertical plane, it rises at $\beta_\mathrm{ecl}$. The
-plot prints the latitude in its panel as a bare $\beta$.
+panels also print the solar elongation, the angle between the sightline and the direction
+of the Sun as the observer sees it on the sky, which is not an input to the table
+(a later section returns to it). The side panel prints the latitude as a bare $\beta$ and
+the top panel writes the longitude difference as $\Delta\lambda_\odot$. This page writes
+them $\beta_\mathrm{ecl}$ and $\Delta\lambda_\mathrm{ecl}$, so that a bare $\beta$ is
+only ever a phase angle.
 
 ```{code-cell} ipython3
 fig, axes = plt.subplots(1, 2, figsize=(10, 4.4), layout="constrained")
@@ -61,8 +65,8 @@ the parts a figure needs. $\Theta$ is the angle that sets how strongly a grain
 scatters toward the observer. The inset also prints $180^\circ - \Theta$ as $\beta$,
 the grain's phase angle in the sense of the
 [orbix conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html).
-Neither is the ecliptic latitude, which is $\beta_\mathrm{ecl}$ here and `ecl_lat`
-in code.
+Both belong to a single grain. The ecliptic latitude is a property of the whole
+sightline instead, $\beta_\mathrm{ecl}$ here and `ecl_lat` in code.
 
 ```{code-cell} ipython3
 fig, ax = plt.subplots(figsize=(5.2, 4.4), layout="constrained")
@@ -75,6 +79,9 @@ viz.plot_local_zodi_geometry(
 )
 plt.show()
 ```
+
+The inset's $\beta$ is the grain's phase angle, and $\Theta$ is the scattering angle that
+the [scene geometry page](scene_geometry.md) draws for a disk grain.
 
 ## Getting the angles for a sky position
 
@@ -116,15 +123,15 @@ for name, (ra, dec) in targets.items():
     lat, lon = jax.vmap(lambda d: ecliptic_pointing(sky.ra_deg, sky.dec_deg, sky.epoch, d))(days)
     latitudes[name] = float(lat[0])
     closest_day[name] = float(days[jnp.argmin(jnp.abs(lon))])
-    radiance = jax.vmap(lambda d: zodi.photon_radiance(550.0, sky, d))(days)
+    radiance = jax.vmap(lambda d: zodi.photon_radiance(550.0, sky, d))(days) / 1e10
     label = f"{name} (latitude {latitudes[name]:.0f} deg)"
     axes[0].plot(days, jnp.abs(lon), label=label)
     axes[1].plot(days, radiance, label=label)
 axes[0].set_xlabel("Time [d]")
 axes[0].set_ylabel(r"$|\Delta\lambda_\mathrm{ecl}|$ [deg]")
 axes[1].set_xlabel("Time [d]")
-axes[1].set_ylabel("Radiance at 550 nm [ph/s/m$^2$/nm/sr]")
-axes[1].legend(loc="center right")
+axes[1].set_ylabel("Radiance at 550 nm\n" r"[$10^{10}$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]")
+axes[1].legend(loc="upper left", bbox_to_anchor=(0.0, -0.2), frameon=False)
 plt.show()
 print(f"day of the smallest longitude difference, on the ecliptic: {closest_day['on the ecliptic']:.0f}")
 ```
@@ -135,7 +142,7 @@ target on the ecliptic brightens steeply as the Sun approaches, falls into a dip
 the day the printout gives (the closest approach in the left panel), and rises to a
 second peak on the far side, so the curve has two maxima with a notch between them.
 
-The notch is not noise. Close to the Sun the Leinert table is not defined, and the
+The notch has a cause. Close to the Sun the Leinert table is not defined, and the
 `zodi` library fills those cells and clamps the lookup to the filled values, so the
 radiance is flat there instead of rising without limit. Only the ecliptic target gets
 close enough to the Sun on the sky to reach those cells. At the other target the Sun
@@ -167,10 +174,10 @@ difference and nothing else, so a call site cannot mix them up.
 
 ## Placing targets on the ecliptic
 
-A check that spaces four targets equally in right ascension and expects their
-brightness peaks to be 90 days apart goes wrong, because the ecliptic is tilted by
-23.44 degrees from the celestial equator and an equatorial coordinate usually
-lands off it. The ecliptic latitude shows which targets are on the plane.
+The ecliptic is tilted by 23.44 degrees from the celestial equator, so a target at
+declination zero is generally off the ecliptic, and targets spaced equally in right
+ascension do not have brightness peaks 90 days apart. The ecliptic latitude shows which
+targets are on the plane.
 
 ```{code-cell} ipython3
 for ra, dec in [(0.0, 0.0), (90.0, 0.0), (90.0, 23.44), (180.0, 0.0), (270.0, -23.44)]:
@@ -200,7 +207,7 @@ covers that check.
 - [Leinert et al. 1998](https://ui.adsabs.harvard.edu/abs/1998A%26AS..127....1L/abstract)
   contains the tabulation.
 
-## What this page established
+## Which angle goes into the lookup
 
 - The Leinert table is indexed by $\beta_\mathrm{ecl}$ and $\Delta\lambda_\mathrm{ecl}$,
   which skyscapes derives from the scene's sky position and the time.

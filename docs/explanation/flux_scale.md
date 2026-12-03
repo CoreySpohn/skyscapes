@@ -115,7 +115,7 @@ are linear at a fixed star scale. A parametric disk's scale is degenerate with
 detection test profiles a signed amplitude; a fit that must keep a scale positive gives
 it a positive law.
 
-## What this page established
+## Where the flux scale enters
 
 - One scalar per emitter is the handle that every model has, including tabulated ones.
 - The star's scale moves fluxes and leaves contrast alone, and the planet's scale is the

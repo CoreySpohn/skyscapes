@@ -14,7 +14,7 @@ how much light reaches the telescope from this star, this planet and this sky? I
 two tools each assembled their own answer, a change to the planet's albedo or the
 zodiacal light would have to be made twice and could drift apart. A
 {class}`skyscapes.Scene` is the one object that holds all of it, so both tools read the
-same sky. This page builds one, opens it, and follows a single question through it.
+same sky. Let's build one, open it, and follow a single question through it.
 The other explanation pages each take one part in depth.
 
 ## Build a scene and read its printout
@@ -57,7 +57,7 @@ print(scene)
 The printout has two kinds of entry. The lines `star`, `planet[0]`, `disk` and
 `local_zodi` are things that emit light. The line `dynamics` is a different kind of
 object, an `orbix.system.System` with the masses, the orbit and the distance to the
-observer. A disk slot that reads `None` is simply empty.
+observer. A disk slot that reads `None` is simply empty. The remaining lines are bookkeeping: `midplane` is the orientation a disk will take, `body_index` says which entry of the dynamics each planet is, `K_total` counts the planets, and the `Epoch` in the sky frame is the time origin that every time argument counts from.
 
 ## Sources and the dynamics that place them
 
@@ -186,7 +186,7 @@ flowchart LR
     opt --> jet
 ```
 
-## What this page established
+## Reading a scene back
 
 - A scene is emitters plus the dynamics that place them, and geometry lives only in
   the dynamics.

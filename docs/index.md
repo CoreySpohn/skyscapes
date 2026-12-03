@@ -48,8 +48,9 @@ bracket it. The separation is about the semi-major axis in AU divided by the
 distance in parsecs, here 0.1 arcsec. The contrast is at most about the
 geometric albedo times the squared ratio of planet radius to orbital radius,
 about five ten-billionths here. The
-[first scene tutorial](tutorials/first_scene.md) computes both from the
-library and compares them with the printout.
+[first scene tutorial](tutorials/first_scene.md) checks the contrast estimate against
+the library, and the [season tutorial](tutorials/system_through_time.md) checks the
+separation estimate.
 
 ## Where to go next
 

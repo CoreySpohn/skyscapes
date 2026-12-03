@@ -93,6 +93,8 @@ zero_point = zero_magnitude_photon_flux_density(amplitude.passband, band=band)
 
 for level in (1.0, 3.0):
     radiance = face_on_scene(level).photon_radiance(550.0, 0.0, grid=grid).data
+    # Row 30 is the centre row of the 61-pixel grid; column 60 is 30 pixels, 0.3 arcsec,
+    # from the centre, which is 3 AU at 10 pc, the reference radius of this disk.
     per_arcsec2 = radiance[30, 60] * arcsec2rad**2  # ph/s/m^2/nm per arcsec^2
     print(f"level {level:.0f} zodi: {-2.5 * np.log10(per_arcsec2 / zero_point):.2f} mag/arcsec^2 at 3 AU")
 ```
@@ -202,7 +204,7 @@ The calibration is at the scene epoch. A passband other than V needs an explicit
 `calibration_band` under this rule. Set the band on a parametric disk with
 `GraterDisk(..., calibration_band=Band(...))`.
 
-## What this page established
+## From zodis to a pixel
 
 - A disk's brightness is stated as a level at a reference radius, and the calibration
   chooses the dust amplitude that reproduces it; the render read back matches the

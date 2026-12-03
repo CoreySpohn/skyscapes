@@ -13,8 +13,8 @@ JAX-native astrophysical scene modeling for HWO direct imaging.
 
 ## What skyscapes is
 
-A planet around a nearby star is a few billionths as bright as the star and
-a fraction of an arcsecond from it. `skyscapes` holds everything on the sky
+An Earth-like planet around a nearby star is about half a billionth as bright as the
+star and a tenth of an arcsecond from it. `skyscapes` holds everything on the sky
 that a telescope sees around one star (the star, its planets, a disk, the
 local zodiacal light and background sources) together with the physical
 models that turn it into light. The same `Scene` feeds the
@@ -91,4 +91,4 @@ Upgrading from skyscapes 6.x: see the [migration guide](docs/migration.md).
 
 ## Status
 
-This package is in early development.
+The current series is 7.x; the migration guide lists the breaking changes from 6.0.

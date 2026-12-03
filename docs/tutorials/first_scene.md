@@ -17,11 +17,12 @@ star. Let's build one from nothing: a Sun-like star 10 pc away, an Earth-like pl
 prints it, so the structure of the scene is visible before the scene exists.
 
 ```{code-cell} ipython3
+import eyepiece as ep
 import hwostyle
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
-from hwoutils.constants import AU2m, Mearth2kg, Msun2kg, Rearth2m
+from hwoutils.constants import AU2m, Mearth2kg, Msun2kg, Rearth2m, nm2m, rad2arcsec
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 
 from skyscapes import AYOZodi, Scene, viz
@@ -30,6 +31,8 @@ from skyscapes.scene import BlackbodyStar, Planet
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
+planet_styles = ep.style.SourceStyles(["Earth-like"])
+styles = {"star": {"color": ep.style.role("star")}, "Earth-like": planet_styles["Earth-like"]}  # one color per body
 ```
 
 ## A star
@@ -89,7 +92,10 @@ $$
 
 where $\Phi$ is the Lambert phase function, one at $\beta = 0$ and zero at 180 degrees.
 It multiplies the full-phase contrast by the fraction of the lit face the observer
-sees. Now ask the library for the whole curve, for two albedos.
+sees. Now ask the library for the whole curve, for two albedos. A physical model's
+`contrast` method is the phase-only question: a phase angle, a distance and a
+wavelength in, a contrast out. The scene asks the time-aware `contrast_at_time`, which
+the [physical models](../explanation/physical_models.md) page covers.
 
 ```{code-cell} ipython3
 beta = jnp.linspace(0.0, jnp.pi, 181)[None, :]
@@ -109,18 +115,54 @@ model, contrast = lambert_contrast(0.3)
 _, contrast_bright = lambert_contrast(0.6)
 
 fig, ax = plt.subplots(figsize=(5.5, 3.6), layout="constrained")
-ax.plot(jnp.rad2deg(beta[0]), contrast[0], label=r"$A_g = 0.3$")
-ax.plot(jnp.rad2deg(beta[0]), contrast_bright[0], label=r"$A_g = 0.6$")
+color = styles["Earth-like"]["color"]
+ax.plot(jnp.rad2deg(beta[0]), contrast[0] / 1e-10, color=color, label=r"$A_g = 0.3$")
+ax.plot(jnp.rad2deg(beta[0]), contrast_bright[0] / 1e-10, "--", color=color, label=r"$A_g = 0.6$")
 ax.set_xlabel("Phase angle [deg]")
-ax.set_ylabel("Contrast at 1 AU")
+ax.set_ylabel(r"Contrast at 1 AU [$10^{-10}$]")
 ax.legend(frameon=False)
 plt.show()
 print(f"peak of the first curve: {float(contrast.max()):.2e}")
 ```
 
-The curve peaks at the full-phase estimate, and the larger albedo scales the whole
-curve up. The model holds only its own parameters (`Ag`); the planet radius and the
-geometry are handed to it when a contrast is asked for.
+The model holds only its own parameters (`Ag`); the planet radius and the geometry are
+handed to it when a contrast is asked for.
+
+The library implements the formula above, so agreeing with the formula would prove
+little. A different route to the same curve is to build the phase function from the
+geometry. Treat the planet as a sphere of small Lambert patches. Each patch returns
+light in proportion to the cosine of the angle between its normal and the starlight, and
+to the cosine of the angle between its normal and the direction to the observer, and only
+patches that are both lit and visible count. Summing over the sphere and dividing by
+the sum at full phase gives the phase function with no formula in it.
+
+```{code-cell} ipython3
+def phase_by_integration(beta, n=200):
+    polar = (jnp.arange(n) + 0.5) * jnp.pi / n
+    azimuth = (jnp.arange(2 * n) + 0.5) * jnp.pi / n
+    pol, az = jnp.meshgrid(polar, azimuth, indexing="ij")
+    normal = jnp.stack(
+        [jnp.sin(pol) * jnp.cos(az), jnp.sin(pol) * jnp.sin(az), jnp.cos(pol)]
+    )
+    area = jnp.sin(pol) * (jnp.pi / n) ** 2
+    toward_star = jnp.array([0.0, 0.0, 1.0])
+
+    def reflected(b):
+        toward_observer = jnp.array([jnp.sin(b), 0.0, jnp.cos(b)])
+        lit = jnp.clip(jnp.tensordot(toward_star, normal, axes=1), 0.0)
+        seen = jnp.clip(jnp.tensordot(toward_observer, normal, axes=1), 0.0)
+        return jnp.sum(lit * seen * area)
+
+    return jax.vmap(reflected)(beta) / reflected(0.0)
+
+
+from_geometry = 0.3 * (Rearth2m / AU2m) ** 2 * phase_by_integration(beta[0])
+print("largest difference, in units of the peak:",
+      float(jnp.max(jnp.abs(from_geometry - contrast[0])) / contrast.max()))
+```
+
+The two routes agree to a few millionths of the peak, which is the accuracy of the
+sum over patches.
 
 ## A planet
 
@@ -187,7 +229,10 @@ the sky.
 
 ```{code-cell} ipython3
 fig, ax = plt.subplots(figsize=(4.6, 4.6), layout="constrained")
-viz.plot_system(scene, 0.0, ax=ax, track_time_d=jnp.linspace(0.0, 365.25, 200))
+viz.plot_system(
+    scene, 0.0, ax=ax, track_time_d=jnp.linspace(0.0, 365.25, 200),
+    styles=styles, planet_labels=["Earth-like"],
+)
 ax.set_xlabel("East offset [arcsec]")
 ax.set_ylabel("North offset [arcsec]")
 plt.show()
@@ -201,8 +246,8 @@ and the star-planet distance from it, and hand them to the model.
 
 ```{code-cell} ipython3
 ephemeris = scene.ephemeris(times)
-index = ephemeris.scene_planet_indices
-phase = ephemeris.phase_angle_rad(index, 0)
+index = ephemeris.scene_planet_indices  # which bodies in the ephemeris are planets
+phase = ephemeris.phase_angle_rad(index, 0)  # body 0, the star, is the reference
 distance_AU = ephemeris.distance_AU(index, 0)
 by_hand = model.contrast(
     phase_angle_rad=phase,
@@ -215,7 +260,10 @@ print("star-planet distance [AU]:", distance_AU[0])
 print("largest difference from the scene:", float(jnp.max(jnp.abs(by_hand - scene.contrasts(550.0, times)))))
 ```
 
-The difference is zero. That is all a scene's contrast is: the orbit supplies the
+The ephemeris lists every body, the star first, so `scene_planet_indices` picks out the
+planets and the second argument to `phase_angle_rad` and `distance_AU` names the
+reference body, here the star. The difference is zero, because this is the route the
+scene itself takes. That is all a scene's contrast is: the orbit supplies the
 geometry and the model supplies the light.
 
 ## Swap one piece
@@ -238,13 +286,25 @@ print(scene.local_zodi)
 {class}`skyscapes.AYOZodi` is a fixed surface brightness with a wavelength dependence.
 The default is 22 AB magnitudes per square arcsecond at 550 nm, the order of the
 zodiacal light seen from the Earth's orbit at a high elongation from the Sun, and the
-value used for yield estimates. A different sky is a different number, and the
+value used in AYO (Altruistic Yield Optimization), the exoplanet yield code whose
+sky convention this class follows. A different sky is a different number, and the
 [local zodi geometry](../explanation/local_zodi_geometry.md) page shows how it changes
 with the sightline.
 
 ```{code-cell} ipython3
 radiance = scene.local_zodi.photon_radiance(550.0, scene.sky_frame, 0.0)
 print("zodi radiance [ph/s/m^2/nm/sr]:", radiance)
+```
+
+The printed radiance follows from the magnitude. An AB magnitude of 22 is a flux density
+of 3631 Jy times $10^{-0.4 \cdot 22}$ per square arcsecond. A steradian holds
+`rad2arcsec` squared square arcseconds, and the conversion to photons divides by the
+photon energy.
+
+```{code-cell} ipython3
+per_arcsec2_jy = 3631.0 * 10 ** (-0.4 * 22.0)
+estimate = jy_to_photons_per_nm_per_m2(per_arcsec2_jy * rad2arcsec**2, 550.0)
+print(f"from the magnitude: {estimate:.3e} ph/s/m^2/nm/sr")
 ```
 
 The radiance is per steradian, a brightness of the sky, and a planet is a point. To
@@ -259,8 +319,6 @@ HWO studies, and 550 nm. The patch width in arcseconds is $\lambda/D$ in radians
 the number of arcseconds in a radian, and the patch is a square of that side.
 
 ```{code-cell} ipython3
-from hwoutils.constants import nm2m, rad2arcsec
-
 width_rad = 550.0 * nm2m / 6.0
 patch_sr = width_rad**2
 zodi_in_patch = radiance * patch_sr

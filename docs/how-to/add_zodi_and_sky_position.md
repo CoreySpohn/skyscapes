@@ -33,7 +33,7 @@ These four keywords of `Scene.from_classical` place the system on the sky.
 
 - `ra_deg`, `dec_deg`: the host's right ascension and declination in ICRS degrees.
 - `pm_east_mas_per_yr`, `pm_north_mas_per_yr`: the host's proper motion in
-  milliarcseconds per year. Zero is a value to give, not a default.
+  milliarcseconds per year. Pass zeros for a host with no proper motion.
 
 Pass `local_zodi=LeinertZodi()` in the same call.
 
