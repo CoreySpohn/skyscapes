@@ -9,20 +9,22 @@ mystnb:
 
 # Scene geometry and views
 
-A scene is three-dimensional, and every product made from it is a
-projection: a detector image is the sky plane, a phase curve is a cut
-through the star-planet-observer triangle, and a disk image is a
-line-of-sight integral through an inclined dust layer. This page fixes the
-frames skyscapes uses for that geometry and draws them with
-{mod}`skyscapes.viz`, which needs the `viz` extra:
+A disk image and a planet position look like two unrelated products, yet
+both come from one three-dimensional scene seen from one direction. If a
+reader cannot tell which way the disk is tilted, which half of it faces the
+telescope, or why one side is brighter, the picture cannot be checked
+against the physics. This page draws that geometry step by step: the whole
+system on the sky and side on, one grain and its two angles, then the disk
+image that results. It uses {mod}`skyscapes.viz`, which needs the `viz`
+extra:
 
 ```bash
 pip install 'skyscapes[viz]'
 ```
 
 Every figure below is drawn from the same synthetic system, built on the
-page, so each view can be checked against the others. The first two show the
-system itself; the conventions they follow are collected after them.
+page, so each view can be checked against the others. The first view shows
+the system itself; the conventions it follows are collected after it.
 
 ```{code-cell} ipython3
 import hwostyle
@@ -103,18 +105,73 @@ The dashed line on the sky view is the line of nodes, at 30 degrees from
 east of north. The label marks the near side, which the side view puts on
 the observer's side of the sky plane.
 
+Two numbers describe how the disk is turned: the inclination, which tilts
+the midplane away from face-on, and the position angle, which says where
+on the sky the tilt axis points. Let's check what each does by rendering
+the disk at three inclinations with the position angle held fixed, and
+measuring the shape of each image from its second moments.
+
+```{code-cell} ipython3
+def render(inclination_deg, position_angle_deg):
+    return disk.photon_radiance(
+        jnp.array(550.0), jnp.array(0.0), star=star,
+        dist_pc=system.dist_pc, grid=grid,
+        inclination_deg=jnp.array(inclination_deg),
+        position_angle_deg=jnp.array(position_angle_deg),
+    ).data
+
+
+def axis_ratio(image):
+    n = image.shape[0]
+    y, x = jnp.mgrid[:n, :n] - (n - 1) / 2
+    w = image / image.sum()
+    cxx = (w * (x - (w * x).sum()) ** 2).sum()
+    cyy = (w * (y - (w * y).sum()) ** 2).sum()
+    cxy = (w * (x - (w * x).sum()) * (y - (w * y).sum())).sum()
+    ev = jnp.linalg.eigvalsh(jnp.array([[cxx, cxy], [cxy, cyy]]))
+    return float(jnp.sqrt(ev[0] / ev[1]))
+
+
+for incl in (30.0, 60.0, 80.0):
+    print(f"i = {incl:4.0f} deg: measured minor/major = "
+          f"{axis_ratio(render(incl, 60.0)):.3f}, cos(i) = {np.cos(np.radians(incl)):.3f}")
+```
+
+The measured axis ratio follows the cosine of the inclination to within a
+percent: a ring tilted by `i` is an ellipse whose minor axis is shorter by
+`cos(i)`. The position angle only turns the ellipse, so it never changes
+this ratio.
+
+A tilt is ambiguous by itself. Tilting the near side toward the observer
+by `i` gives the same plane as tilting the other half toward the observer
+by `180 - i` about the opposite axis. The next cell renders both
+descriptions.
+
+```{code-cell} ipython3
+same = render(60.0, 60.0)
+mirror = render(120.0, 240.0)
+other = render(120.0, 60.0)
+scale = float(same.max())
+print("(60, 60) vs (120, 240):", float(jnp.abs(same - mirror).max()) / scale)
+print("(60, 60) vs (120,  60):", float(jnp.abs(same - other).max()) / scale)
+```
+
+The pair `(i, PA)` and `(180 - i, PA + 180)` render identically, while
+changing only the inclination to `180 - i` swaps the bright half of the
+image. The table below states both facts as conventions.
+
 (scene-frames)=
 ## The conventions in the figures
 
 | Quantity | Convention |
 |---|---|
-| Sky frame | East, north, away from the observer, star-centered, with the phase angle zero at full phase: orbix's frame, defined on its [conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html). `Scene.positions` returns star-relative `(x, y)` in arcsec. |
+| Sky frame | East, north, away from the observer, star-centered: orbix's frame, defined on its [conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html), together with the phase angle. `Scene.positions` returns star-relative `(x, y)` in arcsec. |
 | Sky images | Pixel centers and orientation come from the caller's `PixelGrid`. The standard north-up grid has `SkyOrientation(0, parity=-1)`, east to the left. Other rotations, parity and pixel bases are explicit. |
 | Disk orientation | `Scene.midplane_inc_deg` and `Scene.midplane_position_angle_deg` are the one live orientation; the scene passes them to every disk read, and a parametric disk carries none. A standalone disk read takes `inclination_deg` and `position_angle_deg` as keyword arguments. Loaded cubes retain their native geometry and ignore them. |
 | Inclination | Zero face-on; the projected axis ratio is `abs(cos(i))`. The representations `(i, PA)` and `(180-i, PA+180)` describe the same plane and near half. |
 | Position angle | Astronomical, north through east: PA=0 places the major axis north-south, PA=90 east-west. |
 | Near side | For inclination below 90, the near minor direction is `(-cos(PA), sin(PA))` in east/north; it reverses above 90. Grains toward the observer scatter forward. |
-| Scattering angle | Zero forward scattering; the planetary illumination phase is its supplement. |
+| Scattering angle | Zero for forward scattering. The planetary phase angle is defined on the orbix page and is the supplement of the scattering angle. |
 
 `plot_disk_radiance` displays photon radiance in east/north coordinates,
 resampling an oriented Image to a north-up display grid. Bare arrays are
@@ -285,11 +342,8 @@ animation = ep.animate(fig, draw, len(frames), fps=4)
 HTML(animation.jshtml(dpi=70))
 ```
 
-The animation is twelve frames of the two-panel view. The left panel tilts the
-disk midplane and the grain with its rays from nearly face-on to nearly edge-on, and
-the right panel shows the disk image narrowing from a round ring to a thin
-ellipse. The still below shows three of the frames side by side, on the shared color scale
-of the animation, whose colorbar gives the disk radiance.
+The still below shows three of the frames side by side, on the shared
+color scale of the animation.
 
 ```{code-cell} ipython3
 picks = [0, 5, 11]
@@ -322,3 +376,15 @@ The same scattering physics makes the local zodiacal light, but the
 observer is inside that cloud rather than far outside it. The
 {doc}`local zodi geometry <local_zodi_geometry>` page draws that case with
 {func}`~skyscapes.viz.plot_local_zodi_geometry`.
+
+## What you can do now
+
+- Read a skyscapes disk view: the line of nodes, the near half, and the
+  inclination that sets the axis ratio `cos(i)`.
+- Pass a disk orientation to a scene or a standalone read and know that
+  `(i, PA)` and `(180 - i, PA + 180)` are the same plane.
+- Build a geometry figure one part at a time with `show=`, and animate an
+  inclination sweep from frames rendered once.
+
+The {doc}`local zodi geometry <local_zodi_geometry>` page draws the case
+where the observer sits inside the dust.
