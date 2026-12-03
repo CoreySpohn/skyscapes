@@ -112,14 +112,6 @@ explanation/band_integrals
 ```
 
 ```{toctree}
-:maxdepth: 1
-:caption: Reference
-:hidden:
-
-migration
-```
-
-```{toctree}
 :maxdepth: 2
 :caption: API Reference
 :hidden:

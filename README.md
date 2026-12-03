@@ -86,9 +86,3 @@ conventions of imported files.
 ```bash
 pip install skyscapes
 ```
-
-Upgrading from skyscapes 6.x: see the [migration guide](docs/migration.md).
-
-## Status
-
-The current series is 7.x; the migration guide lists the breaking changes from 6.0.
