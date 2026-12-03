@@ -9,11 +9,12 @@ mystnb:
 
 # Physical models
 
-A planet is bright for two reasons: it scatters its star's light, and it emits
-light of its own. A physical model is the rule that turns a planet's geometry into
-that light. `skyscapes.physical_model` provides the models attached to every
-{class}`~skyscapes.scene.Planet`, from a Lambert sphere to radiative transfer.
-Let's see what one returns before listing them.
+Orbits say where a planet is, but not how much light reaches the telescope
+from there. That depends on how the planet scatters its star's light, and on
+whether it emits light of its own. A physical model is the rule that turns a
+planet's geometry into that light. `skyscapes.physical_model` provides the
+models attached to every {class}`~skyscapes.scene.Planet`, from a Lambert
+sphere to radiative transfer. Let's see what one returns before listing them.
 
 ```{code-cell} ipython3
 import hwostyle
@@ -23,6 +24,7 @@ import matplotlib.pyplot as plt
 
 from skyscapes.physical_model import (
     BlackbodyPhysicalModel,
+    GridPhysicalModel,
     LambertianPhysicalModel,
     SumPhysicalModel,
 )
@@ -72,6 +74,52 @@ Reflected starlight dominates in the optical and near infrared, and the planet's
 emission takes over beyond a few microns. The sum is the planet an observer sees
 across both.
 
+## Checking the reflected light by hand
+
+The reflected curve should be explainable without the library. At full
+phase the planet presents its whole lit disk; a Lambert sphere of geometric
+albedo $A_g$ sends back a fraction $A_g (R_p/a)^2$ of the star's flux, and the
+Lambert phase function dims it away from full phase. The next cell computes
+that estimate and compares it with the model's contrast across phase angle.
+The phase angle $\beta$ is the one defined on orbix's
+[conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html).
+
+```{code-cell} ipython3
+import numpy as np
+from hwoutils.constants import AU2m, Rearth2m
+
+beta = jnp.linspace(0.0, jnp.pi * 0.98, 40)
+by_hand = (
+    0.3 * (Rearth2m / AU2m) ** 2
+    * (jnp.sin(beta) + (jnp.pi - beta) * jnp.cos(beta)) / jnp.pi
+)
+contrast = reflected.contrast_at_time(
+    phase_angle_rad=beta[None, :],
+    star_planet_distance_AU=jnp.ones((1, 40)),
+    wavelength_nm=550.0,
+    Rp_Rearth=jnp.ones(1),
+    time_d=jnp.zeros(40),
+    star=star,
+    dist_pc=10.0,
+)[0]
+print("full-phase contrast, model:", float(contrast[0]))
+print("full-phase contrast, by hand:", float(by_hand[0]))
+print("largest relative difference:", float(jnp.max(jnp.abs(contrast / by_hand - 1.0))))
+
+fig, ax = plt.subplots(figsize=(6.4, 3.4), layout="constrained")
+ax.semilogy(np.rad2deg(beta), contrast, label="model")
+ax.semilogy(np.rad2deg(beta[::4]), by_hand[::4], "o", label="by hand")
+ax.set_xlabel("Phase angle [deg]")
+ax.set_ylabel("Planet-to-star contrast")
+ax.legend()
+plt.show()
+```
+
+The model and the estimate agree to rounding, and the contrast at full phase
+is about five ten-billionths for an Earth twin: the number every
+coronagraph is built around. Any other model on this page can be checked the
+same way, by asking what it should give in a limit with a closed form.
+
 ## Two questions a model answers
 
 Every model answers two questions, and the scene asks them for you.
@@ -85,6 +133,26 @@ Every model answers two questions, and the scene asks them for you.
   wavelength_nm, Rp_Rearth, time_d=..., star=..., dist_pc=...)` returns the
   planet-to-star flux ratio $f_p / f_*$, shape `(K, T)`. `Scene.contrasts` and
   `Scene.alpha_dMag` call it.
+
+The two are linked by the star's flux. The next cell asks the Lambert model
+for both at one geometry and divides.
+
+```{code-cell} ipython3
+one = dict(
+    phase_angle_rad=jnp.full((1, 1), jnp.pi / 2),
+    star_planet_distance_AU=jnp.ones((1, 1)),
+    Rp_Rearth=jnp.ones(1),
+    time_d=jnp.zeros(1),
+    star=star,
+    dist_pc=10.0,
+)
+flux = reflected.photon_flux_density(jnp.array(550.0), **one)
+ratio = reflected.contrast_at_time(wavelength_nm=550.0, **one)
+star_flux = star.photon_flux_density(jnp.array(550.0), jnp.zeros(1), dist_pc=10.0)
+print("planet flux:", flux.shape, float(flux[0, 0]))
+print("contrast:", ratio.shape, float(ratio[0, 0]))
+print("flux / star flux:", float(flux[0, 0] / star_flux))
+```
 
 The base implementation multiplies the contrast by the star's photon flux to get
 the flux. A thermal model does the reverse: it computes the observer flux
@@ -137,6 +205,7 @@ their parameters remain differentiable JAX leaves.
 import jax.numpy as jnp
 from skyscapes.physical_model import (
     BlackbodyPhysicalModel,
+    GridPhysicalModel,
     LambertianPhysicalModel,
     SumPhysicalModel,
 )
@@ -198,6 +267,45 @@ model = GridPhysicalModel(
     contrast_grid=...,  # (K, n_wl, n_phase)
 )
 ```
+
+A grid built from the Lambert contrast on a coarse phase grid shows what
+the interpolation costs. The cell queries it between the nodes and compares
+with the closed form.
+
+```{code-cell} ipython3
+phase_nodes = jnp.linspace(0.0, jnp.pi, 19)
+nodes = reflected.contrast_at_time(
+    phase_angle_rad=phase_nodes[None, :],
+    star_planet_distance_AU=jnp.ones((1, 19)),
+    wavelength_nm=550.0,
+    Rp_Rearth=jnp.ones(1),
+    time_d=jnp.zeros(19),
+    star=star,
+    dist_pc=10.0,
+)
+table = GridPhysicalModel(
+    knots=np.linspace(400.0, 1000.0, 13),
+    phase_angle_deg=jnp.rad2deg(phase_nodes),
+    contrast_grid=jnp.tile(nodes[0][None, None, :], (1, 13, 1)),
+)
+print(table)
+query = jnp.deg2rad(jnp.array([[37.0, 100.0]]))
+shared = dict(
+    star_planet_distance_AU=jnp.ones((1, 2)),
+    Rp_Rearth=jnp.ones(1),
+    time_d=jnp.zeros(2),
+    star=star,
+    dist_pc=10.0,
+)
+interpolated = table.contrast_at_time(phase_angle_rad=query, wavelength_nm=550.0, **shared)
+exact = reflected.contrast_at_time(phase_angle_rad=query, wavelength_nm=550.0, **shared)
+print("interpolated:", interpolated[0])
+print("closed form: ", exact[0])
+```
+
+Ten-degree nodes keep the interpolation within a fraction of a percent at
+37 degrees, and between the nodes the error grows where the phase function
+bends most, so a table needs nodes dense enough for the curve it holds.
 
 **Use for**: tabulated atmospheres from grid-based RT codes;
 phase-only ExoVista approximations; comparison studies; when you have a
@@ -302,7 +410,7 @@ loops).
 #### Spectral grid resolution
 
 The opacity grid must resolve molecular lines before the emergent spectrum is
-binned to an instrument resolution. A coarse grid overstates the depths of
+binned to an instrument resolution. A coarse grid misjudges the depths of
 line-resolved bands such as the O2 A-band and H2O, even when the final spectrum
 is binned to R=140. Use sampling resolving power $R_{\rm grid} \gtrsim 10^5$.
 This is distinct from the instrument resolving power.
@@ -322,26 +430,45 @@ see also the [ExoJAX grid documentation](https://secondearths.sakura.ne.jp/exoja
 Over 400-1000 nm the default uses about $1.4\times10^5$ points; a 2000-point grid
 would give only $R_{\rm grid} \simeq 2200$ (the same formula, $N / \ln(\nu_{\max}/\nu_{\min})$).
 
-R=140-binned minimum/continuum ratios for an Earth-modern atmosphere, measured
-with ExoJAX at each grid resolving power, illustrate the sampling error (smaller
-ratios mean deeper absorption):
+The size of the effect depends on the line widths and spacing, so it is
+easiest to see on a synthetic band. The next cell builds a comb of narrow
+Lorentzian lines near 762 nm, samples it on logarithmic grids of increasing
+resolving power, bins it to $R=140$ with a boxcar, and reports the
+minimum-to-continuum ratio of the binned band. A grid that does not resolve
+the lines gives a different ratio from the converged one.
 
-| Band | Grid resolving power | Minimum/continuum |
-|---|---:|---:|
-| O2 A-band | 1700 | 0.030 |
-| O2 A-band | 8700 | 0.280 |
-| O2 A-band | 26000 | 0.520 |
-| O2 A-band | 75000 | 0.555 |
-| O2 A-band | 150000 | 0.573 |
-| O2 A-band | 300000 | 0.572 |
-| H2O, 0.94 um | 95000 | 0.600 |
-| H2O, 0.94 um | 190000 | 0.625 |
-| H2O, 0.94 um | 380000 | 0.633 |
+```{code-cell} ipython3
+centers = np.arange(759.0, 770.0, 0.1)
+half_width_nm, tau_peak = 0.001, 300.0
 
-These measurements motivate the default; convergence still depends on the
-band and atmosphere. The cached-data regression test in
-`tests/test_physical_model_exojax.py` compares the default and 300000 sampling
-over 750-780 nm with identical R=140 bins and atmosphere at both samplings.
+
+def binned_minimum(grid_resolving_power):
+    n = int(np.ceil(grid_resolving_power * np.log(770.0 / 759.0)))
+    wl = np.exp(np.linspace(np.log(759.0), np.log(770.0), n))
+    tau = np.zeros(n)
+    for c in centers:
+        tau += tau_peak * half_width_nm**2 / ((wl - c) ** 2 + half_width_nm**2)
+    cumulative = np.cumsum(np.insert(np.exp(-tau), 0, 0.0))
+    bin_width = 762.0 / 140.0
+    ratios = []
+    for mid in np.linspace(761.0, 768.0, 8):
+        lo = np.searchsorted(wl, mid - bin_width / 2)
+        hi = np.searchsorted(wl, mid + bin_width / 2)
+        ratios.append((cumulative[hi] - cumulative[lo]) / (hi - lo))
+    return min(ratios)
+
+
+for resolving_power in (1700, 26000, 150000, 300000, 1000000):
+    print(f"R_grid = {resolving_power:8d}: minimum/continuum = "
+          f"{binned_minimum(resolving_power):.4f}")
+```
+
+The ratio settles once the grid resolves the line cores, which is the
+criterion behind the default. Real band depths converge at a rate that
+depends on the band and the atmosphere, so the cached-data regression test
+in `tests/test_physical_model_exojax.py` compares the default and 300000
+sampling over 750-780 nm with identical $R=140$ bins and atmosphere at both
+samplings.
 
 Memory and opacity evaluation time grow with `n_layers * n_wavenumbers` per
 absorbing species; premodit also stores line-density tables. Prefer a narrow
@@ -436,3 +563,12 @@ the requested output wavelengths then add interpolation cost.
 ## See also
 
 - [Source models](source_models.md): `Planet` and the rest of the scene hierarchy
+
+## What you can do now
+
+- Attach a physical model to a planet, and read its flux and contrast
+  through the two methods every model shares.
+- Check a reflected-light model against `Ag (Rp/a)^2` times the Lambert
+  phase function before trusting it.
+- Pick the variant that fits the data: a closed form, a table over phase or
+  time, a radiative-transfer model, or its cached copy for inner loops.
