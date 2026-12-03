@@ -49,10 +49,14 @@ belong to the scene.
 ## A physical model for the planet
 
 A planet's brightness comes from a physical model: a rule that turns geometry
-into light. The simplest is a Lambert sphere with one geometric albedo. Its
-contrast, the planet flux divided by the star flux, depends on the phase angle
-(the star, planet, observer angle, zero at full phase) and on the planet's
-distance from the star.
+into light. The simplest is a Lambert sphere with one geometric albedo; 0.3 is close
+to the Earth's, and a larger albedo scales the whole curve up. Its contrast, the
+planet flux divided by the star flux, depends on the phase angle and on the planet's
+distance from the star. The phase angle is the star, planet, observer angle: zero
+when the planet is behind the star and fully lit, and 180 degrees when it is between
+the observer and the star. The
+[orbix conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html)
+draws it.
 
 ```{code-cell} ipython3
 model = LambertianPhysicalModel(Ag=jnp.array([0.3]))
@@ -98,7 +102,8 @@ live together in the scene, because they have to be consistent with one another.
 - the orbital elements of each planet, `a_AU`, `e`, `i_rad`, `W_rad`, `w_rad`
   and `M0_rad`, in the conventions of
   [orbix](https://orbix.readthedocs.io/en/latest/explanation/conventions.html),
-- optional extras: `disk`, `local_zodi`, and a sky position.
+- optional extras: `disk`, `local_zodi`, and a sky position and proper motion
+  (`ra_deg`, `dec_deg`, `pm_east_mas_per_yr`, `pm_north_mas_per_yr`).
 
 ```{code-cell} ipython3
 scene = Scene.from_classical(
@@ -144,23 +149,51 @@ plt.show()
 
 ## Light from the sky itself
 
-The telescope also sees the zodiacal light of our own solar system. It is a
-scene component because the coronagraph has to image the planet against it.
-{class}`skyscapes.AYOZodi` is a fixed surface brightness with a wavelength
-dependence.
+The telescope also sees the zodiacal light of our own solar system, and the
+coronagraph has to find the planet against it. {class}`skyscapes.AYOZodi` is a
+fixed surface brightness, 22 AB magnitudes per square arcsecond at 550 nm by
+default, with a wavelength dependence. Every part of the scene is an `equinox`
+module, so `eqx.tree_at` returns a new scene with one piece swapped and the rest
+untouched.
 
 ```{code-cell} ipython3
 import equinox as eqx
 
 zodi = AYOZodi(surface_brightness_mag_arcsec2=22.0)
-print(zodi)
 scene = eqx.tree_at(lambda s: s.local_zodi, scene, zodi, is_leaf=lambda x: x is None)
-print(scene.local_zodi)
+
+radiance = scene.local_zodi.photon_radiance(550.0, scene.sky_frame, 0.0)
+print("zodi radiance [ph/s/m^2/nm/sr]:", radiance)
 ```
 
-Every part of the scene is an `equinox` module, so `eqx.tree_at` returns a new
-scene with one piece swapped and the rest untouched. The same move replaces the
-planet's physical model, or the star, without rebuilding anything else.
+The radiance is per steradian. To compare it with the planet, take the zodi in a
+patch of sky one diffraction width across, $\lambda/D$ for a 6 m aperture at
+550 nm, and the planet's flux at the same time.
+
+```{code-cell} ipython3
+import numpy as np
+
+width_arcsec = np.degrees(550e-9 / 6.0) * 3600
+patch_sr = (width_arcsec / 206265.0) ** 2
+zodi_in_patch = radiance * patch_sr
+planet_flux = scene.planet_flux_densities(550.0, times)[0]
+print(f"patch width: {width_arcsec:.3f} arcsec")
+print("zodi in the patch:", zodi_in_patch)
+print("planet over the year:", planet_flux)
+```
+
+The planet is brighter than the zodi in its patch by less than a factor of ten at
+best, and at its faintest phase it falls below it. A coronagraph removes the starlight but
+not the zodi, which is why the zodi is a scene component. Swapping `AYOZodi` for
+{class}`skyscapes.LeinertZodi` changes the model and needs a sky position; see
+[add zodiacal light and a sky position](../how-to/add_zodi_and_sky_position.md).
+
+## What you built
+
+- A star, a planet with a physical model, and a scene that places them on an orbit.
+- The scene answers questions about positions and contrasts at any times, in days
+  from its epoch.
+- Every piece is replaceable without rebuilding the others.
 
 ## Where to go next
 

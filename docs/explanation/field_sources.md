@@ -142,7 +142,8 @@ print(star_offsets.shape, galaxy_offsets.shape)
 time. The sources sit seconds of arc apart, so the figure shows each one's
 displacement from its first position, in milliarcseconds. Every source drifts with
 the host's proper motion reflected, and loops once a year with the difference
-between its parallax and the host's.
+between its parallax and the host's. The times span two years, so each track shows
+two loops.
 
 ```{code-cell} ipython3
 tracks = {
@@ -151,9 +152,10 @@ tracks = {
     "galaxy centre": galaxy_offsets[:, 0],
 }
 fig, ax = plt.subplots(figsize=(6, 4.4), layout="constrained")
-for label, track in tracks.items():
+styles = [dict(lw=4, alpha=0.5), dict(lw=2), dict(lw=1.5, ls="--", color="k")]
+for (label, track), style in zip(tracks.items(), styles, strict=True):
     shift_mas = (track - track[:, :1]) * 1e3
-    ax.plot(shift_mas[0], shift_mas[1], label=label)
+    ax.plot(shift_mas[0], shift_mas[1], label=label, **style)
 ax.invert_xaxis()
 ax.set_aspect("equal")
 ax.set_xlabel("East displacement [mas]")
@@ -164,13 +166,14 @@ plt.show()
 
 The host is at 10 pc, a parallax of 100 mas. A source at infinity loops by the
 full host parallax, and the star with 40 mas differs from the host by less, so its
-loop is smaller. The star and the galaxy that are both at infinity share one track.
+loop is smaller. The star and the galaxy that are both at infinity share one track,
+so the dashed galaxy line lies on top of the wide star line.
 
 ## What rendering does with them
 
 The renderer treats a field source like a planet without an orbit, and a galaxy
 like a disk: its profile is sampled on the scene grid and passed through the
-coronagraph's scene operator. Both put their light in the `field_sources` rate, not
+coronagraph's scene operator. Both put their light in the field-source term of the image, not
 in the exozodi. `Sources.field_sources` has shape `(W, Q, F, T)` and
 `Sources.field_galaxies` shape `(W, Q, G, T)`, in photons s$^{-1}$ m$^{-2}$
 nm$^{-1}$.
@@ -188,7 +191,7 @@ source, because the distance it would read is the host's.
 | `east_arcsec`, `north_arcsec` | arcsec | position at the scene epoch relative to the host barycentre, seen from the solar system barycentre (no parallax) |
 | `pm_east_mas_per_yr`, `pm_north_mas_per_yr` | mas/yr | the source's own proper motion; east includes the cos(dec) factor |
 | `parallax_mas` | mas | the source's own parallax |
-| `spectrum` | Jy or flux density | the apparent spectrum, leaves stacked on the leading axis |
+| `spectrum` | photons s$^{-1}$ m$^{-2}$ nm$^{-1}$ | the apparent photon flux density from the star model, leaves stacked on the leading axis |
 | `valid` | none | real slots |
 
 A galaxy adds `half_light_radius_arcsec`, `sersic_index`, `axis_ratio` and

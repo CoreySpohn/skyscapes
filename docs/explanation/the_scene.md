@@ -78,13 +78,25 @@ wavelength. Band quantities go through `Scene.sources` and
 
 - Times are days from the scene epoch; absolute dates are converted once on the
   host with `scene.epoch.days(jd=...)`.
-- Sky offsets are arcsec in the (east, north) frame, and the line of sight is
-  away from the observer. These are orbix's conventions, kept on the
-  [orbix conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html).
 - Photon flux densities are photons s$^{-1}$ m$^{-2}$ nm$^{-1}$, radiances are per
   steradian, and wavelengths are nanometres.
 - Disk orientation, scattering angle and the views drawn from them are in
   [scene geometry and views](scene_geometry.md).
+
+## Batching scenes
+
+`Scene.from_scenes` packs unbatched scenes into one batch, and `to_scenes`
+unpacks it. Every leaf of the result is a `jax.Array` in the active dtype
+(integers and booleans keep their kind). The `device` argument of both
+(and of `from_table`) says where those leaves live. The default, `None`,
+uses the JAX default device and leaves the arrays uncommitted, so a
+computation places them as it needs (a scene that was never packed comes
+back from `to_scenes` unchanged, with its arrays' own placement).
+
+`device="cpu"` commits the batch to the
+CPU device: a jitted computation follows its committed arguments, so it runs
+on the CPU, or raises when it also receives arrays committed to an
+accelerator. Pass a JAX device or sharding to commit the batch there.
 
 ## Where ExoVista fits
 

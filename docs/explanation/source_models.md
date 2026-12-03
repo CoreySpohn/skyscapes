@@ -28,21 +28,7 @@ flowchart TB
     Planet --> PM
 ```
 
-A complete `Scene` is:
-
-Interface sketch; the concrete classes are defined in the package.
-
-```python notest
-class Scene(eqx.Module):
-    star: AbstractStar
-    planets: tuple[Planet, ...]
-    dynamics: orbix.system.System
-    disk: AbstractDisk | None = None  # the only exozodi
-    local_zodi: AbstractLocalZodi | None = None
-    midplane_inc_deg: Array = 0.0
-    midplane_position_angle_deg: Array = 0.0
-    ...
-```
+A `Scene` holds one star, a tuple of planets, the shared `dynamics`, and the optional `disk` (the only exozodi) and `local_zodi`. [The scene](the_scene.md) describes it in full.
 
 The sky position is not a star property: `scene.ra_deg` and `scene.dec_deg` read the
 `dynamics.frame` (ICRS degrees, set with `Scene.from_classical(..., ra_deg=, dec_deg=)`),
@@ -61,8 +47,6 @@ Three concrete `AbstractStar` implementations:
 | `Star` | Tabulated stellar spectral flux, interpolated over wavelength and time with `interpax`. A single epoch is a static spectrum. ExoVista-loaded systems use this. |
 | `FlatStar` | Simplification: constant flux independent of wavelength or time. Sandbox / testing / closed-form sanity checks. |
 | `BlackbodyStar` | Planck blackbody spectrum from effective temperature, stellar radius, and distance. Static physical approximation for converting planet contrast to flux. |
-
-Requires user-supplied stellar flux-density measurements.
 
 ```python notest
 import jax
@@ -104,7 +88,7 @@ print(
 
 How a `Star` is filled from an ExoVista file, including units and starspots, is on the [ExoVista page](exovista.md).
 
-`Star` is the canonical choice for any real target -- it ingests
+`Star` is the canonical choice for any real target. It ingests
 ExoVista-style time- and wavelength-dependent flux tables. `FlatStar`
 is the sandbox stand-in when you only need a single constant flux
 value.
@@ -132,8 +116,9 @@ the table exactly through `Scene.sources` instead (see
 [band integrals](band_integrals.md)). Direct construction uses cubic interpolation by
 default; stars imported with `from_exovista` use linear interpolation
 (`interpolation_method="linear"`) to avoid overshooting nonnegative
-samples. Multi-epoch tables return NaN outside their time range.
-A single-epoch table is static at any
+samples.
+
+Multi-epoch tables return NaN outside their time range. A single-epoch table is static at any
 time, while the wavelength range remains bounded.
 `Star.wavelengths_nm` exposes the tabulated wavelength grid in nm without
 copying it. `Star.wavelength_range_nm` returns its minimum and maximum
@@ -159,23 +144,13 @@ planet = Planet(
 ```
 
 A single `Planet` instance carries `K` planets that share the same
-physical-model type -- every per-planet field
-(``Rp_Rearth``, model parameters)
+physical-model type, so every per-planet field
+(`Rp_Rearth`, model parameters)
 is an array of length `K`. This is the "per-Planet-type batching"
 convention; heterogeneous planets (different physical-model classes)
 go into `Scene.planets` as a tuple of `Planet` instances.
 
-`Scene.from_scenes` packs unbatched scenes into one batch, and `to_scenes`
-unpacks it. Every leaf of the result is a `jax.Array` in the active dtype
-(integers and booleans keep their kind). The `device` argument of both
-(and of `from_table`) says where those leaves live. The default, `None`,
-uses the JAX default device and leaves the arrays uncommitted, so a
-computation places them as it needs (a scene that was never packed comes
-back from `to_scenes` unchanged, with its arrays' own placement).
-`device="cpu"` commits the batch to the
-CPU device: a jitted computation follows its committed arguments, so it runs
-on the CPU, or raises when it also receives arrays committed to an
-accelerator. Pass a JAX device or sharding to commit the batch there.
+Scenes are batched and placed on devices with `Scene.from_scenes` and `to_scenes`; see [The scene](the_scene.md).
 
 `Scene.from_classical` takes masses in solar masses and orbital-element
 arrays in flattened scene order. It sorts the Jacobi chain by `a_AU` on
@@ -279,42 +254,7 @@ tilted = disk.photon_radiance(
 )
 ```
 
-`DensityDust` instead supplies a multiplier of the named profile, with
-`profile_id="grater-1999"` or `"exovista-parametric"`. Conversion requires
-`density_level(amplitude, profile, star=star, dist_pc=distance)`; its inverse
-is `surface_brightness_level(density, profile, calibration=template, ...)`.
-The face-on LOS integral at the calibration radius fixes the normalization.
-The default Vega V zero point is 3636 Jy, flat in frequency; `zero_point_jy`
-overrides it for another calibration. AB uses the hwoutils AB definition.
-
-A magnitude is a band quantity, so the calibration averages over a
-`calibration_band` (an `optixstuff.spectral.Band` centred on the passband
-center; construction checks it). The default for V is a top hat from 506 to
-594 nm, and the zero-magnitude photon density is its mean over that band. Which
-star enters depends on `luminosity_rule`:
-
-- The default `"band"` rule builds the host magnitude from the same flux that
-  divides the level, so the flux cancels: `density_level` does not read the
-  star, a star with no flux at 550 nm is no special case, and the level is
-  the same for any star. The rendered disk is that level times the star at
-  each wavelength.
-- The `"bolometric"` rule divides by the host flux in the band, so a point
-  sample on a spectral line would put the line into the level. The star is
-  averaged instead: `star.calibration_flux_density(band, time_d, dist_pc=...)`.
-  A smooth star uses an eight-point Gauss rule. A tabulated `Star` refuses, and
-  the mean comes from `Scene.sources`: build one quadrature per band of
-  `Scene.calibration_bands()`, `Quadrature.build((band,))`, and pass them with
-  the exposure's to `Resolution.build((quadrature, *calibration), *scene.spectral_tables())`.
-  `Sources.node_star()` then carries the band means, and
-  `density_level(..., star=sources.node_star())` reads them. The calibration is
-  at the scene epoch, as before. A passband other than V needs an explicit
-  `calibration_band` under this rule.
-
-Set the band on a parametric disk (`GraterDisk(..., calibration_band=Band(...))`).
-
-For retrievals on a real disk, fit `ExovistaParametricDisk` to the
-ExoVista data once, then use the parametric form in the inference
-loop.
+The brightness calibration of parametric disks has its own page: [Disk calibration](disk_calibration.md).
 
 ### Analytic exozodi
 
@@ -336,11 +276,9 @@ sky_frame, time_d)`, returning ph/s/m^2/nm/sr (the public method applies
 
 | Class | What it is |
 |---|---|
-| `AYOZodi` | AYO-convention defaults: fixed V-band magnitude × Leinert wavelength-dependent colour correction. Sightline-independent; the frame and time are ignored. |
+| `AYOZodi` | AYO-convention defaults: a fixed AB magnitude at a reference wavelength (550 nm by default) times the AYO Table 19 colour. Sightline-independent; the frame and time are ignored. |
 | `LeinertZodi` | Full Leinert+1998 position-dependent model: surface brightness varies with ecliptic latitude and solar longitude, which it derives from the frame's position and the time. Raises when the scene has no sky position. |
 | `PrecomputedZodi` | Wraps an externally computed photon-radiance array in per-steradian units (e.g. from EXOSIMS) for fast lookup. The frame and time are accepted but ignored. |
-
-Requires user-supplied zodiacal flux arrays and a configured system.
 
 ```python notest
 from skyscapes import AYOZodi, LeinertZodi, PrecomputedZodi

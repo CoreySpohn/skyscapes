@@ -53,7 +53,9 @@ plt.show()
 The inset shows one grain on the sightline: the scattering angle between the
 sunlight it receives and the light it sends to the observer. Passing several
 `grain_distance_AU` values marks several grains, each with its own sunlight ray,
-and `show=` keeps only the parts a figure needs.
+and `show=` keeps only the parts a figure needs. The angle $\beta$ in the inset is
+the illumination angle at the grain. It is not the ecliptic latitude, which
+this page writes as "latitude" in words and `ecl_lat` in code.
 
 ```{code-cell} ipython3
 fig, ax = plt.subplots(figsize=(5.2, 4.4), layout="constrained")
@@ -97,27 +99,39 @@ goes around the ecliptic once a year. The brightness follows it.
 
 ```{code-cell} ipython3
 days = jnp.arange(0.0, 365.25, 3.0)
-targets = {"on the ecliptic": (90.0, 23.44), "ecliptic latitude 53 deg": (0.0, 60.0)}
+targets = {"on the ecliptic": (90.0, 23.44), "off the ecliptic": (0.0, 60.0)}
+latitudes = {}
 
 fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.5), layout="constrained")
 for name, (ra, dec) in targets.items():
     sky = SkyFrame(10.0, ra_deg=ra, dec_deg=dec)
-    _, lon = ecliptic_pointing(sky.ra_deg, sky.dec_deg, sky.epoch, days)
+    lat, lon = jax.vmap(lambda d: ecliptic_pointing(sky.ra_deg, sky.dec_deg, sky.epoch, d))(days)
+    latitudes[name] = float(lat[0])
     radiance = jax.vmap(lambda d: zodi.photon_radiance(550.0, sky, d))(days)
-    axes[0].plot(days, jnp.abs(lon), label=name)
-    axes[1].plot(days, radiance, label=name)
+    label = f"{name} (latitude {latitudes[name]:.0f} deg)"
+    axes[0].plot(days, jnp.abs(lon), label=label)
+    axes[1].plot(days, radiance, label=label)
 axes[0].set_xlabel("Time [days]")
 axes[0].set_ylabel("Longitude difference [deg]")
 axes[1].set_xlabel("Time [days]")
 axes[1].set_ylabel("Radiance at 550 nm [ph/s/m$^2$/nm/sr]")
-axes[1].legend()
+axes[1].legend(loc="center right")
 plt.show()
 ```
 
-Both targets reach a longitude difference near zero once a year, but only the
-target on the ecliptic is then close to the Sun on the sky, and only it shows a
-radiance spike. At the other target the Sun passes 53 degrees to the side, which is
-why the longitude difference alone is not the angle between the Sun and the target.
+Both targets reach a longitude difference near zero once a year, but the radiance
+curves differ. The target off the ecliptic stays dim and nearly flat all year. The target on
+the ecliptic brightens steeply as the Sun approaches, falls into a dip at the moment
+of closest approach (day 117 in the left panel), and rises to a second peak on the
+far side, so the curve has two maxima with a notch between them.
+
+The notch is not noise. Close to the Sun the Leinert table is not defined, and
+the `zodi` library fills those cells and clamps the lookup to the filled values (see
+[Near the Sun](#near-the-sun)), so the radiance is flat there instead of rising
+without limit. Only the ecliptic target gets close enough to the Sun on the sky to
+reach those cells. At the other target the Sun always passes to one side, at an
+angular distance set by the latitude, which is why the longitude difference alone is
+not the angle between the Sun and the target.
 
 ## The solar elongation is not the Leinert input
 
@@ -162,7 +176,8 @@ degrees as the right ascension requires, so each target has zero latitude.
 ## Near the Sun
 
 Cells close to the Sun and pointings outside the table are clamped by the `zodi`
-library to its filled table. The radiance stays finite there, so whether a target
+library to its filled table. The radiance stays finite there, and it is flat across
+the filled cells, which produces the notch in the ecliptic curve above. So whether a target
 can be observed is a question for the telescope's keep-out geometry, not for the
 zodi model.
 

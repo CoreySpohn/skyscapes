@@ -44,10 +44,12 @@ hwostyle.use("light")
 ## The Earth-like planet
 
 The star is a solar blackbody. The planet is a one-Earth-radius Lambert sphere with
-geometric albedo 0.3, on a nearly circular orbit tilted 60 degrees from face-on.
-Every orbital angle other than the inclination is zero. The ascending node sits at
-position angle $\Omega$, so the line of nodes runs north and south, and the planet
-starts at the node.
+geometric albedo 0.3 (close to the Earth's), on a nearly circular orbit tilted 60 degrees from face-on.
+Every orbital angle other than the inclination is zero, so the planet starts at
+its ascending node. The eccentricity is the Earth's, a nearly circular orbit, and
+the inclination is a middling tilt that gives a visible phase swing. The
+[conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html)
+places the node.
 
 ```{code-cell} ipython3
 star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
@@ -84,21 +86,28 @@ print(xy.shape)
 
 {meth}`skyscapes.Scene.positions` returns the planet's offset from the star as
 `(east, north)` in arcsec, one row per axis, then one per planet, then one per time.
-The orbit seen on the sky is an ellipse, because the planet's circle is tilted.
+The orbit seen on the sky is an ellipse, because the planet's circle is tilted. Each
+dot below is one observing epoch, colored by its time.
 
 ```{code-cell} ipython3
-fig, ax = plt.subplots(figsize=(4.6, 4.6), layout="constrained")
+fig, ax = plt.subplots(figsize=(5.4, 4.6), layout="constrained")
 viz.plot_system(scene, 0.0, ax=ax, track_time_d=times)
-ax.scatter(*xy[:, 0], c=times, s=14, zorder=3)
+dots = ax.scatter(*xy[:, 0], c=times, s=14, zorder=3)
+fig.colorbar(dots, ax=ax, label="Time [days]")
 plt.show()
 ```
 
-The dots are the observing epochs, colored by time.
-
 ## How far from the star, and at what angle
 
-Two numbers locate the planet for a coronagraph: its angular separation from the
-star, and the position angle of that offset, measured from north through east.
+Two numbers locate the planet for a coronagraph. The angular separation is its
+distance from the star on the sky. The position angle is the direction of that
+offset, measured from north through east, as drawn on the
+[orbix conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html).
+
+{meth}`skyscapes.Scene.position_angles` gives the position angle.
+{meth}`skyscapes.Scene.alpha_dMag` returns two quantities per planet and time: the
+separation `alpha` in arcsec and `dMag`, the planet-star magnitude difference at a
+chosen wavelength. Here only the separation is needed.
 
 ```{code-cell} ipython3
 separation, _ = scene.alpha_dMag(times)
@@ -117,7 +126,9 @@ plt.show()
 
 The planet shines by reflected starlight, so how much of its lit face the observer
 sees decides its flux. That is the phase angle, zero when the planet is behind the
-star. The ephemeris holds it directly.
+star and fully lit. It comes from the ephemeris, the orbit solved at the requested
+times. Bodies on the ephemeris are numbered with the star as body 0, so
+`phase_angle_rad(index, 0)` is the phase angle of each planet seen from the star.
 
 ```{code-cell} ipython3
 ephemeris = scene.ephemeris(times)
@@ -139,25 +150,29 @@ degrees and an edge-on one would sweep it through the full range.
 
 Now the physical model does its job. {meth}`skyscapes.Scene.contrasts` takes the
 phase angle and the star-planet distance from the orbit, hands them to each
-planet's model, and returns the planet-to-star flux ratio.
+planet's model, and returns the planet-to-star flux ratio. The left panel plots it
+against time. The right panel plots it against separation, the view a coronagraph
+cares about, with each epoch colored by its phase angle.
 
 ```{code-cell} ipython3
 contrast = scene.contrasts(550.0, times)
 
-fig, axes = plt.subplots(1, 2, figsize=(9, 3.4), layout="constrained")
+fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), layout="constrained")
 axes[0].plot(times, contrast[0])
 axes[0].set_xlabel("Time [days]")
 axes[0].set_ylabel("Contrast at 550 nm")
-axes[1].plot(separation[0] * 1e3, contrast[0])
+points = axes[1].scatter(separation[0] * 1e3, contrast[0], c=phase[0], s=14)
+fig.colorbar(points, ax=axes[1], label="Phase angle [deg]")
 axes[1].set_xlabel("Separation [mas]")
 axes[1].set_ylabel("Contrast at 550 nm")
 plt.show()
 ```
 
-The right panel is the view a coronagraph cares about, contrast against
-separation. The curve is a loop, not a line: the planet crosses each separation
-twice a year, once approaching full phase and once receding from it, and the
-contrast differs between the two crossings.
+Contrast is not a function of separation alone. A given separation is reached on
+the near half of the orbit, where the phase angle is below 90 degrees and the planet
+is gibbous and bright, and on the far half, where it is a crescent and faint. Those
+are the upper and lower branches of the right panel, and the orbit traces each of
+them twice in a year.
 
 ## Planet flux as a photon rate
 
@@ -177,10 +192,14 @@ to rounding.
 ## Adding a second planet
 
 A second, outer planet joins the scene through a second `Planet` entry. Let's add
-a Jupiter-like planet with a larger radius and albedo, at 5.2 AU. It moves slowly,
-so over one year it covers only a short arc and its contrast barely changes.
+a planet with Jupiter's radius, 11.2 Earth radii, and a higher albedo, at 5.2 AU. Its
+mean anomaly of one radian places it away from the node, and it moves slowly, so over
+one year it covers only a short arc and its contrast barely changes. Both panels
+below use one color and one name per planet.
 
 ```{code-cell} ipython3
+import eyepiece as ep
+
 jupiter = Planet(
     Rp_Rearth=jnp.array([11.2]),
     physical_model=LambertianPhysicalModel(Ag=jnp.array([0.5])),
@@ -198,12 +217,16 @@ two_planets = Scene.from_classical(
     w_rad=jnp.array([0.0, 0.0]),
     M0_rad=jnp.array([0.0, 1.0]),
 )
+names = ["Earth-like", "Jupiter-like"]
+styles = ep.style.SourceStyles(["star", *names])
 
 fig, axes = plt.subplots(1, 2, figsize=(10, 4.4), layout="constrained")
-viz.plot_system(two_planets, 0.0, ax=axes[0], track_time_d=times)
+viz.plot_system(
+    two_planets, 0.0, ax=axes[0], track_time_d=times, styles=styles, planet_labels=names
+)
 contrasts = two_planets.contrasts(550.0, times)
-axes[1].semilogy(times, contrasts[0], label="Earth-like")
-axes[1].semilogy(times, contrasts[1], label="Jupiter-like")
+for k, name in enumerate(names):
+    axes[1].semilogy(times, contrasts[k], color=styles[name]["color"], label=name)
 axes[1].set_xlabel("Time [days]")
 axes[1].set_ylabel("Contrast at 550 nm")
 axes[1].legend()
@@ -212,6 +235,13 @@ plt.show()
 
 Every method keeps the planets on an axis of their own, in the order they were
 given to the scene, so `contrasts[1]` is the Jupiter-like planet.
+
+## What you built
+
+- A scene from a star and a planet, read for positions, separation, position angle,
+  phase angle, contrast and photon flux over a season.
+- The reason contrast is not a function of separation alone.
+- A second planet added through a second `Planet` entry.
 
 ## Where to go next
 

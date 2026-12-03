@@ -2,8 +2,8 @@
 
 A tabulated stellar spectrum is rough: a PHOENIX table has more lines in a
 band than any affordable number of wavelength nodes, so reading it at the
-nodes misses its band integral by up to ten percent, and more nodes do not
-converge. Splitting the band at every knot is exact but costs a set of nodes
+nodes misses its band integral by an amount that depends on the table and the
+band, and more nodes do not converge. Splitting the band at every knot is exact but costs a set of nodes
 per knot. `Scene.sources` keeps the nodes of the band rule and changes the
 number read at each one instead.
 
@@ -15,6 +15,7 @@ $$\bar\phi_k = \frac{1}{w_k} \int \phi(\lambda)\, \ell_k(\lambda)\, d\lambda .$$
 Summed with the weights and a response $R$ at the nodes, these values give the
 integral of $\phi R$ over the piece: exactly in $\phi$, however rough, and
 exactly for any $R$ that is a polynomial of degree below the number of nodes.
+
 A table is linear in its values through its own interpolant, so $\bar\phi$ is a
 fixed matrix applied to the table values. The matrix depends on the nodes and
 on the table's knots, never on a value, so it is built once on the host
@@ -77,7 +78,9 @@ Each source then has its own node method:
 `local_zodi`, and the star's scale. `Sources.contrast` is `planets / star`, the
 star-weighted node contrast. It is a transport quantity: multiplied by the
 node-effective star it returns the planet's node flux, which a route that
-takes a contrast needs, but it is not a physical contrast to plot. For a disk
+takes a contrast needs, but it is not a physical contrast to plot.
+
+For a disk
 defined relative to the star, `Sources.node_star(w, q)` returns the star at one
 node, and `Sources.node_star()` the star at every node, to pass as `star=` to
 `Scene.photon_radiance` or `Scene.photon_radiance_at`; the disk then carries the

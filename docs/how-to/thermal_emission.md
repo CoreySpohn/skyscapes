@@ -47,8 +47,9 @@ flux_jy = model.flux_density_jy(
 tb = model.brightness_temperature()  # shape (K, n_nu), on model.nu_grid
 ```
 
-The 11 micron window sees the 286 K ground, the 15 micron CO2 band sees the
-cold tropopause near 216 K, and the 9.6 micron ozone band sits in between.
+The 11 micron window sees the warm ground, the 15 micron CO2 band sees the
+cold tropopause, and the 9.6 micron ozone band sits in between. Plot `tb`
+against the wavelength grid to read those temperatures off the model.
 
 ## Collision-induced absorption
 
@@ -73,6 +74,7 @@ mass-mixing-ratio profile, converted as `VMR = MMR * mean_molecular_weight /
 molmass`; a `cia_vmr` entry cannot override that profile. Missing partners
 raise an error. The mean molecular weight [u] is constant across layers and
 planets and defaults to dry air; set it for a different bulk composition.
+
 HITRAN supplies coefficients in cm^5 molecule^-2. The loader converts them
 on the host to nm^5 molecule^-2 before building the table. In either precision,
 `coefficient_matrix_nm5` returns these nanometer-based coefficients. CIA uses
@@ -103,6 +105,7 @@ with zero absorption outside tabulated spectral blocks. Negative experimental
 baseline samples are floored at zero before interpolation. Temperatures outside
 a band's tabulated range use its nearest endpoint. This avoids ExoJAX
 `OpaCIA`'s next-bin spectral lookup and preserves positive tabulated values.
+
 Blocks overlapping by at least half the narrower spectral interval are treated
 as measurements of the same band. At repeated temperatures, later measurements
 replace earlier ones only within their own coverage; adjacent bands remain

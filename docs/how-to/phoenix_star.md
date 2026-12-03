@@ -57,8 +57,8 @@ luminosity instead of a radius and distance.
 
 Between nodes the loader interpolates log flux linearly in Teff and in `logg`,
 and a parameter that sits on a node returns that node unchanged. Linear
-interpolation in flux itself would lift the midpoint of a 100 K step by about
-3 percent at 100 to 300 nm and under 0.2 percent in the infrared, because the
+interpolation in flux itself would lift the midpoint of a temperature step by a few
+percent in the ultraviolet and far less in the infrared, because the
 ultraviolet flux changes exponentially with temperature. A `logg` outside the
 range tabulated for the node file (the range is narrower for hot and for cool
 nodes) raises `ValueError`.

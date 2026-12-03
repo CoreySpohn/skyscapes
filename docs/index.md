@@ -11,7 +11,8 @@ exposure-time calculator. Generators such as
 [ExoVista](https://github.com/nasa/ExoVista) feed into skyscapes through
 {func}`skyscapes.from_exovista`.
 
-A Sun-like star at 10 pc with an Earth-like planet at 1 AU:
+A Sun-like star at 10 pc with an Earth-like planet at 1 AU, asked for its contrast
+at three times:
 
 ```python
 import jax.numpy as jnp
@@ -34,15 +35,21 @@ scene = Scene.from_classical(
     w_rad=0.0,
     M0_rad=0.0,
 )
-print(scene.contrasts(550.0, jnp.array([0.0, 90.0, 180.0])))
+times_d = jnp.array([0.0, 90.0, 180.0])  # days from the scene epoch
+contrast = scene.contrasts(550.0, times_d)  # planet-to-star flux ratio at 550 nm
+print(contrast.shape, contrast)
 ```
+
+The result has one row per planet and one column per time, so the shape is
+`(1, 3)`: the planet's contrast changes as it moves around its tilted orbit.
 
 ## Where to go next
 
 - New here: [build a scene one piece at a time](tutorials/first_scene.md), then
   [follow a system over an observing season](tutorials/system_through_time.md).
-- Doing a task: the [how-to guides](how-to/band_contrasts.md) cover band contrasts,
-  ExoVista files, populations, habitable zones, PHOENIX stars and thermal emission.
+- Doing a task: the [how-to guides](how-to/add_a_disk.md) cover disks, zodiacal light,
+  ExoVista files, band contrasts, populations, habitable zones, PHOENIX stars and
+  thermal emission.
 - Understanding the model: start with [what a scene holds](explanation/the_scene.md).
 - Looking something up: the [API reference](autoapi/index).
 
@@ -68,6 +75,8 @@ tutorials/system_through_time
 :caption: How-to
 :hidden:
 
+how-to/add_a_disk
+how-to/add_zodi_and_sky_position
 how-to/load_exovista
 how-to/band_contrasts
 how-to/draw_a_population
@@ -84,12 +93,20 @@ how-to/thermal_emission
 explanation/the_scene
 explanation/source_models
 explanation/physical_models
-explanation/flux_scale
-explanation/band_integrals
 explanation/scene_geometry
 explanation/local_zodi_geometry
 explanation/field_sources
 explanation/exovista
+explanation/flux_scale
+explanation/disk_calibration
+explanation/band_integrals
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Reference
+:hidden:
+
 migration
 ```
 

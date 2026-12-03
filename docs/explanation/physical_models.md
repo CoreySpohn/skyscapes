@@ -187,8 +187,6 @@ the interpolation. `from_exovista` uses this model for legacy files
 under `planet_spectra="auto"`, or for any supported layout when
 `planet_spectra="phase"` is explicitly selected.
 
-Requires a user-supplied contrast grid.
-
 ```python notest
 import jax.numpy as jnp
 import numpy as np
@@ -269,8 +267,8 @@ explicit phase-only approximation.
 
 Full ExoJax 2-stream radiative transfer. Computes reflectivity from
 first principles given molecular mass mixing ratios (H2O, CO2, CH4,
-O2, O3, ...). The full constructor exposes a lot of knobs; the
-ergonomic entry point is `ExoJaxPhysicalModel.from_default_setup`:
+O2, O3, ...). The full constructor has many arguments; the
+usual entry point is `ExoJaxPhysicalModel.from_default_setup`:
 
 Building HITRAN line-opacity engines requires float64 and locally configured
 line lists. A model using only tabulated cross sections supports either
@@ -321,11 +319,12 @@ Thus `N = ceil(resolving_power * ln(nu_max / nu_min))`, rounded up to even
 because ExoJAX premodit requires an even point count. The logarithmic sampling
 follows [Kawahara et al. (2022), ApJS 258, 31, Section 2.1.2](https://arxiv.org/abs/2105.14782);
 see also the [ExoJAX grid documentation](https://secondearths.sakura.ne.jp/exojax/exojax/exojax.utils.html#exojax.utils.grids.wavenumber_grid).
-Over 400-1000 nm the default uses 137444 points; a 2000-point grid would
-give only $R_{\rm grid} \simeq 2200$.
+Over 400-1000 nm the default uses about $1.4\times10^5$ points; a 2000-point grid
+would give only $R_{\rm grid} \simeq 2200$ (the same formula, $N / \ln(\nu_{\max}/\nu_{\min})$).
 
-Measured Earth-modern R=140-binned minimum/continuum ratios illustrate the
-sampling error (smaller ratios mean deeper absorption):
+R=140-binned minimum/continuum ratios for an Earth-modern atmosphere, measured
+with ExoJAX at each grid resolving power, illustrate the sampling error (smaller
+ratios mean deeper absorption):
 
 | Band | Grid resolving power | Minimum/continuum |
 |---|---:|---:|
@@ -363,10 +362,8 @@ evaluate within the configured range for physical band predictions.
 ### `PrecomputedPhysicalModel`
 
 Wraps an ExoJax model's full per-planet reflectivity grid as a fast
-lookup. Once you've built the underlying `ExoJaxPhysicalModel`,
+lookup. Once the underlying `ExoJaxPhysicalModel` is built,
 freeze it for inner-loop reuse:
-
-Requires a configured radiative-transfer model and its opacity data.
 
 ```python notest
 from skyscapes.physical_model import ExoJaxPhysicalModel, PrecomputedPhysicalModel
@@ -384,29 +381,27 @@ contrast = cached.contrast(
 )
 ```
 
-`from_physical_model` currently supports `ExoJaxPhysicalModel` (the
+`from_physical_model` accepts an `ExoJaxPhysicalModel` (the
 classmethod calls the model's public `reflectivity()`).
 The cache can also be persisted to disk via `.save(path)` and reloaded
 via `PrecomputedPhysicalModel.load(path)`.
 
-**Use for**: any time you need the same physical model in a hot inner
-loop (forward simulation, MCMC sampling, multi-target evaluation).
+**Use for**: any time you need the same physical model repeatedly
+(forward simulation, MCMC sampling, multi-target evaluation).
 
-## Performance budget
+## Cost per call
 
-Approximate cost per planet per wavelength on GPU:
+The models differ by orders of magnitude in cost per planet and wavelength, and the
+ExoJAX figure depends on the spectral grid and hardware. In order from cheapest:
 
-These illustrative timings depend on the spectral grid and hardware; they
-are not benchmarks for the default ExoJAX sampling at `resolving_power=1.5e5`.
+- `LambertianPhysicalModel` is closed form.
+- `GridPhysicalModel` is one 2-D interpolation lookup.
+- `PrecomputedPhysicalModel` is a 1-D interpolation of a stored reflectivity.
+- `ExoJaxPhysicalModel` runs a full 2-stream radiative transfer, and is by far the slowest.
 
-| Physical model | Per-call cost |
-|---|---|
-| `LambertianPhysicalModel` | ~0.01 ms |
-| `GridPhysicalModel` | ~0.05 ms (interp lookup) |
-| `PrecomputedPhysicalModel` | ~0.15 ms (1-D interp) |
-| `ExoJaxPhysicalModel` | ~13 ms (full 2-stream RT) |
+Time your own setup before relying on a number.
 
-`PrecomputedPhysicalModel` is the right tool for inner loops where you
+`PrecomputedPhysicalModel` is the right tool for inner loops that
 need ExoJax-quality physics without repeated radiative transfer.
 Pre-compute once at simulation setup, then use the cached version for
 all subsequent calls.
@@ -417,8 +412,6 @@ Use a scalar wavelength per call for the common `(K, T)` interface.
 For an IFS-style spectral cube, map over wavelengths to obtain shape
 `(W, K, T)`. The time-aware hook works with both phase-dependent and
 time-series models:
-
-Requires a configured physical model with the desired wavelength coverage.
 
 ```python notest
 import jax
@@ -442,5 +435,4 @@ the requested output wavelengths then add interpolation cost.
 
 ## See also
 
-- [Source models](source_models.md) -- `Planet` and the rest of the
-  scene hierarchy
+- [Source models](source_models.md): `Planet` and the rest of the scene hierarchy

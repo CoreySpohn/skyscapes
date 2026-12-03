@@ -36,8 +36,6 @@ disk scale, so the set is not jointly linear; the planet scales and the disk
 scale together are linear at a fixed star scale. A planet scale is exactly
 degenerate with its radius squared and albedo, and a parametric disk's scale
 with `amplitude.level`. A star scale and a planet scale are correlated, not
-degenerate, because the leakage fixes the first. The leaves are checked finite
-and not positive, since a detection test profiles a signed amplitude; a fit that
-must keep a scale positive gives it a positive law.
-
-A stored scene table written before the leaf existed reads as ones.
+degenerate, because the leakage fixes the first. The leaves are checked only for finiteness, not sign, since a detection test
+profiles a signed amplitude; a fit that must keep a scale positive gives it a
+positive law.

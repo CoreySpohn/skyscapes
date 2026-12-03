@@ -120,6 +120,11 @@ the observer's side of the sky plane.
 resampling an oriented Image to a north-up display grid. Bare arrays are
 already north-up radiance and need an explicit pixel scale.
 
+Photon radiance is a surface brightness: photons per second, per square metre of
+aperture, per nanometre, per steradian of sky. It does not depend on the distance to
+the disk. Multiplying a pixel's radiance by the pixel's solid angle gives the photon
+flux density that pixel delivers, which is what `image.integrated()` returns.
+
 The ExoVista header's midplane angles convert to this convention as described on
 the [ExoVista page](exovista.md).
 
@@ -278,6 +283,32 @@ def draw(fig, k):
 
 animation = ep.animate(fig, draw, len(frames), fps=4)
 HTML(animation.jshtml(dpi=70))
+```
+
+The animation is twelve frames of the two-panel view. The left panel tilts the
+disk midplane and the grain with its rays from nearly face-on to nearly edge-on, and
+the right panel shows the disk image narrowing from a round ring to a thin
+ellipse. The still below shows three of the frames side by side, on the shared color scale
+of the animation, whose colorbar gives the disk radiance.
+
+```{code-cell} ipython3
+picks = [0, 5, 11]
+fig, axes = plt.subplots(1, 3, figsize=(10, 3.6), layout="constrained")
+for ax, k in zip(axes, picks, strict=True):
+    viz.plot_disk_radiance(
+        frames[k],
+        vmax=max(float(frame.max()) for frame in frames),
+        pixel_scale_arcsec=grid.step,
+        incl_deg=float(inclinations[k]),
+        position_angle_deg=60.0,
+        dist_pc=10.0,
+        radii_AU=(1.5, 5.0),
+        grain_radius_AU=3.0,
+        colorbar=False,
+        ax=ax,
+    )
+    ax.set_title(f"inclination {float(inclinations[k]):.0f} deg")
+plt.show()
 ```
 
 The color scale is pinned to the brightest frame and kept for every
