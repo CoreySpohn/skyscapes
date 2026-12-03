@@ -117,7 +117,7 @@ targets = {"on the ecliptic": (90.0, 23.44), "off the ecliptic": (0.0, 60.0)}
 latitudes = {}
 closest_day = {}
 
-fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.5), layout="constrained")
+fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.2), layout="constrained")
 for name, (ra, dec) in targets.items():
     sky = SkyFrame(10.0, ra_deg=ra, dec_deg=dec)
     lat, lon = jax.vmap(lambda d: ecliptic_pointing(sky.ra_deg, sky.dec_deg, sky.epoch, d))(days)
@@ -131,7 +131,7 @@ axes[0].set_xlabel("Time [d]")
 axes[0].set_ylabel(r"$|\Delta\lambda_\mathrm{ecl}|$ [deg]")
 axes[1].set_xlabel("Time [d]")
 axes[1].set_ylabel("Radiance at 550 nm\n" r"[$10^{10}$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]")
-axes[1].legend(loc="upper left", bbox_to_anchor=(0.0, -0.2), frameon=False)
+fig.legend(*axes[1].get_legend_handles_labels(), loc="outside lower center", ncol=2, frameon=False)
 plt.show()
 print(f"day of the smallest longitude difference, on the ecliptic: {closest_day['on the ecliptic']:.0f}")
 ```

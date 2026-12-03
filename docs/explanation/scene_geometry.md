@@ -217,7 +217,7 @@ angles on their own before placing the grain in a disk.
 
 ```{code-cell} ipython3
 incl = np.radians(60.0)
-fig, ax = plt.subplots(figsize=(4.2, 3.6), layout="constrained")
+fig, ax = plt.subplots(figsize=(4.2, 2.2), layout="constrained")
 viz.plot_scattering_angle([-np.sin(incl), np.cos(incl)], [-1.0, 0.0], ax=ax);
 ```
 
@@ -350,7 +350,7 @@ that introduces the grain on its own can restyle it with the same code
 as the inset it later becomes.
 
 ```{code-cell} ipython3
-fig, ax = plt.subplots(figsize=(4.2, 3.6), layout="constrained")
+fig, ax = plt.subplots(figsize=(4.2, 2.3), layout="constrained")
 viz.plot_scattering_angle(
     [-np.sin(incl), np.cos(incl)],
     [-1.0, 0.0],

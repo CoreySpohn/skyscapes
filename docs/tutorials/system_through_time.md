@@ -106,10 +106,12 @@ Each dot below is one observing epoch, colored by its time.
 planet_styles = ep.style.SourceStyles(["Earth-like"])
 styles = {"star": {"color": ep.style.role("star")}, "Earth-like": planet_styles["Earth-like"]}
 
-fig, ax = plt.subplots(figsize=(5.4, 4.6), layout="constrained")
+fig, ax = plt.subplots(figsize=(4.4, 4.2), layout="constrained")
 viz.plot_system(
     scene, 0.0, ax=ax, track_time_d=times, styles=styles, planet_labels=["Earth-like"]
 )
+ax.set_xlim(0.09, -0.09)
+ax.set_ylim(-0.13, 0.13)
 dots = ax.scatter(*xy[:, 0], c=times, s=14, zorder=3)
 fig.colorbar(dots, ax=ax, label="Time [d]")
 ax.set_xlabel("East offset [arcsec]")
@@ -388,10 +390,14 @@ print(f"Jupiter-like scene contrast: {contrasts[1].min():.1e} to {contrasts[1].m
 print(f"Jupiter-like peak over Earth-like peak: {contrasts[1].max() / contrasts[0].max():.1f}")
 print(f"Jupiter-like period: {period_yr:.1f} yr")
 
-fig, axes = plt.subplots(1, 2, figsize=(10, 4.4), layout="constrained")
+fig, axes = plt.subplots(
+    1, 2, figsize=(10, 4.0), layout="constrained", gridspec_kw={"width_ratios": [1, 1.3]}
+)
 viz.plot_system(
     two_planets, 0.0, ax=axes[0], track_time_d=times, styles=styles, planet_labels=names
 )
+axes[0].set_xlim(0.29, -0.09)
+axes[0].set_ylim(-0.14, 0.28)
 axes[0].set_xlabel("East offset [arcsec]")
 axes[0].set_ylabel("North offset [arcsec]")
 for k, name in enumerate(names):
