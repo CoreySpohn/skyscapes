@@ -174,25 +174,36 @@ densities with `optixstuff.spectral.Quadrature` (see
 ## The hierarchy
 
 ```mermaid
-flowchart TB
+flowchart LR
     APM[AbstractPhysicalModel]
-    LPM[LambertianPhysicalModel]
-    GPM[GridPhysicalModel]
-    TPM[TimeSeriesPhysicalModel]
-    EXO[ExoJaxPhysicalModel]
-    PPM[PrecomputedPhysicalModel]
-    BB[BlackbodyPhysicalModel]
-    EM[ExoJaxEmissionModel]
-    SUM[SumPhysicalModel]
 
-    APM --> LPM
-    APM --> GPM
-    APM --> TPM
-    APM --> EXO
-    APM --> PPM
-    APM --> BB
-    APM --> EM
-    APM --> SUM
+    subgraph closed ["Closed form"]
+        direction TB
+        LPM[LambertianPhysicalModel]
+        BB[BlackbodyPhysicalModel]
+    end
+
+    subgraph table ["Tabulated"]
+        direction TB
+        GPM[GridPhysicalModel]
+        TPM[TimeSeriesPhysicalModel]
+        PPM[PrecomputedPhysicalModel]
+    end
+
+    subgraph rt ["Radiative transfer"]
+        direction TB
+        EXO[ExoJaxPhysicalModel]
+        EM[ExoJaxEmissionModel]
+    end
+
+    subgraph comb ["Combination"]
+        SUM[SumPhysicalModel]
+    end
+
+    APM --> closed
+    APM --> table
+    APM --> rt
+    APM --> comb
 ```
 
 ## Variants and when to use them
