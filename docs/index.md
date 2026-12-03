@@ -11,8 +11,9 @@ exposure-time calculator. Generators such as
 [ExoVista](https://github.com/nasa/ExoVista) feed into skyscapes through
 {func}`skyscapes.from_exovista`.
 
-A Sun-like star at 10 pc with an Earth-like planet at 1 AU, asked for its contrast
-at three times:
+Orbits say where a planet is; a scene says how bright it is there. The
+smallest useful question is the contrast of an Earth twin around a Sun-like
+star at 10 pc, asked at three times:
 
 ```python
 import jax.numpy as jnp
@@ -37,11 +38,18 @@ scene = Scene.from_classical(
 )
 times_d = jnp.array([0.0, 90.0, 180.0])  # days from the scene epoch
 contrast = scene.contrasts(550.0, times_d)  # planet-to-star flux ratio at 550 nm
-print(contrast.shape, contrast)
+assert contrast.shape == (1, 3)  # one row per planet, one column per time
+print(contrast)
 ```
 
-The result has one row per planet and one column per time, so the shape is
-`(1, 3)`: the planet's contrast changes as it moves around its tilted orbit.
+The planet's contrast changes from one time to the next because it moves
+around its tilted orbit and changes phase. Two back-of-envelope numbers
+bracket it. The separation is about the semi-major axis in AU divided by the
+distance in parsecs, here 0.1 arcsec. The contrast is at most about the
+geometric albedo times the squared ratio of planet radius to orbital radius,
+about five ten-billionths here. The
+[first scene tutorial](tutorials/first_scene.md) computes both from the
+library and compares them with the printout.
 
 ## Where to go next
 
