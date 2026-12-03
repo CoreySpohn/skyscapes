@@ -1,45 +1,214 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+  display_name: Python 3
+mystnb:
+  execution_mode: force
+---
+
 # Disk calibration
 
-A parametric disk is described by a density profile and a scattering law.
-To say how bright it is, skyscapes needs one more thing: a calibration that
-turns a requested brightness level into a dust amplitude, and back. This page
-explains that calibration for `skyscapes.disk.GraterDisk` and
-`skyscapes.disk.ExovistaParametricDisk`. The disk classes themselves are
-described in [Source models](source_models.md#disks).
+How bright is an exozodiacal disk? A disk drawn from a density profile and a
+scattering law has a shape but no brightness until the density is multiplied by an
+amplitude. Stating that amplitude as a dust density would be unhelpful, because no
+observer measures a dust density. Observers state a brightness, in magnitudes per
+square arcsecond, and a disk that is "three zodis" bright should look the same
+brightness around any star at the same distance in stellar insolation. The
+calibration is the step that turns a requested brightness level into a dust amplitude
+and back. This page works through it for `skyscapes.disk.GraterDisk` and
+`skyscapes.disk.ExovistaParametricDisk`. The disk classes themselves are described in
+[Source models](source_models.md#disks).
 
-A `zodi.SurfaceBrightnessDust` amplitude states the brightness directly. `zodi.DensityDust` instead supplies a multiplier of the named profile, with
-`profile_id="grater-1999"` or `"exovista-parametric"`. Conversion requires
-`density_level(amplitude, profile, star=star, dist_pc=distance)`; its inverse
-is `surface_brightness_level(density, profile, calibration=template, ...)`.
-The face-on LOS integral at the calibration radius fixes the normalization.
-The default Vega V zero point is 3636 Jy, flat in frequency; `zero_point_jy`
-overrides it for another calibration. AB uses the hwoutils AB definition.
+## One level, read back as a surface brightness
 
-A magnitude is a band quantity, so the calibration averages over a
-`calibration_band` (an `optixstuff.spectral.Band` centred on the passband
-center; construction checks it). The default for V is a top hat from 506 to
-594 nm, and the zero-magnitude photon density is its mean over that band. Which
-star enters depends on `luminosity_rule`:
+Let's calibrate a Grater disk at a level of three zodis and measure what it does on
+the sky. A `zodi.SurfaceBrightnessDust` amplitude states the level, in zodis, and the
+radius at which that level applies. One zodi is the Stark et al. (2014) convention:
+22 magnitudes per square arcsecond in V at 1 AU around the Sun.
 
-- The default `"band"` rule builds the host magnitude from the same flux that
-  divides the level, so the flux cancels: `density_level` does not read the
-  star, a star with no flux at 550 nm is no special case, and the level is
-  the same for any star. The rendered disk is that level times the star at
-  each wavelength.
-- The `"bolometric"` rule divides by the host flux in the band, so a point
-  sample on a spectral line would put the line into the level. The star is
-  averaged instead: `star.calibration_flux_density(band, time_d, dist_pc=...)`.
-  A smooth star uses an eight-point Gauss rule. A tabulated `Star` refuses, and
-  the mean comes from `Scene.sources`: build one quadrature per band of
-  `Scene.calibration_bands()`, `Quadrature.build((band,))`, and pass them with
-  the exposure's to `Resolution.build((quadrature, *calibration), *scene.spectral_tables())`.
-  `Sources.node_star()` then carries the band means, and
-  `density_level(..., star=sources.node_star())` reads them. The calibration is
-  at the scene epoch. A passband other than V needs an explicit
-  `calibration_band` under this rule.
+```{code-cell} ipython3
+import hwostyle
+import jax
+import jax.numpy as jnp
+import matplotlib.pyplot as plt
+import numpy as np
+import skyscapes
+from hwoutils.constants import arcsec2rad
+from optixstuff.grids import PixelGrid, SkyOrientation
+from zodi import SurfaceBrightnessDust
 
-Set the band on a parametric disk (`GraterDisk(..., calibration_band=Band(...))`).
+from skyscapes.disk import GraterDisk
+from skyscapes.disk.amplitude import (
+    default_calibration_band,
+    zero_magnitude_photon_flux_density,
+)
+from skyscapes.physical_model import LambertianPhysicalModel
+from skyscapes.scene import BlackbodyStar, Planet
 
-For retrievals on a real disk, fit `ExovistaParametricDisk` to the
-ExoVista data once, then use the parametric form in the inference
-loop.
+jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
+
+star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
+planet = Planet(jnp.ones(1), LambertianPhysicalModel(jnp.array([0.3])))
+
+
+def face_on_scene(level):
+    disk = GraterDisk(
+        sma_AU=jnp.array(3.0),
+        alpha_in=jnp.array(5.0),
+        alpha_out=jnp.array(-3.0),
+        ksi0_AU=jnp.array(0.1),
+        gamma=jnp.array(2.0),
+        beta=jnp.array(1.0),
+        rmin_AU=jnp.array(1.5),
+        rmax_AU=jnp.array(5.0),
+        wavelengths_nm=jnp.array([400.0, 1000.0]),
+        g_HG_grid=jnp.array([0.4, 0.4]),
+        Ag_grid=jnp.array([0.3, 0.3]),
+        amplitude=SurfaceBrightnessDust(level=level, reference_radius_au=3.0),
+        n_slices_los=41,
+    )
+    return skyscapes.Scene.from_classical(
+        star,
+        planet,
+        star_mass_Msun=1.0,
+        planet_mass_Msun=3e-6,
+        dist_pc=10.0,
+        a_AU=jnp.array([1.0]),
+        e=jnp.array([0.0]),
+        i_rad=jnp.array([0.0]),
+        W_rad=jnp.array([0.0]),
+        w_rad=jnp.array([0.0]),
+        M0_rad=jnp.array([0.0]),
+        disk=disk,
+    )
+
+
+# A strip of pixels from the star out to 3 AU = 0.3 arcsec at 10 pc.
+grid = PixelGrid.regular((61, 61), 0.01, "arcsec", orientation=SkyOrientation(0.0))
+amplitude = face_on_scene(3.0).disk.amplitude
+band = default_calibration_band(amplitude.passband)
+zero_point = zero_magnitude_photon_flux_density(amplitude.passband, band=band)
+
+for level in (1.0, 3.0):
+    radiance = face_on_scene(level).photon_radiance(550.0, 0.0, grid=grid).data
+    per_arcsec2 = radiance[30, 60] * arcsec2rad**2  # ph/s/m^2/nm per arcsec^2
+    print(f"level {level:.0f} zodi: {-2.5 * np.log10(per_arcsec2 / zero_point):.2f} mag/arcsec^2 at 3 AU")
+```
+
+Each printed value is the face-on surface brightness at the reference radius, read
+from the rendered disk and converted to magnitudes with the zero point of the V
+band. Estimate it. One zodi is 22 magnitudes per square arcsecond at 1 AU, and starlight
+dims as the inverse square of the distance, so at 3 AU a level of $n$ zodis reads
+
+$$
+m = 22 - 2.5\log_{10} n + 5\log_{10}\!\left(\frac{r}{1\ \mathrm{AU}}\right).
+$$
+
+At level 1 that is 24.4 and at level 3 it is 23.2, which the render reproduces. A
+brighter level is a smaller magnitude. The calibration did the work in between: it
+chose the dust amplitude whose rendered face-on brightness at 3 AU is the one asked
+for.
+
+## The two directions of the calibration
+
+Two amplitudes can describe a disk, and the calibration converts between them.
+`zodi.SurfaceBrightnessDust` states the brightness directly, as above.
+`zodi.DensityDust` instead supplies a multiplier of the named profile, with
+`profile_id="grater-1999"` or `"exovista-parametric"`. The function
+`skyscapes.disk.density_level(amplitude, profile, star=star, dist_pc=distance)` turns
+a brightness amplitude into that multiplier, and its inverse is
+`skyscapes.disk.surface_brightness_level(density, profile, calibration=template, ...)`.
+The face-on line-of-sight integral at the calibration radius fixes the normalization.
+For retrievals on a real disk, fit `ExovistaParametricDisk` to the ExoVista data once,
+then use the parametric form in the inference loop.
+
+## Why a magnitude is a band quantity
+
+A magnitude is defined over a passband, not at a single wavelength. The calibration
+therefore averages over a `calibration_band` (an `optixstuff.spectral.Band` centred on
+the passband center). The default for V is a top hat from 506 to 594 nm, and the
+zero-magnitude photon density is its mean over that band. The default Vega V zero point
+is 3636 Jy, flat in frequency, and `zero_point_jy` overrides it for another
+calibration. AB uses the hwoutils AB definition.
+
+Why average rather than read the star at 550 nm? Suppose the host star has a spectral
+line at exactly 550 nm. Here is a solar blackbody with a narrow absorption line placed
+there for illustration, and the band that a magnitude averages over.
+
+```{code-cell} ipython3
+wavelength_nm = np.linspace(480.0, 620.0, 561)
+continuum = np.asarray(star.photon_flux_density(wavelength_nm, 0.0, dist_pc=10.0))
+line = 1.0 - 0.9 * np.exp(-0.5 * ((wavelength_nm - 550.0) / 0.8) ** 2)
+spectrum = continuum * line
+in_band = (wavelength_nm >= 506.0) & (wavelength_nm <= 594.0)
+
+point = spectrum[np.argmin(abs(wavelength_nm - 550.0))]
+mean = spectrum[in_band].mean()
+
+fig, ax = plt.subplots(figsize=(6.2, 3.4), layout="constrained")
+ax.plot(wavelength_nm, spectrum / 1e6)
+ax.axvspan(506.0, 594.0, color="gray", alpha=0.2, label="V calibration band")
+ax.plot([550.0], [point / 1e6], "o", label="point sample at 550 nm")
+ax.axhline(mean / 1e6, ls="--", color="gray", label="band mean")
+ax.set_xlabel("Wavelength [nm]")
+ax.set_ylabel("Photon flux density\n" r"[$10^6$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]")
+ax.legend(frameon=False, loc="lower right")
+plt.show()
+print(f"point sample over band mean: {point / mean:.2f}")
+```
+
+The point sample sits at the bottom of the line and would put the line into a level
+that is supposed to describe the whole V band. The calibration averages instead, and
+the choice of which star enters is the `luminosity_rule`.
+
+## The `"band"` rule: the star cancels
+
+The default `"band"` rule builds the host magnitude from the same flux that divides
+the level, so the flux cancels. `density_level` does not read the star, a star with
+no flux at 550 nm is no special case, and the level is the same for any star. The
+rendered disk is that level times the star at each wavelength, so a disk of a given
+level around a brighter star is brighter in absolute terms.
+
+```{code-cell} ipython3
+import equinox as eqx
+
+scene = face_on_scene(3.0)
+brighter = eqx.tree_at(lambda s: s.star.flux_scale, scene, 2.0)
+a = scene.photon_radiance(550.0, 0.0, grid=grid).data[30, 60]
+b = brighter.photon_radiance(550.0, 0.0, grid=grid).data[30, 60]
+print("radiance with the star's flux_scale doubled, over the original:", float(b / a))
+```
+
+Doubling the star's brightness doubles the disk's, because the calibration does not see
+`flux_scale`; [source brightness](flux_scale.md) explains why.
+
+## The `"bolometric"` rule: the star is averaged
+
+The `"bolometric"` rule divides by the host flux in the band, so a point sample on a
+spectral line would put the line into the level. The star is averaged instead, with
+`star.calibration_flux_density(band, time_d, dist_pc=...)`.
+
+- A smooth star uses an eight-point Gauss rule.
+- A tabulated `Star` refuses, because its lines are narrower than any affordable
+  rule. The mean comes from `Scene.sources`: build one quadrature per band of
+  `Scene.calibration_bands()` with `Quadrature.build((band,))`, and pass them with the
+  exposure's to `Resolution.build((quadrature, *calibration), *scene.spectral_tables())`.
+- `Sources.node_star()` then carries the band means, and
+  `density_level(..., star=sources.node_star())` reads them.
+
+The calibration is at the scene epoch. A passband other than V needs an explicit
+`calibration_band` under this rule. Set the band on a parametric disk with
+`GraterDisk(..., calibration_band=Band(...))`.
+
+## What this page established
+
+- A disk's brightness is stated as a level at a reference radius, and the calibration
+  chooses the dust amplitude that reproduces it; the render read back matches the
+  inverse-square estimate.
+- A magnitude is a band quantity, so the calibration averages the zero point and, under
+  the bolometric rule, the star over a band.
+
+The next page, [band integrals](band_integrals.md), explains how such band means are
+computed exactly for a tabulated spectrum.
