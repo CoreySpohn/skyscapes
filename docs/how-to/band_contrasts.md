@@ -99,19 +99,16 @@ print(band)
 ```
 
 The band contrast over a longer stretch of the orbit, with the four printed times as
-dots. It coincides with the point read at 550 nm here, because a Lambert planet's
-contrast does not depend on wavelength; a tabulated planet would separate the two.
+dots:
 
 ```{code-cell} ipython3
 dense = jnp.linspace(0.0, 60.0, 61)
 dense_band = scene.band_contrasts(rule, dense, resolution=resolution, transmission=response)
 fig, ax = plt.subplots(figsize=(6.4, 3.2), layout="constrained")
-ax.plot(dense, dense_band[0, 0] / 1e-10, label="band contrast")
-ax.plot(dense, scene.contrasts(550.0, dense)[0] / 1e-10, "--", color="gray", label="point read, 550 nm")
+ax.plot(dense, dense_band[0, 0] / 1e-10)
 ax.plot(times, band[0, 0] / 1e-10, "o", color="k", ms=4)
 ax.set_xlabel("Time [d]")
-ax.set_ylabel(r"Contrast [$10^{-10}$]")
-ax.legend(frameon=False)
+ax.set_ylabel(r"Band contrast [$10^{-10}$]")
 plt.show()
 ```
 
@@ -120,3 +117,52 @@ response. Every band must lie inside every spectral table of the scene. The
 reason the point read is not enough for a tabulated star, and how the band
 integral is made exact, is in [band integrals](../explanation/band_integrals.md).
 {func}`skyscapes.io.transmission_from_table` reads a response from a file.
+
+## Where the band and the point read differ
+
+A Lambert planet has the same contrast at every wavelength, so its band contrast equals
+the contrast at 550 nm. A tabulated planet whose contrast varies across the band separates
+them. The planet below has the Lambert phase curve scaled by a factor that grows away from
+550 nm, so the response-weighted band contrast sits above the point read.
+
+```{code-cell} ipython3
+from skyscapes.physical_model import GridPhysicalModel
+
+phase_nodes = jnp.linspace(0.0, jnp.pi, 19)
+lambert = LambertianPhysicalModel(Ag=jnp.array([0.3])).contrast(
+    phase_angle_rad=phase_nodes[None, :],
+    star_planet_distance_AU=jnp.ones((1, 19)),
+    wavelength_nm=550.0,
+    Rp_Rearth=jnp.ones(1),
+)
+knots = np.linspace(400.0, 900.0, 11)
+tilt = 1.0 + ((knots - 550.0) / 50.0) ** 2
+tabulated = GridPhysicalModel(
+    knots=knots,
+    phase_angle_deg=jnp.rad2deg(phase_nodes),
+    contrast_grid=lambert[0][None, None, :] * jnp.asarray(tilt)[None, :, None],
+)
+tilted = Scene.from_classical(
+    star,
+    Planet(jnp.ones(1), tabulated),
+    star_mass_Msun=1.0,
+    planet_mass_Msun=0.0,
+    dist_pc=10.0,
+    a_AU=1.0,
+    e=0.0,
+    i_rad=jnp.deg2rad(60.0),
+    W_rad=0.0,
+    w_rad=0.0,
+    M0_rad=0.3,
+)
+tilted_resolution = Resolution.build(rule, *tilted.spectral_tables())
+tilted_band = tilted.band_contrasts(rule, dense, resolution=tilted_resolution, transmission=response)
+
+fig, ax = plt.subplots(figsize=(6.4, 3.2), layout="constrained")
+ax.plot(dense, tilted_band[0, 0] / 1e-10, label="band contrast")
+ax.plot(dense, tilted.contrasts(550.0, dense)[0] / 1e-10, "--", color="gray", label="point read, 550 nm")
+ax.set_xlabel("Time [d]")
+ax.set_ylabel(r"Contrast [$10^{-10}$]")
+ax.legend(frameon=False)
+plt.show()
+```

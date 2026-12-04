@@ -133,26 +133,28 @@ print("from scene:", from_scene[0])
 print("largest difference:", float(jnp.max(jnp.abs(by_hand - from_scene))))
 ```
 
-The three steps over a dense year, with the five printed epochs as dots, show what each
-one hands to the next.
+The hand-off between the steps, over a dense year with the five printed epochs as black
+dots: step 2 produces a phase angle and a distance at each time, and step 3 turns that pair
+into a contrast, so the right panel plots contrast against phase angle with each point
+colored by its distance.
 
 ```{code-cell} ipython3
 dense = jnp.linspace(0.0, 365.25, 150)
 dense_eph = scene.ephemeris(dense)
 dense_beta = dense_eph.phase_angle_rad(index, 0)
 dense_distance = dense_eph.distance_AU(index, 0)
-series = [
-    ("Phase angle [deg]", jnp.rad2deg(dense_beta[0]), jnp.rad2deg(beta[0])),
-    ("Star-planet distance [AU]", dense_distance[0], distance_AU[0]),
-    ("Contrast at 550 nm [$10^{-10}$]", scene.contrasts(550.0, dense)[0] / 1e-10, from_scene[0] / 1e-10),
-]
+dense_contrast = scene.contrasts(550.0, dense)
 color = ep.style.SourceStyles(["Earth-like"])["Earth-like"]["color"]
-fig, axes = plt.subplots(1, 3, figsize=(10, 2.9), layout="constrained")
-for ax, (label, curve, points) in zip(axes, series):
-    ax.plot(dense, curve, color=color)
-    ax.plot(times, points, "o", ms=4, color="k")
-    ax.set_xlabel("Time [d]")
-    ax.set_ylabel(label)
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.2), layout="constrained")
+axes[0].plot(dense, jnp.rad2deg(dense_beta[0]), color=color)
+axes[0].plot(times, jnp.rad2deg(beta[0]), "o", ms=4, color="k")
+axes[0].set_xlabel("Time [d]")
+axes[0].set_ylabel("Phase angle [deg]")
+points = axes[1].scatter(jnp.rad2deg(dense_beta[0]), dense_contrast[0] / 1e-10, c=dense_distance[0], s=12)
+fig.colorbar(points, ax=axes[1], label="Star-planet distance [AU]")
+axes[1].plot(jnp.rad2deg(beta[0]), from_scene[0] / 1e-10, "o", ms=5, color="k")
+axes[1].set_xlabel("Phase angle [deg]")
+axes[1].set_ylabel("Contrast at 550 nm [$10^{-10}$]")
 plt.show()
 ```
 

@@ -195,12 +195,7 @@ phase angle of each planet.
 
 ```{code-cell} ipython3
 phase = jnp.rad2deg(ephemeris.phase_angle_rad(index, 0))
-
-fig, ax = plt.subplots(figsize=(6, 3.2), layout="constrained")
-ax.plot(times, phase[0], color=styles["Earth-like"]["color"])
-ax.set_xlabel("Time [d]")
-ax.set_ylabel("Phase angle [deg]")
-plt.show()
+print("phase angle at time zero [deg]:", float(phase[0, 0]))
 ```
 
 For a nearly circular orbit the phase angle swings between 90 degrees minus the
@@ -213,7 +208,7 @@ print(f"bound: {90 - 60:.0f} to {90 + 60:.0f} degrees")
 print(f"simulated: {phase.min():.1f} to {phase.max():.1f} degrees")
 ```
 
-The bound is the pair of dashed lines, and the curve touches both.
+The curve over the year, with the bound as the pair of dashed lines, touches both.
 
 ```{code-cell} ipython3
 fig, ax = plt.subplots(figsize=(6, 3.2), layout="constrained")

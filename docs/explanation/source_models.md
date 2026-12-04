@@ -156,26 +156,25 @@ by_hand = np.pi * planck * (6.957e8 / (10.0 * pc2m)) ** 2 * nm2m  # per nm
 print(f"by hand: {by_hand:.6e}   BlackbodyStar: {float(level):.6e}")
 ```
 
-The same three factors over the whole band, one panel per step: the photon radiance of
-the Planck law, the surface flux $\pi B_\mathrm{ph}$, and the diluted flux at the
-observer, where the dots are `BlackbodyStar` itself.
+The same three factors over the whole band. The factor of $\pi$ changes the scale of the
+Planck curve and not its shape, so the first panel draws the surface flux $\pi B_\mathrm{ph}$
+and the second dilutes it to the observer, where the dots are `BlackbodyStar` itself.
 
 ```{code-cell} ipython3
 wl = np.linspace(400.0, 900.0, 200)
 planck_nm = 2 * c / (wl * nm2m) ** 4 / np.expm1(h * c / (wl * nm2m * k_B * 5772.0)) * nm2m
 dilution = (6.957e8 / (10.0 * pc2m)) ** 2
 steps = [
-    (planck_nm / 1e22, r"$B_\mathrm{ph}$ [$10^{22}$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]"),
-    (np.pi * planck_nm / 1e23, r"$\pi B_\mathrm{ph}$ [$10^{23}$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]"),
+    (np.pi * planck_nm / 1e23, r"Surface flux $\pi B_\mathrm{ph}$ [$10^{23}$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]"),
     (np.pi * planck_nm * dilution / 1e6, r"At the observer [$10^6$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]"),
 ]
 color = ep.style.role("star")
-fig, axes = plt.subplots(1, 3, figsize=(10, 3.0), layout="constrained")
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.0), layout="constrained")
 for ax, (curve, label) in zip(axes, steps):
     ax.plot(wl, curve, color=color)
     ax.set_xlabel("Wavelength [nm]")
     ax.set_ylabel(label)
-axes[2].plot(wl[::25], blackbody.photon_flux_density(jnp.asarray(wl[::25]), 0.0, dist_pc=10.0) / 1e6, "o", ms=4, color="k")
+axes[1].plot(wl[::25], blackbody.photon_flux_density(jnp.asarray(wl[::25]), 0.0, dist_pc=10.0) / 1e6, "o", ms=4, color="k")
 plt.show()
 ```
 
@@ -327,7 +326,7 @@ plt.show()
 Each panel has its own color scale, so the tilted disk is not brighter or fainter than the
 face-on one by what the colorbars show. The same disk along a line through the star, face-on,
 shows its radial profile: the radiance peaks near `sma_AU` and falls off with the inner
-and outer slopes, with the radial law drawn in arcsec offsets on the pixel grid.
+and outer slopes, and drops to zero at the outer truncation radius `rmax_AU`, 3 AU here.
 
 ```{code-cell} ipython3
 face_on = disk.photon_radiance(

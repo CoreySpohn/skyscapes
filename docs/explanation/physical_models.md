@@ -317,8 +317,8 @@ print("closed form: ", exact[0])
 ```
 
 The nodes, the table's interpolation between them and the closed form are drawn below,
-with the two queries marked and the interpolation error, as a percentage of the peak
-contrast, underneath.
+with the two queries marked. Underneath is the interpolation error, as a percentage of the
+peak contrast, for this table and for a coarser one of seven nodes.
 
 ```{code-cell} ipython3
 fine = jnp.linspace(0.0, jnp.pi * 0.98, 200)
@@ -331,6 +331,24 @@ fine_args = dict(
 )
 closed = reflected.contrast_at_time(phase_angle_rad=fine[None, :], wavelength_nm=550.0, **fine_args)[0]
 tabulated = table.contrast_at_time(phase_angle_rad=fine[None, :], wavelength_nm=550.0, **fine_args)[0]
+coarse_nodes = jnp.linspace(0.0, jnp.pi, 7)
+coarse_values = reflected.contrast_at_time(
+    phase_angle_rad=coarse_nodes[None, :],
+    star_planet_distance_AU=jnp.ones((1, 7)),
+    wavelength_nm=550.0,
+    Rp_Rearth=jnp.ones(1),
+    time_d=jnp.zeros(7),
+    star=star,
+    dist_pc=10.0,
+)
+coarse_table = GridPhysicalModel(
+    knots=np.linspace(400.0, 1000.0, 13),
+    phase_angle_deg=jnp.rad2deg(coarse_nodes),
+    contrast_grid=jnp.tile(coarse_values[0][None, None, :], (1, 13, 1)),
+)
+coarse_tabulated = coarse_table.contrast_at_time(
+    phase_angle_rad=fine[None, :], wavelength_nm=550.0, **fine_args
+)[0]
 
 fig, axes = plt.subplots(
     2, 1, figsize=(6.4, 4.6), sharex=True, layout="constrained", gridspec_kw={"height_ratios": [2.2, 1]}
@@ -341,7 +359,11 @@ axes[0].plot(np.rad2deg(phase_nodes), nodes[0] / 1e-10, "o", ms=4, color="k", la
 axes[0].plot(np.rad2deg(query[0]), interpolated[0] / 1e-10, "s", mfc="none", color="k", label="queries")
 axes[0].set_ylabel(r"Contrast [$10^{-10}$]")
 axes[0].legend(frameon=False)
-axes[1].plot(np.rad2deg(fine), (tabulated - closed) / closed.max() * 100.0)
+axes[1].plot(np.rad2deg(fine), (tabulated - closed) / closed.max() * 100.0, label="19 nodes")
+axes[1].plot(
+    np.rad2deg(fine), (coarse_tabulated - closed) / closed.max() * 100.0, color="gray", label="7 nodes"
+)
+axes[1].legend(frameon=False, ncols=2, loc="lower right")
 axes[1].set_xlabel("Phase angle [deg]")
 axes[1].set_ylabel("Table error\n[% of peak]")
 plt.show()
@@ -567,7 +589,7 @@ centers = np.arange(759.0, 770.0, 0.1)
 half_width_nm, tau_peak = 0.001, 300.0
 
 
-def binned_minimum(grid_resolving_power):
+def binned_ratios(grid_resolving_power, mids=np.linspace(761.0, 768.0, 8)):
     n = int(np.ceil(grid_resolving_power * np.log(770.0 / 759.0)))
     wl = np.exp(np.linspace(np.log(759.0), np.log(770.0), n))
     tau = np.zeros(n)
@@ -576,11 +598,15 @@ def binned_minimum(grid_resolving_power):
     cumulative = np.cumsum(np.insert(np.exp(-tau), 0, 0.0))
     bin_width = 762.0 / 140.0
     ratios = []
-    for mid in np.linspace(761.0, 768.0, 8):
+    for mid in mids:
         lo = np.searchsorted(wl, mid - bin_width / 2)
         hi = np.searchsorted(wl, mid + bin_width / 2)
         ratios.append((cumulative[hi] - cumulative[lo]) / (hi - lo))
-    return min(ratios)
+    return np.array(ratios)
+
+
+def binned_minimum(grid_resolving_power):
+    return binned_ratios(grid_resolving_power).min()
 
 
 grid_powers = (1700, 26000, 150000, 300000, 1000000)
@@ -588,6 +614,20 @@ minima = []
 for resolving_power in grid_powers:
     minima.append(binned_minimum(resolving_power))
     print(f"R_grid = {resolving_power:8d}: minimum/continuum = {minima[-1]:.4f}")
+```
+
+The binned band itself, across the comb, for three of the grids shows what the
+number measures: the coarsest grid gives a band that differs from the converged one.
+
+```{code-cell} ipython3
+mids = np.linspace(761.0, 768.0, 70)
+fig, ax = plt.subplots(figsize=(6.4, 3.2), layout="constrained")
+for resolving_power in (1700, 26000, 1000000):
+    ax.plot(mids, binned_ratios(resolving_power, mids), label=rf"$R_\mathrm{{grid}}$ = {resolving_power}")
+ax.set_xlabel("Wavelength [nm]")
+ax.set_ylabel("Binned flux / continuum")
+ax.legend(frameon=False)
+plt.show()
 ```
 
 The same five values, drawn against the grid resolving power, show where the ratio
@@ -601,15 +641,16 @@ ax.set_ylabel("Binned minimum / continuum")
 plt.show()
 ```
 
-Two of those grids show why. Zoomed on three lines, the fine grid resolves each one, while
-the coarse grid holds a single point in the whole window.
+Three of those grids show why. Zoomed on three lines, the finest grid traces each one,
+the grid at 26000 samples each with a few points, and the coarsest has no point in the
+window at all.
 
 ```{code-cell} ipython3
 fig, ax = plt.subplots(figsize=(6.4, 3.2), layout="constrained")
-for resolving_power, style in ((150000, "-"), (1700, "o")):
+for resolving_power, style in ((1000000, "-"), (26000, ".-"), (1700, "o")):
     n = int(np.ceil(resolving_power * np.log(770.0 / 759.0)))
     wl = np.exp(np.linspace(np.log(759.0), np.log(770.0), n))
-    window = (wl > 761.0) & (wl < 761.3)
+    window = (wl > 760.95) & (wl < 761.25)
     tau = sum(tau_peak * half_width_nm**2 / ((wl[window] - c) ** 2 + half_width_nm**2) for c in centers)
     ax.plot(wl[window], np.exp(-tau), style, ms=5, label=rf"$R_\mathrm{{grid}}$ = {resolving_power}")
 ax.set_xlabel("Wavelength [nm]")

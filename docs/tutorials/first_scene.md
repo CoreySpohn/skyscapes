@@ -72,14 +72,30 @@ fig, ax = plt.subplots(figsize=(5.5, 3.2), layout="constrained")
 ax.plot(wavelength, spectrum / 1e6, color=styles["star"]["color"])
 ax.plot(550.0, float(flux) / 1e6, "o", color=styles["star"]["color"], label="blackbody")
 ax.plot(550.0, zero_magnitude * 10 ** (-0.4 * 4.83) / 1e6, "x", color="k", label="from V = 4.83")
+ax.set_ylim(0.0, 1.4)
 ax.set_xlabel("Wavelength [nm]")
 ax.set_ylabel("Photon flux density\n" r"[$10^6$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]")
-ax.legend(frameon=False)
+ax.legend(frameon=False, loc="lower right")
 plt.show()
 ```
 
-The star owns its spectrum and nothing else. Where it sits and how far away it is belong
-to the scene.
+The star owns its spectrum and nothing else. How far away it is belongs to the scene,
+which hands the distance to the star: the flux falls as the inverse square, and the dot
+marks 10 pc.
+
+```{code-cell} ipython3
+distance_pc = jnp.logspace(0.0, 2.0, 50)
+by_distance = star.photon_flux_density(wavelength_nm=550.0, time_d=0.0, dist_pc=distance_pc)
+
+fig, ax = plt.subplots(figsize=(5.5, 3.2), layout="constrained")
+ax.loglog(distance_pc, by_distance, color=styles["star"]["color"])
+ax.plot(10.0, float(flux), "o", color="k")
+ax.set_xlabel("Distance [pc]")
+ax.set_ylabel("Photon flux density at 550 nm\n" r"[ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]")
+plt.show()
+```
+
+Where the star sits on the sky belongs to the scene too.
 
 ## A physical model for the planet
 
@@ -256,7 +272,7 @@ epoch_xy = scene.positions(times)[:, 0]
 ax.plot(*epoch_xy, "o", ms=4, color="k", zorder=4)
 for k, (day, east, north) in enumerate(zip(times[:-1], *epoch_xy[:, :-1])):
     text = "0 and 365 d" if k == 0 else f"{float(day):.0f} d"
-    shift = (-8, -14) if k == 0 else (5, 4)
+    shift = (-10, 2) if k == 0 else (5, 4)
     ax.annotate(
         text, (east, north), xytext=shift, textcoords="offset points", fontsize=8,
         ha="right" if k == 0 else "left",
@@ -377,6 +393,19 @@ print(f"patch width: {width_rad * rad2arcsec:.3f} arcsec")
 print("zodi in the patch:", zodi_in_patch)
 print("planet over the year:", planet_flux)
 print("planet over zodi:", planet_flux / zodi_in_patch)
+```
+
+The patch is the area the zodi is collected over, so the zodi it holds falls as the inverse
+square of the aperture diameter; the dot marks the 6 m telescope used here.
+
+```{code-cell} ipython3
+aperture_m = jnp.linspace(2.0, 12.0, 60)
+fig, ax = plt.subplots(figsize=(5.5, 3.2), layout="constrained")
+ax.semilogy(aperture_m, radiance * (550.0 * nm2m / aperture_m) ** 2, color="gray")
+ax.plot(6.0, float(zodi_in_patch), "o", color="k")
+ax.set_xlabel("Aperture diameter [m]")
+ax.set_ylabel("Zodi in the patch\n" r"[ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]")
+plt.show()
 ```
 
 The last line is the ratio of the planet to the zodi, at each time. The dense year

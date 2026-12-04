@@ -71,7 +71,8 @@ plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 ```
 
 The planet's contrast does not move, and its flux doubles. The curves below show the
-two quantities over a year for the original star (solid) and the scaled one (dashed).
+two quantities over a year for the original star (thin) and the scaled one (wide). The contrast curves are identical,
+so the thin line sits on top of the wide one.
 
 ```{code-cell} ipython3
 dense = jnp.linspace(0.0, 365.25, 150)
@@ -82,8 +83,8 @@ for ax, quantity, label in (
     (axes[1], "planet_flux_densities", "Planet flux density\n" r"[$10^{-3}$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]"),
 ):
     unit = 1e-10 if quantity == "contrasts" else 1e-3
-    ax.plot(dense, getattr(scene, quantity)(550.0, dense)[0] / unit, color=color, label="star scale 1")
-    ax.plot(dense, getattr(bright_star, quantity)(550.0, dense)[0] / unit, "--", color=color, label="star scale 2")
+    ax.plot(dense, getattr(bright_star, quantity)(550.0, dense)[0] / unit, color=color, lw=4, alpha=0.4, label="star scale 2")
+    ax.plot(dense, getattr(scene, quantity)(550.0, dense)[0] / unit, color=color, lw=1.4, label="star scale 1")
     ax.set_xlabel("Time [d]")
     ax.set_ylabel(label)
     ax.legend(frameon=False)

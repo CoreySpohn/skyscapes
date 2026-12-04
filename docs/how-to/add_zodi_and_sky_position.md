@@ -88,7 +88,7 @@ Over a year the same sightline moves relative to the Sun, so the Leinert radianc
 changes while the `AYOZodi` value stays fixed:
 
 ```{code-cell} ipython3
-year = jnp.linspace(0.0, 365.25, 120)
+year = jnp.linspace(0.0, 365.25, 366)
 leinert = scene.local_zodi.photon_radiance(550.0, scene.sky_frame, year)
 fig, ax = plt.subplots(figsize=(6.2, 3.2), layout="constrained")
 ax.plot(year, leinert / 1e9, label="LeinertZodi")
