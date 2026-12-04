@@ -316,6 +316,37 @@ print("interpolated:", interpolated[0])
 print("closed form: ", exact[0])
 ```
 
+The nodes, the table's interpolation between them and the closed form are drawn below,
+with the two queries marked and the interpolation error, as a percentage of the peak
+contrast, underneath.
+
+```{code-cell} ipython3
+fine = jnp.linspace(0.0, jnp.pi * 0.98, 200)
+fine_args = dict(
+    star_planet_distance_AU=jnp.ones((1, 200)),
+    Rp_Rearth=jnp.ones(1),
+    time_d=jnp.zeros(200),
+    star=star,
+    dist_pc=10.0,
+)
+closed = reflected.contrast_at_time(phase_angle_rad=fine[None, :], wavelength_nm=550.0, **fine_args)[0]
+tabulated = table.contrast_at_time(phase_angle_rad=fine[None, :], wavelength_nm=550.0, **fine_args)[0]
+
+fig, axes = plt.subplots(
+    2, 1, figsize=(6.4, 4.6), sharex=True, layout="constrained", gridspec_kw={"height_ratios": [2.2, 1]}
+)
+axes[0].plot(np.rad2deg(fine), closed / 1e-10, color="gray", label="closed form")
+axes[0].plot(np.rad2deg(fine), tabulated / 1e-10, "--", label="table")
+axes[0].plot(np.rad2deg(phase_nodes), nodes[0] / 1e-10, "o", ms=4, color="k", label="nodes")
+axes[0].plot(np.rad2deg(query[0]), interpolated[0] / 1e-10, "s", mfc="none", color="k", label="queries")
+axes[0].set_ylabel(r"Contrast [$10^{-10}$]")
+axes[0].legend(frameon=False)
+axes[1].plot(np.rad2deg(fine), (tabulated - closed) / closed.max() * 100.0)
+axes[1].set_xlabel("Phase angle [deg]")
+axes[1].set_ylabel("Table error\n[% of peak]")
+plt.show()
+```
+
 The 100 degree query sits on a node, so it matches the closed form exactly. The 37
 degree query sits between nodes and is off by under a fifth of a percent, so a table
 needs nodes dense enough for the curve it holds.
@@ -552,9 +583,39 @@ def binned_minimum(grid_resolving_power):
     return min(ratios)
 
 
-for resolving_power in (1700, 26000, 150000, 300000, 1000000):
-    print(f"R_grid = {resolving_power:8d}: minimum/continuum = "
-          f"{binned_minimum(resolving_power):.4f}")
+grid_powers = (1700, 26000, 150000, 300000, 1000000)
+minima = []
+for resolving_power in grid_powers:
+    minima.append(binned_minimum(resolving_power))
+    print(f"R_grid = {resolving_power:8d}: minimum/continuum = {minima[-1]:.4f}")
+```
+
+The same five values, drawn against the grid resolving power, show where the ratio
+stops changing.
+
+```{code-cell} ipython3
+fig, ax = plt.subplots(figsize=(5.5, 3.2), layout="constrained")
+ax.semilogx(grid_powers, minima, "o-")
+ax.set_xlabel(r"Grid resolving power $R_\mathrm{grid}$")
+ax.set_ylabel("Binned minimum / continuum")
+plt.show()
+```
+
+Two of those grids show why. Zoomed on three lines, the fine grid resolves each one, while
+the coarse grid holds a single point in the whole window.
+
+```{code-cell} ipython3
+fig, ax = plt.subplots(figsize=(6.4, 3.2), layout="constrained")
+for resolving_power, style in ((150000, "-"), (1700, "o")):
+    n = int(np.ceil(resolving_power * np.log(770.0 / 759.0)))
+    wl = np.exp(np.linspace(np.log(759.0), np.log(770.0), n))
+    window = (wl > 761.0) & (wl < 761.3)
+    tau = sum(tau_peak * half_width_nm**2 / ((wl[window] - c) ** 2 + half_width_nm**2) for c in centers)
+    ax.plot(wl[window], np.exp(-tau), style, ms=5, label=rf"$R_\mathrm{{grid}}$ = {resolving_power}")
+ax.set_xlabel("Wavelength [nm]")
+ax.set_ylabel("Transmission")
+ax.legend(frameon=False, loc="lower right")
+plt.show()
 ```
 
 The ratio settles once the grid resolves the line cores, which for this synthetic

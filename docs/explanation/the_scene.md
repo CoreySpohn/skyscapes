@@ -23,9 +23,11 @@ Let's use the shared system: a Sun-like star at 10 pc with an Earth-like planet 
 1 AU, and the default zodiacal light.
 
 ```{code-cell} ipython3
+import eyepiece as ep
 import hwostyle
 import jax
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 from hwoutils.constants import Mearth2kg, Msun2kg
 
 from skyscapes import AYOZodi, Scene
@@ -34,6 +36,7 @@ from skyscapes.scene import BlackbodyStar, Planet
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
+plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 
 star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
 planet = Planet(jnp.ones(1), LambertianPhysicalModel(jnp.array([0.3])))
@@ -123,6 +126,29 @@ print("star-planet distance [AU]:", distance_AU[0])
 print("by hand:   ", by_hand[0])
 print("from scene:", from_scene[0])
 print("largest difference:", float(jnp.max(jnp.abs(by_hand - from_scene))))
+```
+
+The three steps over a dense year, with the five printed epochs as dots, show what each
+one hands to the next.
+
+```{code-cell} ipython3
+dense = jnp.linspace(0.0, 365.25, 150)
+dense_eph = scene.ephemeris(dense)
+dense_beta = dense_eph.phase_angle_rad(index, 0)
+dense_distance = dense_eph.distance_AU(index, 0)
+series = [
+    ("Phase angle [deg]", jnp.rad2deg(dense_beta[0]), jnp.rad2deg(beta[0])),
+    ("Star-planet distance [AU]", dense_distance[0], distance_AU[0]),
+    ("Contrast at 550 nm [$10^{-10}$]", scene.contrasts(550.0, dense)[0] / 1e-10, from_scene[0] / 1e-10),
+]
+color = ep.style.SourceStyles(["Earth-like"])["Earth-like"]["color"]
+fig, axes = plt.subplots(1, 3, figsize=(10, 2.9), layout="constrained")
+for ax, (label, curve, points) in zip(axes, series):
+    ax.plot(dense, curve, color=color)
+    ax.plot(times, points, "o", ms=4, color="k")
+    ax.set_xlabel("Time [d]")
+    ax.set_ylabel(label)
+plt.show()
 ```
 
 The scene adds no physics of its own. It supplies the geometry from `dynamics` to

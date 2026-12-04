@@ -60,8 +60,26 @@ print(f"zero-magnitude flux: {zero_magnitude:.2e}")
 print(f"estimate for V = 4.83: {zero_magnitude * 10 ** (-0.4 * 4.83):.2e}")
 ```
 
-The estimate and the blackbody agree to a few percent. The star owns its spectrum and
-nothing else. Where it sits and how far away it is belong to the scene.
+The estimate and the blackbody agree to a few percent. The curve below is the star's
+whole spectrum from 400 to 900 nm, with the 550 nm value printed above as a dot and
+the magnitude estimate as a cross.
+
+```{code-cell} ipython3
+wavelength = jnp.linspace(400.0, 900.0, 300)
+spectrum = star.photon_flux_density(wavelength_nm=wavelength, time_d=0.0, dist_pc=10.0)
+
+fig, ax = plt.subplots(figsize=(5.5, 3.2), layout="constrained")
+ax.plot(wavelength, spectrum / 1e6, color=styles["star"]["color"])
+ax.plot(550.0, float(flux) / 1e6, "o", color=styles["star"]["color"], label="blackbody")
+ax.plot(550.0, zero_magnitude * 10 ** (-0.4 * 4.83) / 1e6, "x", color="k", label="from V = 4.83")
+ax.set_xlabel("Wavelength [nm]")
+ax.set_ylabel("Photon flux density\n" r"[$10^6$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]")
+ax.legend(frameon=False)
+plt.show()
+```
+
+The star owns its spectrum and nothing else. Where it sits and how far away it is belong
+to the scene.
 
 ## A physical model for the planet
 
@@ -118,6 +136,7 @@ fig, ax = plt.subplots(figsize=(5.5, 3.6), layout="constrained")
 color = styles["Earth-like"]["color"]
 ax.plot(jnp.rad2deg(beta[0]), contrast[0] / 1e-10, color=color, label=r"$A_g = 0.3$")
 ax.plot(jnp.rad2deg(beta[0]), contrast_bright[0] / 1e-10, "--", color=color, label=r"$A_g = 0.6$")
+ax.plot(0.0, full_phase / 1e-10, "o", color=color, label=r"$A_g (R/a)^2$, full phase")
 ax.set_xlabel("Phase angle [deg]")
 ax.set_ylabel(r"Contrast at 1 AU [$10^{-10}$]")
 ax.legend(frameon=False)
@@ -225,7 +244,7 @@ print("contrast at 550 nm:   ", scene.contrasts(550.0, times)[0])
 The first row of positions is east and the second is north. At time zero the east
 offset is zero and the north offset is positive, so the planet starts due north of the
 star, at its ascending node. {func}`skyscapes.viz.plot_system` draws the same orbit on
-the sky.
+the sky, with the five printed epochs marked and numbered by day.
 
 ```{code-cell} ipython3
 fig, ax = plt.subplots(figsize=(4.6, 4.6), layout="constrained")
@@ -233,6 +252,15 @@ viz.plot_system(
     scene, 0.0, ax=ax, track_time_d=jnp.linspace(0.0, 365.25, 200),
     styles=styles, planet_labels=["Earth-like"],
 )
+epoch_xy = scene.positions(times)[:, 0]
+ax.plot(*epoch_xy, "o", ms=4, color="k", zorder=4)
+for k, (day, east, north) in enumerate(zip(times[:-1], *epoch_xy[:, :-1])):
+    text = "0 and 365 d" if k == 0 else f"{float(day):.0f} d"
+    shift = (-8, -14) if k == 0 else (5, 4)
+    ax.annotate(
+        text, (east, north), xytext=shift, textcoords="offset points", fontsize=8,
+        ha="right" if k == 0 else "left",
+    )
 ax.set_xlabel("East offset [arcsec]")
 ax.set_ylabel("North offset [arcsec]")
 plt.show()
@@ -258,6 +286,28 @@ by_hand = model.contrast(
 print("phase angle [deg]:", jnp.rad2deg(phase[0]))
 print("star-planet distance [AU]:", distance_AU[0])
 print("largest difference from the scene:", float(jnp.max(jnp.abs(by_hand - scene.contrasts(550.0, times)))))
+```
+
+The three quantities the model needs, over a dense year with the five printed epochs
+marked, show the chain: the orbit supplies the first two, and the model turns them into
+the third.
+
+```{code-cell} ipython3
+dense = jnp.linspace(0.0, 365.25, 150)
+dense_eph = scene.ephemeris(dense)
+dense_index = dense_eph.scene_planet_indices
+series = [
+    ("Phase angle [deg]", jnp.rad2deg(dense_eph.phase_angle_rad(dense_index, 0))[0], jnp.rad2deg(phase[0])),
+    ("Star-planet distance [AU]", dense_eph.distance_AU(dense_index, 0)[0], distance_AU[0]),
+    ("Contrast at 550 nm [$10^{-10}$]", scene.contrasts(550.0, dense)[0] / 1e-10, by_hand[0] / 1e-10),
+]
+fig, axes = plt.subplots(1, 3, figsize=(10, 3.0), layout="constrained")
+for ax, (label, curve, points) in zip(axes, series):
+    ax.plot(dense, curve, color=color)
+    ax.plot(times, points, "o", ms=4, color="k")
+    ax.set_xlabel("Time [d]")
+    ax.set_ylabel(label)
+plt.show()
 ```
 
 The ephemeris lists every body, the star first, so `scene_planet_indices` picks out the
@@ -329,8 +379,20 @@ print("planet over the year:", planet_flux)
 print("planet over zodi:", planet_flux / zodi_in_patch)
 ```
 
-The last line is the ratio of the planet to the zodi, at each time. The planet
-rises several times above the zodi near its brightest phase and falls below it at
+The last line is the ratio of the planet to the zodi, at each time. The dense year
+below shows the planet's flux against the zodi in the patch.
+
+```{code-cell} ipython3
+fig, ax = plt.subplots(figsize=(5.5, 3.2), layout="constrained")
+ax.semilogy(dense, scene.planet_flux_densities(550.0, dense)[0], color=color, label="planet")
+ax.axhline(float(zodi_in_patch), ls="--", color="gray", label="zodi in the patch")
+ax.set_xlabel("Time [d]")
+ax.set_ylabel("Photon flux density\n" r"[ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]")
+ax.legend(frameon=False)
+plt.show()
+```
+
+The planet rises several times above the zodi near its brightest phase and falls below it at
 the faintest. A coronagraph removes the starlight
 but not the zodi, which is why the zodi is a scene component. Swapping `AYOZodi` for
 {class}`skyscapes.LeinertZodi` changes the model and needs a sky position; see

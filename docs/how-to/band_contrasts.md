@@ -16,8 +16,10 @@ builds a scene with a tabulated star, defines a triangular response, and asks fo
 the band contrast.
 
 ```{code-cell} ipython3
+import hwostyle
 import jax
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 import numpy as np
 from optixstuff.spectral import Band, Quadrature, Resolution, Transmission
 
@@ -25,6 +27,8 @@ from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import Planet, Scene, Star
 
 jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
+plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 
 wavelengths_nm = np.linspace(400.0, 900.0, 2001)
 star = Star(
@@ -61,6 +65,20 @@ rule = Quadrature.build([Band(500.0, 600.0)], response)
 print(rule)
 ```
 
+The table's flux and the response over the band, with the rule's nodes marked:
+
+```{code-cell} ipython3
+fig, ax = plt.subplots(figsize=(6.4, 3.2), layout="constrained")
+in_band = (wavelengths_nm >= 480.0) & (wavelengths_nm <= 620.0)
+ax.plot(wavelengths_nm[in_band], (1.0 + 0.5 * np.sin(wavelengths_nm))[in_band], lw=0.6, label="star table")
+ax.plot([500.0, 550.0, 600.0], [0.0, 1.0, 0.0], color="k", label="response")
+ax.set_xlabel("Wavelength [nm]")
+ax.set_ylabel("Flux density [Jy] and throughput")
+ax.set_ylim(-0.05, 1.9)
+ax.legend(frameon=False, loc="upper center", ncols=2)
+plt.show()
+```
+
 ## Build the resolution and read the contrast
 
 A `Resolution` integrates every tabulated spectrum in the scene over each piece of
@@ -73,6 +91,23 @@ times = jnp.linspace(0.0, 60.0, 4)
 band = scene.band_contrasts(rule, times, resolution=resolution, transmission=response)
 print(band.shape)
 print(band)
+```
+
+The band contrast over a longer stretch of the orbit, with the four printed times as
+dots. It coincides with the point read at 550 nm here, because a Lambert planet's
+contrast does not depend on wavelength; a tabulated planet would separate the two.
+
+```{code-cell} ipython3
+dense = jnp.linspace(0.0, 60.0, 61)
+dense_band = scene.band_contrasts(rule, dense, resolution=resolution, transmission=response)
+fig, ax = plt.subplots(figsize=(6.4, 3.2), layout="constrained")
+ax.plot(dense, dense_band[0, 0] / 1e-10, label="band contrast")
+ax.plot(dense, scene.contrasts(550.0, dense)[0] / 1e-10, "--", color="gray", label="point read, 550 nm")
+ax.plot(times, band[0, 0] / 1e-10, "o", color="k", ms=4)
+ax.set_xlabel("Time [d]")
+ax.set_ylabel(r"Contrast [$10^{-10}$]")
+ax.legend(frameon=False)
+plt.show()
 ```
 
 The result has shape `(bands, planets, times)`. Omit `transmission` for a unit

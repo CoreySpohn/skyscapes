@@ -16,15 +16,19 @@ radiance. The geometry behind it is on
 [local zodi and telescope geometry](../explanation/local_zodi_geometry.md).
 
 ```{code-cell} ipython3
+import hwostyle
 import jax
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 
 import skyscapes
-from skyscapes import LeinertZodi
+from skyscapes import AYOZodi, LeinertZodi
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import FlatStar, Planet
 
 jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
+plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 ```
 
 ## Place the scene
@@ -73,6 +77,21 @@ itself.
 wavelengths_nm = jnp.array([500.0, 600.0])
 radiance = scene.local_zodi.photon_radiance(wavelengths_nm, scene.sky_frame, 120.0)
 print(radiance)
+```
+
+Over a year the same sightline moves relative to the Sun, so the Leinert radiance
+changes while the `AYOZodi` value stays fixed:
+
+```{code-cell} ipython3
+year = jnp.linspace(0.0, 365.25, 120)
+leinert = scene.local_zodi.photon_radiance(550.0, scene.sky_frame, year)
+fig, ax = plt.subplots(figsize=(6.2, 3.2), layout="constrained")
+ax.plot(year, leinert / 1e9, label="LeinertZodi")
+ax.axhline(float(AYOZodi().photon_radiance(550.0, None, 0.0)) / 1e9, ls="--", color="gray", label="AYOZodi")
+ax.set_xlabel("Time from the scene epoch [d]")
+ax.set_ylabel("Radiance at 550 nm\n" r"[$10^9$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]")
+ax.legend(frameon=False)
+plt.show()
 ```
 
 The result is in ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$. A scene built without

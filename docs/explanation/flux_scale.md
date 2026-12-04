@@ -25,8 +25,11 @@ Let's use the shared system and see what the star's scale does to the planet.
 
 ```{code-cell} ipython3
 import equinox as eqx
+import eyepiece as ep
+import hwostyle
 import jax
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 from hwoutils.constants import Mearth2kg, Msun2kg
 
 from skyscapes import AYOZodi, Scene
@@ -34,6 +37,8 @@ from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import BlackbodyStar, Planet
 
 jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
+plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 
 scene = Scene.from_classical(
     BlackbodyStar(teff_K=5772.0, radius_m=6.957e8),
@@ -60,7 +65,27 @@ print("contrast, scaled over original:", contrast_ratio[0])
 print("planet flux, scaled over original:", flux_ratio[0])
 ```
 
-The planet's contrast does not move, and its flux doubles. The star appears in both the
+The planet's contrast does not move, and its flux doubles. The curves below show the
+two quantities over a year for the original star (solid) and the scaled one (dashed).
+
+```{code-cell} ipython3
+dense = jnp.linspace(0.0, 365.25, 150)
+color = ep.style.SourceStyles(["Earth-like"])["Earth-like"]["color"]
+fig, axes = plt.subplots(1, 2, figsize=(8.5, 3.2), layout="constrained")
+for ax, quantity, label in (
+    (axes[0], "contrasts", "Contrast at 550 nm [$10^{-10}$]"),
+    (axes[1], "planet_flux_densities", "Planet flux density\n" r"[$10^{-3}$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]"),
+):
+    unit = 1e-10 if quantity == "contrasts" else 1e-3
+    ax.plot(dense, getattr(scene, quantity)(550.0, dense)[0] / unit, color=color, label="star scale 1")
+    ax.plot(dense, getattr(bright_star, quantity)(550.0, dense)[0] / unit, "--", color=color, label="star scale 2")
+    ax.set_xlabel("Time [d]")
+    ax.set_ylabel(label)
+    ax.legend(frameon=False)
+plt.show()
+```
+
+The star appears in both the
 numerator and the denominator of the contrast, so a brighter star leaves the ratio
 alone, while the planet reflects twice as much light. The star's scale is the right
 handle when the whole system is brighter, and the wrong one to change the planet's
@@ -78,6 +103,19 @@ bigger_planet = eqx.tree_at(
 )
 print("flux_scale = 2:       ", bright_planet.contrasts(550.0, times)[0] / scene.contrasts(550.0, times)[0])
 print("radius times sqrt(2): ", bigger_planet.contrasts(550.0, times)[0] / scene.contrasts(550.0, times)[0])
+```
+
+The planet's contrast over a year for the three cases:
+
+```{code-cell} ipython3
+fig, ax = plt.subplots(figsize=(5.5, 3.2), layout="constrained")
+ax.plot(dense, scene.contrasts(550.0, dense)[0] / 1e-10, color="gray", label="original")
+ax.plot(dense, bright_planet.contrasts(550.0, dense)[0] / 1e-10, color=color, lw=3, label=r"flux_scale = 2")
+ax.plot(dense, bigger_planet.contrasts(550.0, dense)[0] / 1e-10, "k--", label=r"radius $\times \sqrt{2}$")
+ax.set_xlabel("Time [d]")
+ax.set_ylabel("Contrast at 550 nm [$10^{-10}$]")
+ax.legend(frameon=False)
+plt.show()
 ```
 
 Doubling the scale and multiplying the radius by $\sqrt{2}$ are the same change, so a

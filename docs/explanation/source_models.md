@@ -59,6 +59,7 @@ concrete `AbstractStar` implementations answer it at different levels of detail.
 build one of each for a Sun-like star at 10 pc and ask them all.
 
 ```{code-cell} ipython3
+import eyepiece as ep
 import hwostyle
 import jax
 import jax.numpy as jnp
@@ -155,6 +156,29 @@ by_hand = np.pi * planck * (6.957e8 / (10.0 * pc2m)) ** 2 * nm2m  # per nm
 print(f"by hand: {by_hand:.6e}   BlackbodyStar: {float(level):.6e}")
 ```
 
+The same three factors over the whole band, one panel per step: the photon radiance of
+the Planck law, the surface flux $\pi B_\mathrm{ph}$, and the diluted flux at the
+observer, where the dots are `BlackbodyStar` itself.
+
+```{code-cell} ipython3
+wl = np.linspace(400.0, 900.0, 200)
+planck_nm = 2 * c / (wl * nm2m) ** 4 / np.expm1(h * c / (wl * nm2m * k_B * 5772.0)) * nm2m
+dilution = (6.957e8 / (10.0 * pc2m)) ** 2
+steps = [
+    (planck_nm / 1e22, r"$B_\mathrm{ph}$ [$10^{22}$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]"),
+    (np.pi * planck_nm / 1e23, r"$\pi B_\mathrm{ph}$ [$10^{23}$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]"),
+    (np.pi * planck_nm * dilution / 1e6, r"At the observer [$10^6$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$]"),
+]
+color = ep.style.role("star")
+fig, axes = plt.subplots(1, 3, figsize=(10, 3.0), layout="constrained")
+for ax, (curve, label) in zip(axes, steps):
+    ax.plot(wl, curve, color=color)
+    ax.set_xlabel("Wavelength [nm]")
+    ax.set_ylabel(label)
+axes[2].plot(wl[::25], blackbody.photon_flux_density(jnp.asarray(wl[::25]), 0.0, dist_pc=10.0) / 1e6, "o", ms=4, color="k")
+plt.show()
+```
+
 ### The table behind a `Star`
 
 `flux_density_jy` is the observer's disk-integrated spectral flux density, shape
@@ -207,8 +231,31 @@ two_planet = Planet(
 print(two_planet)
 ```
 
-The printout reads `K=2`, one radius and one albedo per planet. This is the
-per-planet-type batching convention. Planets whose physical models are different
+The printout reads `K=2`, one radius and one albedo per planet. The two planets'
+Lambert contrast over phase angle, each at its own distance from the star (1 and
+5.2 AU), shows what one entry per planet carries.
+
+```{code-cell} ipython3
+beta = jnp.linspace(0.0, jnp.pi * 0.98, 100)[None, :] * jnp.ones((2, 1))
+distance_AU = jnp.array([[1.0], [5.2]]) * jnp.ones((2, 100))
+two_contrast = two_planet.physical_model.contrast(
+    phase_angle_rad=beta,
+    star_planet_distance_AU=distance_AU,
+    wavelength_nm=550.0,
+    Rp_Rearth=two_planet.Rp_Rearth,
+)
+names = ["Earth-like", "Jupiter-like"]
+planet_styles = ep.style.SourceStyles(names)
+fig, ax = plt.subplots(figsize=(5.8, 3.2), layout="constrained")
+for k, name in enumerate(names):
+    ax.semilogy(jnp.rad2deg(beta[k]), two_contrast[k], color=planet_styles[name]["color"], label=name)
+ax.set_xlabel("Phase angle [deg]")
+ax.set_ylabel("Contrast at 550 nm")
+ax.legend(frameon=False)
+plt.show()
+```
+
+This is the per-planet-type batching convention. Planets whose physical models are different
 classes go into `Scene.planets` as a tuple of `Planet` instances, one per class.
 
 The printout is the whole planet group. How a `Planet` is placed on an orbit and read
@@ -278,7 +325,23 @@ plt.show()
 ```
 
 Each panel has its own color scale, so the tilted disk is not brighter or fainter than the
-face-on one by what the colorbars show.
+face-on one by what the colorbars show. The same disk along a line through the star, face-on,
+shows its radial profile: the radiance peaks near `sma_AU` and falls off with the inner
+and outer slopes, with the radial law drawn in arcsec offsets on the pixel grid.
+
+```{code-cell} ipython3
+face_on = disk.photon_radiance(
+    550.0, 0.0, star=blackbody, dist_pc=10.0, grid=grid, inclination_deg=0.0, position_angle_deg=0.0
+)
+offset_AU = np.arange(1, 41) * 0.01 * 10.0  # arcsec per pixel times pc is AU
+fig, ax = plt.subplots(figsize=(5.8, 3.2), layout="constrained")
+ax.loglog(offset_AU, np.asarray(face_on.data)[40, 41:81] / 1e9)
+ax.axvline(1.0, ls="--", color="gray", label="sma_AU")
+ax.set_xlabel("Offset from the star [AU]")
+ax.set_ylabel("Disk radiance\n" r"[$10^9$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]")
+ax.legend(frameon=False)
+plt.show()
+```
 
 Parametric disks carry a typed `amplitude` and no orientation: the scene owns it, as
 `Scene.midplane_inc_deg` and `Scene.midplane_position_angle_deg`, and a disk read on its
@@ -313,6 +376,24 @@ calibration](disk_calibration.md).
 an exoplanet yield code. Its level is in zodis, multiples of the Solar System's
 zodiacal dust. Its radiance depends only on the projected physical separation from the star. It ignores time, the star and the
 midplane angles, and diverges at zero separation.
+
+The exozodi's radiance along a line through the star, for two levels, shows its
+dependence on separation and its divergence toward zero.
+
+```{code-cell} ipython3
+from skyscapes.disk import AYOExozodi
+
+fig, ax = plt.subplots(figsize=(5.8, 3.2), layout="constrained")
+for level_zodis in (1.0, 3.0):
+    exozodi = AYOExozodi(level_zodis=level_zodis).photon_radiance(
+        550.0, 0.0, star=blackbody, dist_pc=10.0, grid=grid, inclination_deg=0.0, position_angle_deg=0.0
+    )
+    ax.loglog(offset_AU, np.asarray(exozodi.data)[40, 41:81] / 1e9, label=f"{level_zodis:.0f} zodi")
+ax.set_xlabel("Projected separation [AU]")
+ax.set_ylabel("Exozodi radiance\n" r"[$10^9$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]")
+ax.legend(frameon=False)
+plt.show()
+```
 
 ### Which disk to use
 

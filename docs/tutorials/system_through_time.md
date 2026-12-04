@@ -143,11 +143,16 @@ print(f"estimated range: {a_AU / dist_pc * jnp.cos(jnp.deg2rad(60.0)):.3f}"
 print(f"simulated range: {separation.min():.3f} to {separation.max():.3f} arcsec")
 ```
 
-The simulated range matches. The two quantities over the year:
+The simulated range matches. The two quantities over the year, with the estimated range
+dashed:
 
 ```{code-cell} ipython3
 fig, axes = plt.subplots(2, 1, figsize=(6, 5), sharex=True, layout="constrained")
 axes[0].plot(times, separation[0] * 1e3)
+axes[0].axhline(a_AU / dist_pc * jnp.cos(jnp.deg2rad(60.0)) * 1e3, ls="--", color="gray", label="estimated range")
+axes[0].axhline(a_AU / dist_pc * 1e3, ls="--", color="gray")
+axes[0].set_ylim(40, 118)
+axes[0].legend(frameon=False, loc="upper center")
 axes[0].set_ylabel("Separation [mas]")
 axes[1].plot(times, position_angle[0])
 axes[1].set_ylabel("Position angle [deg]")
@@ -208,6 +213,19 @@ print(f"bound: {90 - 60:.0f} to {90 + 60:.0f} degrees")
 print(f"simulated: {phase.min():.1f} to {phase.max():.1f} degrees")
 ```
 
+The bound is the pair of dashed lines, and the curve touches both.
+
+```{code-cell} ipython3
+fig, ax = plt.subplots(figsize=(6, 3.2), layout="constrained")
+ax.axhline(90 - 60, ls="--", color="gray", label=r"$90^\circ \pm i$")
+ax.axhline(90 + 60, ls="--", color="gray")
+ax.plot(times, phase[0], color=styles["Earth-like"]["color"])
+ax.set_xlabel("Time [d]")
+ax.set_ylabel("Phase angle [deg]")
+ax.legend(frameon=False, loc="upper right")
+plt.show()
+```
+
 ## Contrast over the season
 
 Now the physical model does its job. {meth}`skyscapes.Scene.contrasts` takes the phase
@@ -239,6 +257,23 @@ print(f"contrast at full phase: {full_phase:.2e}")
 for beta_deg in (30.0, 150.0):
     estimate = full_phase * lambert_phase(jnp.deg2rad(beta_deg))
     print(f"estimate at beta = {beta_deg:.0f} deg: {estimate:.2e}")
+```
+
+The estimates sit on the Lambert curve, which is the full-phase contrast scaled by
+$\Phi(\beta)$.
+
+```{code-cell} ipython3
+beta_curve = jnp.linspace(0.0, jnp.pi, 181)
+fig, ax = plt.subplots(figsize=(5.5, 3.2), layout="constrained")
+color = styles["Earth-like"]["color"]
+ax.plot(jnp.rad2deg(beta_curve), full_phase * lambert_phase(beta_curve) / 1e-10, color=color)
+for beta_deg in (30.0, 150.0):
+    estimate = full_phase * lambert_phase(jnp.deg2rad(beta_deg))
+    ax.plot(beta_deg, estimate / 1e-10, "o", color="k")
+ax.plot(0.0, full_phase / 1e-10, "o", color="k")
+ax.set_xlabel("Phase angle [deg]")
+ax.set_ylabel(r"Contrast at 1 AU [$10^{-10}$]")
+plt.show()
 ```
 
 The scene's contrast should land close to these, up to the 3.4 percent change in
@@ -336,6 +371,16 @@ rate = flux[0] * area_m2 * 100.0  # photons per second in the band
 print(f"collecting area: {area_m2:.1f} m^2")
 print(f"brightest: {rate.max():.2f} photons/s, faintest: {rate.min():.3f} photons/s")
 print(f"photons in a one-hour exposure at the brightest phase: {rate.max() * 3600:.0f}")
+```
+
+The rate over the year, on a logarithmic axis because the phase swing is large:
+
+```{code-cell} ipython3
+fig, ax = plt.subplots(figsize=(6, 3.2), layout="constrained")
+ax.semilogy(times, rate, color=styles["Earth-like"]["color"])
+ax.set_xlabel("Time [d]")
+ax.set_ylabel("Planet photon rate in the band [ph/s]")
+plt.show()
 ```
 
 A few thousand photons per hour at the brightest phase, and a few percent of that at the
