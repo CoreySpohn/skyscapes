@@ -28,7 +28,6 @@ from skyscapes.scene import Planet, Scene, Star
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
-plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 
 wavelengths_nm = np.linspace(400.0, 900.0, 2001)
 star = Star(
@@ -51,6 +50,12 @@ scene = Scene.from_classical(
     w_rad=0.0,
     M0_rad=0.3,
 )
+```
+
+```{code-cell} ipython3
+:tags: [remove-cell]
+
+plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 ```
 
 ## Define the band and its response

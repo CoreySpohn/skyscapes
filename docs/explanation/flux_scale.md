@@ -38,7 +38,6 @@ from skyscapes.scene import BlackbodyStar, Planet
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
-plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 
 scene = Scene.from_classical(
     BlackbodyStar(teff_K=5772.0, radius_m=6.957e8),
@@ -63,6 +62,12 @@ contrast_ratio = bright_star.contrasts(550.0, times) / scene.contrasts(550.0, ti
 flux_ratio = bright_star.planet_flux_densities(550.0, times) / scene.planet_flux_densities(550.0, times)
 print("contrast, scaled over original:", contrast_ratio[0])
 print("planet flux, scaled over original:", flux_ratio[0])
+```
+
+```{code-cell} ipython3
+:tags: [remove-cell]
+
+plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 ```
 
 The planet's contrast does not move, and its flux doubles. The curves below show the

@@ -36,7 +36,6 @@ from skyscapes.scene import BlackbodyStar, Planet
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
-plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 
 star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
 planet = Planet(jnp.ones(1), LambertianPhysicalModel(jnp.array([0.3])))
@@ -55,6 +54,12 @@ scene = Scene.from_classical(
     local_zodi=AYOZodi(),
 )
 print(scene)
+```
+
+```{code-cell} ipython3
+:tags: [remove-cell]
+
+plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 ```
 
 The printout has two kinds of entry. The lines `star`, `planet[0]`, `disk` and

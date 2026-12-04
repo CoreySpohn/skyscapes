@@ -28,6 +28,11 @@ from skyscapes.scene import FlatStar, Planet
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
+```
+
+```{code-cell} ipython3
+:tags: [remove-cell]
+
 plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 ```
 
