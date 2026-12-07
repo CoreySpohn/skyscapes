@@ -159,6 +159,80 @@ class AbstractStar(eqx.Module):
         values = self._photon_flux_density(nodes[..., None], time, dist_pc=dist_pc)
         return jnp.broadcast_to(values, nodes.shape + time.shape)
 
+    def band_flux_density_jy(
+        self,
+        quadrature,
+        resolution,
+        response: Array,
+        time_d: Array,
+        *,
+        dist_pc: Array,
+    ) -> Array:
+        """Band flux density [Jy] through ``response``, with ``flux_scale``.
+
+        The flux density of a source flat in F_nu that gives the same detected
+        photon rate through ``response`` as this star: the response-weighted
+        band integral of :meth:`node_flux_density` divided by the
+        response-weighted band integral of a 1 Jy flat-F_nu reference on
+        ``quadrature``. Includes ``flux_scale`` through
+        :meth:`node_flux_density`.
+
+        This is a reporting helper for tables and priors: nothing in the
+        forward model divides by it. Only the reference sum divides the
+        numerator (positive for any positive response), never the star's own
+        total, so a zero-flux star gives zero with finite derivatives. Padded
+        quadrature nodes carry zero weight and do not contribute. Each band's
+        active response is normalized by its maximum magnitude (floored at
+        ``tiny`` to avoid 0/0 during normalization) before weighting, so
+        overall rescalings of ``response`` do not overflow the band sums. A
+        band whose active response is identically zero (or all-padding) gives
+        0/0 (NaN).
+
+        Args:
+            quadrature: Band rule from ``optixstuff.spectral.Quadrature.build``.
+            resolution: ``optixstuff.spectral.Resolution`` built for the rule and
+                the scene's tables; a smooth star does not read it.
+            response: Spectral response on the rule's nodes, shape ``(W, Q)``,
+                up to any positive overall scale. An identically zero active
+                row yields NaN.
+            time_d: Observation times, days from the scene epoch, shape ``(T,)``.
+            dist_pc: Observer distance [pc].
+
+        Returns:
+            Band flux density [Jy], shape ``(W, T)``.
+
+        Raises:
+            ValueError: If ``response`` does not match ``quadrature.nodes_nm``
+                in shape.
+        """
+        flux = self.node_flux_density(quadrature, resolution, time_d, dist_pc=dist_pc)
+        dtype = _working_dtype(
+            flux, response, quadrature.nodes_nm, quadrature.weights_nm
+        )
+        nodes = jnp.asarray(quadrature.nodes_nm, dtype=dtype)
+        weights = jnp.asarray(quadrature.weights_nm, dtype=dtype)
+        tau = jnp.asarray(response, dtype=dtype)
+        if tau.shape != nodes.shape:
+            raise ValueError(f"response must have shape {nodes.shape}, got {tau.shape}")
+        flux = jnp.asarray(flux, dtype=dtype)
+        active = weights != 0
+        safe_nodes = jnp.where(active, nodes, 1)
+        ref = jy_to_photons_per_nm_per_m2(1.0, safe_nodes)
+        tau_active = jnp.where(active, tau, 0)
+        tiny = jnp.asarray(jnp.finfo(dtype).tiny, dtype=dtype)
+        tau_scale = jnp.maximum(
+            jnp.max(jnp.abs(tau_active), axis=1, keepdims=True), tiny
+        )
+        # A peak near the top of the range has a reciprocal that flushes to zero.
+        shrink = jnp.where(tau_scale > jnp.finfo(dtype).max / 8, 0.125, 1.0)
+        tau_norm = (tau_active * shrink) / jax.lax.stop_gradient(tau_scale * shrink)
+        tau_weights = tau_norm * weights
+        numerator = jnp.sum(
+            jnp.where(active[..., None], flux, 0) * tau_weights[..., None], axis=1
+        )
+        denominator = jnp.sum(ref * tau_weights, axis=1)
+        return numerator / denominator[:, None]
+
     def calibration_flux_density(self, band, time_d, *, dist_pc: Array) -> Array:
         """Mean of the unscaled photon flux density over a band [ph s^-1 m^-2 nm^-1].
 
