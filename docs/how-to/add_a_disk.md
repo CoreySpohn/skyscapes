@@ -10,7 +10,7 @@ mystnb:
 # Add a disk to a scene
 
 A scene holds at most one disk, the exozodi, and the scene owns its orientation.
-The steps below build a parametric {class}`skyscapes.disk.GraterDisk`, attach it
+The steps below build a {class}`skyscapes.disk.ParametricDisk` with {func}`skyscapes.disk.from_augereau`, attach it
 to a scene with an inclination and a position angle, and read its radiance on a
 sky grid. For how the angles are defined, see
 [scene geometry and views](../explanation/scene_geometry.md).
@@ -24,7 +24,7 @@ from optixstuff.grids import PixelGrid, SkyOrientation
 from zodi import SurfaceBrightnessDust
 
 import skyscapes
-from skyscapes.disk import GraterDisk
+from skyscapes.disk import from_augereau
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import FlatStar, Planet
 
@@ -40,16 +40,18 @@ A disk is a dust density profile times a scattering law.
   that turns over at `sma_AU`, with inner and outer slopes.
 - `ksi0_AU`, `gamma`, `beta`: the vertical scale height at `sma_AU` and how it
   flares with radius.
-- `rmin_AU`, `rmax_AU`: the inner and outer edges.
+- `rmin_AU`, `rmax_AU`, `taper_width_AU`: the inner and outer edges, each a smooth
+  ramp of the stated width inside the edge.
 - `wavelengths_nm`, `g_HG_grid`, `Ag_grid`: the Henyey-Greenstein asymmetry
   and the albedo, tabulated against wavelength.
 - `amplitude`: how bright the disk is. `SurfaceBrightnessDust(level=3,
   reference_radius_au=3.0)` fixes the level by the brightness at the
   reference radius, as in [disk calibration](../explanation/disk_calibration.md).
-- `n_slices_los`: how many slices the line-of-sight integral uses.
+- `reference_wavelength_nm`: the wavelength at which the scattering spectrum is one.
+- `n_los_nodes`: how many Gauss-Legendre nodes the line-of-sight integral uses.
 
 ```{code-cell} ipython3
-disk = GraterDisk(
+disk = from_augereau(
     sma_AU=jnp.array(3.0),
     alpha_in=jnp.array(5.0),
     alpha_out=jnp.array(-3.0),
@@ -62,7 +64,9 @@ disk = GraterDisk(
     g_HG_grid=jnp.array([0.4, 0.4]),
     Ag_grid=jnp.array([0.3, 0.3]),
     amplitude=SurfaceBrightnessDust(level=3, reference_radius_au=3.0),
-    n_slices_los=41,
+    taper_width_AU=0.1,
+    reference_wavelength_nm=550.0,
+    n_los_nodes=64,
 )
 ```
 

@@ -83,8 +83,9 @@ def ring_sky(radius, incl_deg, position_angle_deg, n=361):
 def disk_radii_AU(disk):
     """Inner and outer truncation radii of a disk, when it declares them.
 
-    Parametric disks (``GraterDisk``, ``ExovistaParametricDisk``) carry
-    ``rmin_AU`` / ``rmax_AU``; a ``CompositeDisk`` spans its components. A
+    A ``ParametricDisk`` reports the support of its surface density (the union
+    over a sum of terms; a spline spans its breakpoints). The legacy classes
+    carry ``rmin_AU`` / ``rmax_AU``; a ``CompositeDisk`` spans its components. A
     pre-rendered disk (``ExovistaDisk``) has no radii, and gives None.
 
     Args:
@@ -101,9 +102,30 @@ def disk_radii_AU(disk):
         if not radii:
             return None
         return min(r[0] for r in radii), max(r[1] for r in radii)
+    if hasattr(disk, "surface_density"):
+        return _support_AU(disk.surface_density)
     if hasattr(disk, "rmin_AU") and hasattr(disk, "rmax_AU"):
         return float(disk.rmin_AU), float(disk.rmax_AU)
     return None
+
+
+def _support_AU(density):
+    """Inner and outer support radii of a surface density [AU], or None."""
+    terms = getattr(density, "terms", None)
+    if terms is not None:
+        radii = [r for r in (_support_AU(t) for t in terms) if r is not None]
+        if not radii:
+            return None
+        return min(r[0] for r in radii), max(r[1] for r in radii)
+    if hasattr(density, "profile"):
+        return _support_AU(density.profile)
+    if hasattr(density, "inner_radius_AU"):
+        inner = float(density.inner_radius_AU)
+    elif hasattr(density, "knots_AU"):
+        inner = float(density.knots_AU.values[0])
+    else:
+        return None
+    return inner, float(density.outer_radius_AU)
 
 
 def zodi_sightline(ecliptic_latitude_deg, helioecliptic_longitude_deg):

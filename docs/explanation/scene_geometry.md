@@ -38,7 +38,7 @@ from optixstuff.grids import PixelGrid, SkyOrientation
 from zodi import SurfaceBrightnessDust
 
 from skyscapes import Scene, viz
-from skyscapes.disk import GraterDisk
+from skyscapes.disk import from_augereau
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import FlatStar, Planet
 
@@ -66,7 +66,7 @@ planets = Planet(
     Rp_Rearth=jnp.array([1.0, 3.0]),
     physical_model=LambertianPhysicalModel(Ag=jnp.array([0.3, 0.3])),
 )
-disk = GraterDisk(
+disk = from_augereau(
     sma_AU=jnp.array(3.0),
     alpha_in=jnp.array(5.0),
     alpha_out=jnp.array(-3.0),
@@ -79,7 +79,9 @@ disk = GraterDisk(
     g_HG_grid=jnp.array([0.4, 0.4]),
     Ag_grid=jnp.array([0.3, 0.3]),
     amplitude=SurfaceBrightnessDust(level=3, reference_radius_au=3.0),
-    n_slices_los=41,
+    taper_width_AU=0.1,
+    reference_wavelength_nm=550.0,
+    n_los_nodes=64,
 )
 grid = PixelGrid.regular((121, 121), 0.0085, "arcsec", orientation=SkyOrientation(0.0))
 system = Scene.from_classical(
