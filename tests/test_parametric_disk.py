@@ -35,6 +35,7 @@ from skyscapes.disk import (
     ChromaticAnchoredHenyeyGreensteinPhase,
     CompositeDisk,
     ExovistaParametricDisk,
+    ExovistaRadialProfile,
     GaussianRingRadialProfile,
     GaussianVerticalProfile,
     GraterDisk,
@@ -49,10 +50,13 @@ from skyscapes.disk import (
     TwoPowerLawRadialProfile,
     density_level,
     from_augereau,
+    from_exovista,
+    thin_disk_scattering_cosine_range,
     zero_magnitude_photon_flux_density,
 )
 from skyscapes.disk._los import TAIL_TOLERANCE
-from skyscapes.scene import FlatStar, Scene
+from skyscapes.scene import FlatStar, Scene, Star
+from skyscapes.scene.star import _NodeStar
 from skyscapes.viz._geometry import disk_axes_sky
 from tests.conftest import radiance, sky_grid
 from tests.test_disk import solar_star
@@ -182,6 +186,78 @@ def test_legacy_wrappers_match_their_captured_references(precision):
     (3.2e-5 against 1025 nodes on the legacy kernel itself).
     """
     stored_reference(_LEGACY_PATH, precision, _legacy_values(), _legacy_bound, _REGEN)
+
+
+# The legacy ExoVista edges are hard; the port ramps them over 0.1 AU.
+_PORT_EXOVISTA_TAPER_AU = 0.1
+
+
+def ported_disk(kind, n_nodes, **moved):
+    """The ParametricDisk port of one legacy case, with some legacy inputs moved."""
+    if kind == "grater":
+        params = {**LEGACY_GRATER, **moved}
+        taper = params.pop("cutoff_width_AU")
+        return from_augereau(
+            **params,
+            taper_width_AU=taper,
+            amplitude=DensityDust(
+                level=1.0, profile_id="grater-1999", calibration_id="unit-profile"
+            ),
+            reference_wavelength_nm=LEGACY_WAVELENGTH_NM,
+            n_los_nodes=n_nodes,
+        )
+    return from_exovista(
+        **{**LEGACY_EXOVISTA, **moved},
+        taper_width_AU=_PORT_EXOVISTA_TAPER_AU,
+        amplitude=DensityDust(
+            level=1.0, profile_id="exovista-parametric", calibration_id="unit-profile"
+        ),
+        reference_wavelength_nm=LEGACY_WAVELENGTH_NM,
+        n_los_nodes=n_nodes,
+    )
+
+
+@vv.regression
+def test_ports_match_the_legacy_references(precision):
+    """Fails if from_augereau or from_exovista stops rendering its legacy disk.
+
+    The ports of the legacy cases (a chromatic Grater ring read at 550 nm,
+    between knots where g and the albedo both vary, and an ExoVista ring) are
+    rendered on the stored grids and compared with the legacy images, and in
+    float64 their derivatives by central differences (relative step 1e-5)
+    with the stored legacy derivatives. Tolerance basis: spike, the legacy
+    bounds of 1e-6 (Grater) and 5e-5 (ExoVista) of each key's peak, above the
+    about 1e-7 to which float64 images converge (the window drops the
+    vertical law below TAIL_TOLERANCE, exp(-16) = 1.1e-7 of its peak); measured
+    8.5e-9 and 1.35e-5 for the images in float64 (the ExoVista value is the
+    legacy class's own drift on the new window, not the port), 5.1e-7 in
+    float32, and at most 6.3e-8 and 1.2e-5 for the derivatives. Float32
+    derivatives are skipped: central differences there are limited to about
+    1e-4 by the step. Mutants: without forward scattering (g = 0) the
+    Grater image moves by 0.49 of its peak; linear interpolation of the
+    tabulated g and albedo moves it by 5.7e-3 (g is linear across these
+    knots, so only the albedo's interpolation is pinned).
+    """
+    stored = np.load(_LEGACY_PATH)
+    lane = np.dtype(precision).name
+    for name, (kind, inclination, n_nodes, step, leaves) in LEGACY_CASES.items():
+        base = LEGACY_GRATER if kind == "grater" else LEGACY_EXOVISTA
+        render = eqx.filter_jit(lambda d, i=inclination, s=step: legacy_image(d, i, s))
+        values = {"image": render(ported_disk(kind, n_nodes))}
+        if lane == "float64":
+            for leaf in leaves:
+                delta = 1e-5 * abs(base[leaf])
+                up, down = (
+                    render(ported_disk(kind, n_nodes, **{leaf: base[leaf] + d}))
+                    for d in (delta, -delta)
+                )
+                values[f"d_{leaf}"] = (up - down) / (2 * delta)
+        for key, value in values.items():
+            reference = stored[f"{lane}/{name}/{key}"]
+            bound = _legacy_bound(name).rtol * np.abs(reference).max()
+            np.testing.assert_allclose(
+                np.asarray(value), reference, rtol=0, atol=bound, err_msg=key
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -391,7 +467,9 @@ def test_inclined_rays_match_an_independent_chord_integral(case, inclination):
     512 nodes the float64 error is at most 1.2e-8 of it, except 9.3e-6 for
     the narrow ring at 88.5 deg, whose window is the 5 AU chord crossing a
     0.05 AU ring twice (a subdivided window would need fewer nodes); float32
-    adds 1.2e-6.
+    adds 1.2e-6. Float64 agreement is limited to about 1e-7 of the peak by
+    the window, which drops the vertical law below TAIL_TOLERANCE (exp(-16),
+    1.1e-7 of its peak).
     """
     disk = _CHORD_DISKS[case]()
     east, north = _CHORD_POINTS_AU.T
@@ -401,6 +479,47 @@ def test_inclined_rays_match_an_independent_chord_integral(case, inclination):
     )
     assert expected.max() > 0
     np.testing.assert_allclose(image, expected, rtol=0, atol=2e-5 * expected.max())
+
+
+def _edge_on_ring(n_nodes):
+    """An ExoVista-like ring at 1 AU, dror 0.05, scale height 0.07 AU."""
+    return _disk(
+        ExovistaRadialProfile(1.0, 0.05, 0.2, 1.0, 0.1, 3.0, 0.05),
+        vertical=GaussianVerticalProfile(0.05 * math.sqrt(2.0), 1.0, 1.0),
+        phase=AnchoredHenyeyGreensteinPhase(g=jnp.array([0.4])),
+        n_los_nodes=n_nodes,
+    )
+
+
+@vv.case("disk-brightness", "code-verification")
+def test_narrow_edge_on_ring_converges_at_the_documented_node_counts():
+    """Fails if the node count a narrow edge-on ring needs grows past the docs.
+
+    An ExoVista-like ring (``dror = 0.05``, C0 slope breaks, outer radius
+    3 AU) at 88.5 deg, read along the midplane from ansa to ansa and 0.03 AU
+    off it, against 1024 nodes. A single Gauss-Legendre rule spans the whole
+    chord, so its nodes must resolve the 0.1 AU ring on a chord of up to 6 AU:
+    convergence is algebraic, not spectral. Tolerance basis: spike, the
+    measured peak-relative errors with a margin of about 1.5: 0.67 at 32
+    nodes, 0.16 at 64, 0.077 at 128 and 7.1e-4 at 512 (the reference itself
+    is 2.2e-4 from 2048 nodes). ``ParametricDisk`` documents 512 nodes for
+    1e-3 on such a ring.
+    """
+    east = np.linspace(-1.3, 1.3, 53)
+    east = np.concatenate([east, east])
+    north = np.repeat([0.0, 0.03], 53)
+    reference = np.asarray(_point(_edge_on_ring(1024), east, north, 88.5))
+    peak = np.abs(reference).max()
+    errors = {
+        n: np.abs(
+            np.asarray(_point(_edge_on_ring(n), east, north, 88.5)) - reference
+        ).max()
+        / peak
+        for n in (32, 64, 128, 512)
+    }
+    bounds = {32: 1.0, 64: 0.25, 128: 0.12, 512: 1.1e-3}
+    assert all(errors[n] <= bounds[n] for n in bounds), errors
+    assert errors[32] > errors[64] > errors[128] > errors[512], errors
 
 
 # ---------------------------------------------------------------------------
@@ -808,6 +927,43 @@ def _ring_reads(disk, star, wavelength_nm, radius_AU, n_azimuths=12):
     )
 
 
+@pytest.mark.parametrize("inclination", [0.0, 35.0, 90.0, 145.0])
+def test_thin_disk_scattering_cosines_span_plus_minus_sin_i(inclination):
+    """Fails if the thin-disk range is not the midplane's own extremes.
+
+    A midplane point at azimuth phi from the line of nodes scatters at
+    ``mu = sin(i) sin(phi)``: the extremes are ``-+|sin i|``, reached on the
+    minor axis, and the range is symmetric about 90 deg. Tolerance basis:
+    floating-point, 2 roundings of one.
+    """
+    low, high = thin_disk_scattering_cosine_range(jnp.asarray(inclination))
+    phi = np.linspace(0.0, 2.0 * np.pi, 721)
+    mu = np.sin(np.radians(inclination)) * np.sin(phi)
+    tolerance = float(ulps(2, 1.0))
+    np.testing.assert_allclose([low, high], [mu.min(), mu.max()], atol=tolerance)
+
+
+def test_spline_difference_matrix_annihilates_low_order_weights():
+    """Fails if the smoothness penalty misses or adds a polynomial null space.
+
+    The ``order``-th difference of the weights vanishes on polynomials in
+    the weight index below that order and not on the next one, which the
+    operator maps to the constant ``order!``. Shape ``(n - order, n)``.
+    Tolerance basis: floating-point, 64 roundings of the largest weight.
+    """
+    profile = SplineRadialProfile(_KNOTS_AU, jnp.ones(9))
+    index = np.arange(9.0)
+    for order in (1, 2, 3):
+        matrix = np.asarray(profile.difference_matrix(order))
+        assert matrix.shape == (9 - order, 9)
+        tolerance = float(ulps(64, index.max() ** order))
+        for power in range(order):
+            np.testing.assert_allclose(matrix @ index**power, 0.0, atol=tolerance)
+        np.testing.assert_allclose(
+            matrix @ index**order, math.factorial(order), atol=tolerance
+        )
+
+
 @vv.case("disk-brightness", "code-verification")
 def test_surface_brightness_calibrates_the_azimuthal_mean():
     """Fails if the calibration reads one point, or a density level is rescaled.
@@ -891,20 +1047,104 @@ def test_band_calibration_matches_independent_passband_integration(rule, precisi
     assert abs(level_ratio - 1) > 1e-3
 
 
+def _kinked_star():
+    """A linearly interpolated table with knots inside V that are not the disk's."""
+    return Star(
+        wavelengths_nm=jnp.array([400.0, 530.0, 575.0, 700.0]),
+        times_d=jnp.array([0.0]),
+        flux_density_jy=jnp.array([[2000.0], [4000.0], [2500.0], [3000.0]]),
+        luminosity_Lsun=1.0,
+        interpolation_method="linear",
+    )
+
+
+def _band_rule(edges, n_points):
+    """Gauss-Legendre nodes and band-mean weights on the cells between edges."""
+    x, w = np.polynomial.legendre.leggauss(n_points)
+    widths = np.diff(edges)[:, None]
+    nodes = (edges[:-1, None] + widths * (x + 1) / 2).ravel()
+    weights = (widths * w / 2).ravel() / (edges[-1] - edges[0])
+    return nodes, weights
+
+
+@vv.case("disk-brightness", "code-verification")
+@pytest.mark.parametrize("star_kind", ["solar", "kinked"])
+def test_band_calibration_on_a_tabulated_star_matches_a_dense_reference(
+    star_kind, precision
+):
+    """Fails if a chromatic calibration on a tabulated host ignores its knots.
+
+    The chromatic gray-phase disk of the band test on the linear solar table
+    of the other disk tests (one knot in V, at the spectrum's own 550 nm), and
+    on a table with knots at 530 and 575 nm that the disk does not have.
+    Truth: the band mean of the rendered face-on azimuthal-mean radiance at
+    1 AU, by 32-point Gauss-Legendre on every cell between all breaks, equals
+    the promised surface brightness of the band rule. Tolerance basis:
+    floating-point, 1e-10 or 64 roundings of one; the calibration's eight
+    points per cell are exact for the linear table times the cubic spectrum
+    (measured 1.6e-15 in float64 and 1.0e-6 in float32). The response-only
+    cells (the rule before the star's knots were added) are off by 3.2e-5 on
+    the kinked table, far above.
+    """
+    star = solar_star() if star_kind == "solar" else _kinked_star()
+    amplitude = SurfaceBrightnessDust(level=3.0)
+    disk = _disk(phase=LogPolynomialPhase(jnp.zeros(1)), spectrum=_CHROMATIC)
+    disk = replace(disk, amplitude=amplitude)
+    knots = np.asarray(star.spectral_breaks_nm())
+    breaks = np.concatenate([[550.0], knots[(knots > 506.0) & (knots < 594.0)]])
+    edges = np.unique(np.concatenate([[506.0, 594.0], breaks]))
+    nodes, w = _band_rule(edges, 32)
+    reads = np.asarray(_ring_reads(disk, star, nodes, 1.0)).mean(axis=-1)
+    flux = np.asarray(star.photon_flux_density(jnp.asarray(nodes), 0.0, dist_pc=10.0))
+    zero = np.sum(w * jy_to_photons_per_nm_per_m2(3636.0, nodes))
+    host_mag = -2.5 * np.log10(np.sum(w * flux) / zero)
+    promised = (
+        amplitude.flux_ratio(
+            host_band_abs_mag=host_mag, host_luminosity_lsun=1.0, r_au=1.0
+        )
+        * zero
+        / arcsec2rad**2
+    )
+    tolerance = max(1e-10, float(ulps(64, 1.0)))
+    np.testing.assert_allclose(np.sum(w * reads), promised, rtol=tolerance)
+    if star_kind == "kinked":
+        # The same eight-point rule on the response's cells alone.
+        coarse, cw = _band_rule(np.array([506.0, 550.0, 594.0]), 8)
+        coarse_reads = np.asarray(_ring_reads(disk, star, coarse, 1.0)).mean(axis=-1)
+        coarse_flux = np.asarray(
+            star.photon_flux_density(jnp.asarray(coarse), 0.0, dist_pc=10.0)
+        )
+        dense_flux = np.asarray(
+            star.photon_flux_density(jnp.asarray(nodes), 0.0, dist_pc=10.0)
+        )
+        per_flux = np.sum(w * reads) / np.sum(w * dense_flux)
+        coarse_per_flux = np.sum(cw * coarse_reads) / np.sum(cw * coarse_flux)
+        assert abs(coarse_per_flux / per_flux - 1) > 1e-5
+
+
 def test_calibration_and_construction_errors_raise():
     """Fails if an inconsistent disk or calibration is accepted silently.
 
-    Exact refusals: a chromatic surface-brightness disk on a tabulated star, a
-    wrong profile id, an inclined calibration, a spectrum reference outside
-    its knots, slopes that do not straddle zero (directly and through
-    ``from_augereau``), a weight count that does not match the breakpoints,
-    unevenly spaced breakpoints and a nonpositive node count.
+    Exact refusals: a chromatic surface-brightness disk on a node star (no
+    knots to integrate between), a wrong profile id, nonpositive ring widths,
+    an inclined calibration, a spectrum reference outside its knots, slopes
+    that do not straddle zero (directly and through ``from_augereau``), a
+    weight count that does not match the breakpoints, unevenly spaced
+    breakpoints and a nonpositive node count.
     """
     chromatic = replace(
         _disk(spectrum=_CHROMATIC), amplitude=SurfaceBrightnessDust(level=1.0)
     )
-    with pytest.raises(LookupError, match="smooth star"):
-        density_level(chromatic.amplitude, chromatic, star=solar_star(), dist_pc=10.0)
+    one = jnp.ones(())
+    node_star = _NodeStar(
+        values=one, diameter_arcsec=0 * one, luminosity_Lsun=one, flux_scale=one
+    )
+    with pytest.raises(LookupError, match="node star"):
+        density_level(chromatic.amplitude, chromatic, star=node_star, dist_pc=10.0)
+    with pytest.raises(ValueError, match="outer_log_width must be positive"):
+        GaussianRingRadialProfile(1.2, 0.03, 0.0, 0.3, 3.0, 0.3)
+    with pytest.raises(ValueError, match="dror must be positive"):
+        ExovistaRadialProfile(1.0, -0.05, 0.2, 1.0, 0.1, 3.0, 0.05)
     with pytest.raises(ValueError, match="profile_id"):
         _disk(amplitude=replace(_UNIT, profile_id="grater-1999"))
     with pytest.raises(ValueError, match="face-on"):

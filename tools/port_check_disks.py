@@ -7,7 +7,9 @@ ParametricDisk through its constructor and rendered on the same grid; leaf
 derivatives are central differences of the constructor in the legacy leaf,
 since the constructors read their inputs on the host. The stated changes are
 the C2 support ramps in place of ExoVista's hard edges (the Grater case was
-captured with the same ramps) and the window of the new integrator.
+captured with the same ramps) and the window of the new integrator. The
+images, and the float64 derivatives, are also a regression test
+(``test_ports_match_the_legacy_references``); this script prints the numbers.
 
 Run from the skyscapes root::
 
@@ -25,48 +27,18 @@ PRECISION = sys.argv[1] if len(sys.argv) > 1 else "float64"
 enable_x64(PRECISION == "float64")
 
 import numpy as np  # noqa: E402
-from zodi import DensityDust  # noqa: E402
 
-from skyscapes.disk import from_augereau, from_exovista  # noqa: E402
 from tests.test_parametric_disk import (  # noqa: E402
     _LEGACY_PATH,
     LEGACY_CASES,
     LEGACY_EXOVISTA,
     LEGACY_GRATER,
     legacy_image,
+    ported_disk,
 )
 
-# The legacy ExoVista edges are hard; the port ramps them over 0.1 AU.
-EXOVISTA_TAPER_AU = 0.1
-REFERENCE_WAVELENGTH_NM = 550.0
 # Relative central-difference step of a leaf in each precision.
 STEP = {"float64": 1e-5, "float32": 3e-3}[PRECISION]
-
-
-def ported(kind, n_nodes, **moved):
-    """The ParametricDisk of one legacy case, with some legacy leaves moved."""
-    if kind == "grater":
-        params = {**LEGACY_GRATER, **moved}
-        taper = params.pop("cutoff_width_AU")
-        return from_augereau(
-            **params,
-            taper_width_AU=taper,
-            amplitude=DensityDust(
-                level=1.0, profile_id="grater-1999", calibration_id="unit-profile"
-            ),
-            reference_wavelength_nm=REFERENCE_WAVELENGTH_NM,
-            n_los_nodes=n_nodes,
-        )
-    params = {**LEGACY_EXOVISTA, **moved}
-    return from_exovista(
-        **params,
-        taper_width_AU=EXOVISTA_TAPER_AU,
-        amplitude=DensityDust(
-            level=1.0, profile_id="exovista-parametric", calibration_id="unit-profile"
-        ),
-        reference_wavelength_nm=REFERENCE_WAVELENGTH_NM,
-        n_los_nodes=n_nodes,
-    )
 
 
 def main():
@@ -75,12 +47,12 @@ def main():
     print(f"lane {PRECISION}")
     for name, (kind, inclination, n_nodes, step, leaves) in LEGACY_CASES.items():
         base = LEGACY_GRATER if kind == "grater" else LEGACY_EXOVISTA
-        values = {"image": legacy_image(ported(kind, n_nodes), inclination, step)}
+        values = {"image": legacy_image(ported_disk(kind, n_nodes), inclination, step)}
         for leaf in leaves:
             delta = STEP * abs(base[leaf])
             images = [
                 legacy_image(
-                    ported(kind, n_nodes, **{leaf: base[leaf] + sign * delta}),
+                    ported_disk(kind, n_nodes, **{leaf: base[leaf] + sign * delta}),
                     inclination,
                     step,
                 )
