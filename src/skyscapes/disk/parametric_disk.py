@@ -87,8 +87,9 @@ class ParametricDisk(AbstractDisk):
     of the disk at the reference radius (eight azimuths, exact for azimuthal
     structure below order eight), so a dipole does not move it; over a
     calibration band the observable is the band mean of the stellar photon
-    flux times the disk response, which a chromatic disk reads from a smooth
-    star. The amplitude is required; a fit freezes its level.
+    flux times the disk response, integrated on cells between the response's
+    and a tabulated star's knots (a node star is refused). The amplitude is
+    required; a fit freezes its level.
 
     Attributes:
         surface_density: Sigma(x, y) in the disk plane, with its outer radius.
@@ -98,6 +99,13 @@ class ParametricDisk(AbstractDisk):
         spectrum: Relative scattering spectrum, one at its reference
             wavelength; ``None`` is gray.
         n_los_nodes: Static number of Gauss-Legendre nodes per line of sight.
+            One rule spans the whole window, so the nodes must resolve the
+            narrowest structure the chord crosses. Smooth belts converge
+            spectrally (64 nodes reach 1e-8 face-on). A narrow ring seen
+            nearly edge-on does not: an ExoVista-like ring of ``dror`` 0.05 at
+            88.5 deg needs about 512 nodes for 1e-3 of its peak (0.16 at 64,
+            0.077 at 128). Float64 images converge to about 1e-7 of their
+            peak, the vertical tail the window drops (``TAIL_TOLERANCE``).
         flux_scale: Dimensionless factor on the radiance, default one; exactly
             degenerate with ``amplitude.level``.
         zero_point_jy: Optional monochromatic flux zero point of the calibration
@@ -387,8 +395,8 @@ def from_augereau(
         forward = henyey_greenstein(0.0, float(g_grid[0]))
     else:
         phase = ChromaticAnchoredHenyeyGreensteinPhase(wavelengths_nm, g_HG_grid)
-        spectrum = HenyeyGreensteinAlbedoSpectrum(
-            wavelengths_nm, Ag_grid, g_HG_grid, reference_wavelength_nm
+        spectrum = HenyeyGreensteinAlbedoSpectrum.from_phase(
+            phase, Ag_grid, reference_wavelength_nm
         )
         forward = 1.0
     reference = jnp.asarray([reference_wavelength_nm])

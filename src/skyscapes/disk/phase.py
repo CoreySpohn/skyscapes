@@ -85,7 +85,7 @@ class LogPolynomialPhase(AbstractPhaseFunction):
             wavelength_nm: Wavelengths [nm], unused.
 
         Returns:
-            Phase function [sr^-1 in the level], the shape of ``mu``.
+            Dimensionless phase function, the shape of ``mu``.
         """
         log_phase = jnp.zeros_like(mu)
         for k in range(self.coefficients.shape[0] - 1, -1, -1):
@@ -145,10 +145,12 @@ class LogSplinePhase(AbstractPhaseFunction):
             wavelength_nm: Wavelengths [nm], unused.
 
         Returns:
-            Phase function [sr^-1 in the level], the shape of ``mu``.
+            Dimensionless phase function, the shape of ``mu``.
         """
         coefficients = self._coefficients()
-        at_zero = cardinal_cubic(self._coordinate(jnp.zeros_like(mu)), coefficients)
+        at_zero = cardinal_cubic(
+            self._coordinate(jnp.zeros_like(mu, shape=())), coefficients
+        )
         return jnp.exp(cardinal_cubic(self._coordinate(mu), coefficients) - at_zero)
 
     def difference_matrix(self, order: int) -> Array:
@@ -209,7 +211,7 @@ class AnchoredHenyeyGreensteinPhase(AbstractPhaseFunction):
             wavelength_nm: Wavelengths [nm], unused.
 
         Returns:
-            Phase function [sr^-1 in the level], the shape of ``mu``.
+            Dimensionless phase function, the shape of ``mu``.
         """
         one = jnp.ones(1, dtype=self.g.dtype)
         return _anchored_mixture(mu, self.g, jnp.concatenate([one, self.weights]))
@@ -265,7 +267,7 @@ class ChromaticAnchoredHenyeyGreensteinPhase(AbstractPhaseFunction):
             wavelength_nm: Wavelengths [nm].
 
         Returns:
-            Phase function [sr^-1 in the level], shape ``lead + mu.shape``
+            Dimensionless phase function, shape ``lead + mu.shape``
             for wavelengths of shape ``lead``.
         """
         g = self.asymmetry(wavelength_nm)

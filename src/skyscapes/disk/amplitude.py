@@ -19,7 +19,8 @@ from skyscapes.habitable_zone import eeid_AU
 _V_HALF_WIDTH_NM = 44.0
 
 # Gauss-Legendre points per cell of a chromatic calibration response across its
-# band, as many as a smooth star's own band mean uses.
+# band (cells end at the response's and a tabulated star's breaks), as many as
+# a smooth star's own band mean uses.
 _BAND_POINTS = 8
 
 
@@ -159,29 +160,36 @@ def _reference_response(profile, band, wave, radius, *, star, dist_pc, time_d):
     A gray response, or a calibration with no band, is read at the passband
     center. A chromatic response is the band mean of the stellar photon flux
     times the response over the band mean of the flux, on eight Gauss-Legendre
-    points in every cell between the response's spectral breaks inside the
-    band: the band observable of the disk divided by that of the star. Reading
-    the star at points needs a smooth star.
+    points in every cell between the breaks inside the band: the band
+    observable of the disk divided by that of the star. The breaks are the
+    response's, and a star that is not smooth adds its own knots, so the rule
+    is exact for a linearly interpolated table times a cubic response. A star
+    with neither (a node star) is refused.
     """
     if band is None or not profile._chromatic_response():
         return profile._face_on_reference_integral(wave, radius)
-    if not star.smooth_spectrum:
-        raise LookupError(
-            "a disk whose response changes across its calibration band weights "
-            "it by the star's photon spectrum, read at points: this needs a "
-            "smooth star, not a tabulated one or a node star. Calibrate with a "
-            "gray disk or a DensityDust level, or a smooth host model"
-        )
-    # Eight points on every cell between the response's breaks in the band.
     breaks = profile.spectral_breaks_nm()
-    inner = breaks[(breaks > band.low_nm) & (breaks < band.high_nm)]
+    if not star.smooth_spectrum:
+        knots = np.asarray(star.spectral_breaks_nm(), dtype=np.float64)
+        if knots.size == 0:
+            raise LookupError(
+                "a disk whose response changes across its calibration band is "
+                "weighted by the star's photon spectrum over the band, but this "
+                f"{type(star).__name__} is neither smooth nor tabulated on "
+                "knots (a node star holds only band-rule values). Calibrate "
+                "against the scene's own star, or use a DensityDust level"
+            )
+        breaks = np.concatenate([breaks, knots])
+    # Eight points on every cell between the breaks inside the band.
+    inner = np.unique(breaks[(breaks > band.low_nm) & (breaks < band.high_nm)])
     edges = np.concatenate([[band.low_nm], inner, [band.high_nm]])
     x, w = np.polynomial.legendre.leggauss(_BAND_POINTS)
     widths = np.diff(edges)[:, None]
     nodes = like((edges[:-1, None] + widths * (x + 1) / 2).ravel(), wave)
     weights = like((widths * w / 2).ravel(), wave)
     response = profile._face_on_reference_integral(nodes, radius)
-    weights = weights * star.photon_flux_density(nodes, time_d, dist_pc=dist_pc)
+    flux = star.photon_flux_density(nodes, time_d, dist_pc=dist_pc)
+    weights = weights * flux.reshape(nodes.shape)
     return jnp.sum(weights * response) / jnp.sum(weights)
 
 
@@ -221,8 +229,10 @@ def density_level(amplitude, profile, *, star, dist_pc, time_d=0.0):
         amplitude: Dust amplitude, either a ``DensityDust`` or a
             ``SurfaceBrightnessDust``.
         profile: Parametric disk whose unit scattering density is scaled.
-        star: Host star; read only under the bolometric rule, through its
-            ``calibration_flux_density`` and ``luminosity_Lsun``.
+        star: Host star; read under the bolometric rule, through its
+            ``calibration_flux_density`` and ``luminosity_Lsun``, and by a
+            chromatic response over a band, through its photon spectrum on
+            cells between its knots and the response's.
         dist_pc: Distance of the system from the observer [pc].
         time_d: Time of the calibration in days from the scene epoch; default 0.
 

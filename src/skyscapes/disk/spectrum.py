@@ -112,8 +112,14 @@ class HenyeyGreensteinAlbedoSpectrum(AbstractScatteringSpectrum):
     each interpolated through their knots, so the product is kept between the
     knots, not only at them. It pairs with a
     :class:`~skyscapes.disk.ChromaticAnchoredHenyeyGreensteinPhase` on the
-    same knots and ``g``; the two ``g`` tables are separate leaves, and tying
-    them in a fit is the inference's job.
+    same knots and ``g``: build it with :meth:`from_phase` so the two start
+    equal.
+
+    Warning:
+        ``g`` here duplicates the phase's ``g``. The two are separate leaves,
+        so a fit that frees either must tie them (one parameter mapped to
+        both); a fit that moves one alone renders a grain model that does not
+        exist.
 
     Attributes:
         knots_nm: Static wavelength knots [nm], a ``Knots``.
@@ -132,6 +138,20 @@ class HenyeyGreensteinAlbedoSpectrum(AbstractScatteringSpectrum):
         shape = self.knots_nm.nm.shape
         if self.albedo.shape != shape or self.g.shape != shape:
             raise ValueError("albedo and g must have one entry per wavelength knot")
+
+    @classmethod
+    def from_phase(cls, phase, albedo, reference_wavelength_nm):
+        """The albedo spectrum on a chromatic phase's own knots and ``g``.
+
+        Args:
+            phase: A ``ChromaticAnchoredHenyeyGreensteinPhase``.
+            albedo: Albedo-like scaling at each of the phase's knots.
+            reference_wavelength_nm: Wavelength of unit spectrum [nm].
+
+        Returns:
+            The spectrum, with ``g`` equal to the phase's.
+        """
+        return cls(phase.knots_nm, albedo, phase.g, reference_wavelength_nm)
 
     def _unnormalized(self, wavelength_nm):
         albedo = _interpolate(self.knots_nm, self.albedo, wavelength_nm)

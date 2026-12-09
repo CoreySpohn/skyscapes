@@ -56,13 +56,20 @@ def support_taper(r_AU, inner_radius_AU, outer_radius_AU, taper_width_AU):
 
 
 def _check_support(inner, outer, width):
-    """Refuse a support with no room for its two ramps, when concrete."""
+    """Refuse an empty support or a nonpositive ramp width, when concrete."""
     if not is_concrete(inner, outer, width):
         return
     if not 0 < float(inner) < float(outer):
         raise ValueError("support needs 0 < inner_radius_AU < outer_radius_AU")
     if float(width) <= 0:
         raise ValueError("taper_width_AU must be positive")
+
+
+def _check_positive(**values):
+    """Refuse a nonpositive concrete value, naming it."""
+    for name, value in values.items():
+        if is_concrete(value) and not np.all(np.asarray(value) > 0):
+            raise ValueError(f"{name} must be positive")
 
 
 class AbstractSurfaceDensity(eqx.Module):
@@ -221,7 +228,7 @@ class TwoPowerLawRadialProfile(AbstractSurfaceDensity):
     taper_width_AU: Array = eqx.field(converter=as_float_leaf)
 
     def __check_init__(self):
-        """Refuse slopes that do not straddle zero and a support with no room."""
+        """Refuse slopes that do not straddle zero and an empty support."""
         _check_support(self.inner_radius_AU, self.outer_radius_AU, self.taper_width_AU)
         if is_concrete(self.inner_slope, self.outer_slope) and not (
             float(self.inner_slope) > 0 > float(self.outer_slope)
@@ -282,8 +289,11 @@ class GaussianRingRadialProfile(AbstractSurfaceDensity):
     taper_width_AU: Array = eqx.field(converter=as_float_leaf)
 
     def __check_init__(self):
-        """Refuse a support with no room for its ramps."""
+        """Refuse an empty support, a nonpositive ramp or a nonpositive width."""
         _check_support(self.inner_radius_AU, self.outer_radius_AU, self.taper_width_AU)
+        _check_positive(
+            inner_log_width=self.inner_log_width, outer_log_width=self.outer_log_width
+        )
 
     def __call__(self, x_AU, y_AU):
         """Ring surface density at in-plane coordinates.
@@ -329,9 +339,12 @@ def exovista_radial(r, *, r0_AU, dror, rinner_AU, eta):
     inner_drag = r < r0_AU - dr_AU
     ring = jnp.exp(-0.5 * ((r - r0_AU) / dr_AU) ** 2)
     halo = math.exp(-0.5) * (r / (r0_AU + dr_AU)) ** -1.5
-    # The square root is evaluated beyond its branch too; keep it real there.
+    # The drag law is evaluated beyond its branch too: keep the root real and
+    # the denominator away from zero there, so neither value nor gradient of
+    # the unselected branch is infinite.
     drag_root = jnp.sqrt(jnp.maximum(r / (r0_AU - dr_AU), 0.0))
-    drag = math.exp(-0.5) / (1.0 + 4.0 * eta * (1.0 - drag_root))
+    denominator = 1.0 + 4.0 * eta * (1.0 - drag_root)
+    drag = math.exp(-0.5) / jnp.where(inner_drag, denominator, 1.0)
     radial = jnp.where(outer_halo, halo, jnp.where(inner_drag, drag, ring))
     return jnp.where(r <= rinner_AU, radial * (r / rinner_AU) ** 3, radial)
 
@@ -368,8 +381,9 @@ class ExovistaRadialProfile(AbstractSurfaceDensity):
     taper_width_AU: Array = eqx.field(converter=as_float_leaf)
 
     def __check_init__(self):
-        """Refuse a support with no room for its ramps."""
+        """Refuse an empty support, a nonpositive ramp or ring width."""
         _check_support(self.inner_radius_AU, self.outer_radius_AU, self.taper_width_AU)
+        _check_positive(dror=self.dror)
 
     def __call__(self, x_AU, y_AU):
         """ExoVista surface density at in-plane coordinates.
