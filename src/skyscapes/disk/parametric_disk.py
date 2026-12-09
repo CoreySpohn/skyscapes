@@ -10,6 +10,13 @@ AU^-2 units of the unit profile, Z in AU^-1). The 1 / (4 pi) that a
 sphere-normalized phase carries sits in the level: a conversion to dust mass
 must not drop it.
 
+Compose the components directly for a new model. Two builders stay as the
+documented routes for named parametrizations: :func:`from_augereau`, because the
+Augereau et al. (1999) law is the literature convention for scattered-light disk
+fits (it holds the algebra that turns its parameters into a two-power surface
+density and a vertical law), and :func:`from_exovista`, which ingests an ExoVista
+disk component. Their density levels take the ``"parametric-disk"`` profile id.
+
 References:
     - Augereau, J.-C., Lagrange, A.-M., Mouillet, D., Papaloizou, J. C. B.,
       & Grorod, P. A. 1999, A&A, 348, 557.
@@ -203,10 +210,6 @@ class ParametricDisk(AbstractDisk):
         )
         return replace(self, amplitude=density)
 
-    def _chromatic_response(self) -> bool:
-        """Whether the face-on response depends on wavelength."""
-        return self.spectral_breaks_nm().size > 0
-
     def _scattered_integral(
         self,
         wavelength_nm,
@@ -313,15 +316,12 @@ def _ported_amplitude(amplitude, factor):
     """Carry an amplitude across a change of unit profile.
 
     A density level is multiplied by the factor relating the two unit
-    profiles and takes the new profile id; a surface-brightness level is a
-    calibration of the image and is unchanged.
+    profiles and must already carry the ``"parametric-disk"`` profile id (the
+    disk refuses any other); a surface-brightness level is a calibration of
+    the image and is unchanged.
     """
     if isinstance(amplitude, DensityDust):
-        return replace(
-            amplitude,
-            level=amplitude.level * factor,
-            profile_id=ParametricDisk.profile_id,
-        )
+        return replace(amplitude, level=amplitude.level * factor)
     return amplitude
 
 
@@ -361,7 +361,7 @@ def from_augereau(
     by ``Ag HG(0; g)`` at the reference wavelength, the vertical factor
     ``2 ksi0 Gamma(1 + 1/gamma)`` at ``sma`` and the peak value of the shifted
     law. The hard ``rmin``/``rmax`` edges become C2 ramps of
-    ``taper_width_AU`` inside them, as the legacy ``cutoff_width_AU`` did.
+    ``taper_width_AU`` inside them.
 
     Args:
         sma_AU: Reference radius of the Augereau law [AU].
@@ -376,7 +376,7 @@ def from_augereau(
         wavelengths_nm: Wavelength knots of ``g_HG_grid`` and ``Ag_grid`` [nm].
         g_HG_grid: Henyey-Greenstein asymmetry at each knot.
         Ag_grid: Albedo-like scaling at each knot.
-        amplitude: ``DensityDust`` of profile ``"grater-1999"`` or a
+        amplitude: ``DensityDust`` of profile ``"parametric-disk"`` or a
             ``SurfaceBrightnessDust``.
         reference_wavelength_nm: Wavelength at which the spectrum is one [nm].
         n_los_nodes: Gauss-Legendre nodes per line of sight.
@@ -509,7 +509,7 @@ def from_exovista(
         taper_width_AU: Width of the C2 support ramps [AU], positive.
         wavelengths_nm: Wavelength knots of ``Ag_grid`` [nm].
         Ag_grid: Albedo-like scaling at each knot.
-        amplitude: ``DensityDust`` of profile ``"exovista-parametric"`` or a
+        amplitude: ``DensityDust`` of profile ``"parametric-disk"`` or a
             ``SurfaceBrightnessDust``.
         reference_wavelength_nm: Wavelength at which the spectrum is one [nm].
         n_los_nodes: Gauss-Legendre nodes per line of sight.

@@ -19,7 +19,6 @@ from hwoutils.testing import (
     PeakRtol,
     assert_precision_closed,
     precision_pair,
-    stored_reference,
     ulps,
 )
 from jax.scipy.signal import convolve2d
@@ -34,11 +33,9 @@ from skyscapes.disk import (
     AnchoredHenyeyGreensteinPhase,
     ChromaticAnchoredHenyeyGreensteinPhase,
     CompositeDisk,
-    ExovistaParametricDisk,
     ExovistaRadialProfile,
     GaussianRingRadialProfile,
     GaussianVerticalProfile,
-    GraterDisk,
     LogPolynomialPhase,
     LogSplinePhase,
     MajorAxisDipole,
@@ -63,9 +60,10 @@ from tests.test_disk import solar_star
 from tests.test_disk_calibration import _LuminousBlackbody
 
 _LEGACY_PATH = Path(__file__).parent / "data" / "legacy_disk_references.npz"
-_REGEN = "SKYSCAPES_REGEN_GOLDEN"
 
-# Legacy disks captured on the kernel they were written for. The Grater ring is
+# The stored images and leaf derivatives (tests/data/legacy_disk_references.npz)
+# were captured from the pre-rewrite Grater and ExoVista disk classes, on the
+# kernel they were written for, and are goldens for the two builders. The Grater ring is
 # chromatic between its knots and tapered; the ExoVista component keeps its hard
 # support edges. Both are read at 550 nm, between their wavelength knots. The
 # ExoVista derivatives are taken for leaves that move no slope break: a leaf that
@@ -114,27 +112,6 @@ LEGACY_WAVELENGTH_NM = 550.0
 LEGACY_DIST_PC = 10.0
 
 
-def legacy_disk(kind, n_nodes):
-    """Build a legacy disk of one kind with a unit density amplitude."""
-    if kind == "grater":
-        params = {k: jnp.asarray(v) for k, v in LEGACY_GRATER.items()}
-        return GraterDisk(
-            amplitude=DensityDust(
-                level=1.0, profile_id="grater-1999", calibration_id="unit-profile"
-            ),
-            n_slices_los=n_nodes,
-            **params,
-        )
-    params = {k: jnp.asarray(v) for k, v in LEGACY_EXOVISTA.items()}
-    return ExovistaParametricDisk(
-        amplitude=DensityDust(
-            level=1.0, profile_id="exovista-parametric", calibration_id="unit-profile"
-        ),
-        n_slices_los=n_nodes,
-        **params,
-    )
-
-
 def legacy_image(disk, inclination_deg, step):
     """Unit-illumination radiance of a legacy or parametric disk on 16 x 16 pixels."""
     return radiance(
@@ -148,44 +125,9 @@ def legacy_image(disk, inclination_deg, step):
     )
 
 
-def _legacy_values():
-    """Images and leaf derivatives of the legacy wrappers, by stored key."""
-    values = {}
-    for name, (kind, inclination, n_nodes, step, leaves) in LEGACY_CASES.items():
-        disk = legacy_disk(kind, n_nodes)
-        render = eqx.filter_jit(lambda d, i=inclination, s=step: legacy_image(d, i, s))
-        values[f"{name}/image"] = render(disk)
-        for leaf in leaves:
-
-            def along(value, leaf=leaf, disk=disk, render=render):
-                return render(eqx.tree_at(lambda d: getattr(d, leaf), disk, value))
-
-            point = getattr(disk, leaf)
-            _, tangent = jax.jvp(along, (point,), (jnp.ones_like(point),))
-            values[f"{name}/d_{leaf}"] = tangent
-    return values
-
-
 def _legacy_bound(key):
-    """Peak-relative bound of a stored legacy key; basis in the test docstring."""
+    """Peak-relative bound of a stored key; basis in the test docstring."""
     return PeakRtol(5e-5 if key.startswith("exovista") else 1e-6)
-
-
-@vv.regression
-def test_legacy_wrappers_match_their_captured_references(precision):
-    """Fails if the legacy disks drift from their pre-rewrite images or derivatives.
-
-    References: images and forward derivatives for two leaves per case, captured
-    from the legacy kernel before any change and stored per precision lane.
-    Tolerance basis: spike. The rewritten integrator places its nodes on a
-    different (conservative) window, so the difference is the quadrature error
-    of each rule. Grater, 1e-6 of each key's peak: measured 6e-8 in float64
-    (the omitted exp(-16) tails of the two windows differ by 8.5e-9) and 3e-7
-    in float32 (summation roundoff). ExoVista, 5e-5: measured 1.35e-5 in both
-    lanes, the 257-node error of its hard support edges and slope breaks
-    (3.2e-5 against 1025 nodes on the legacy kernel itself).
-    """
-    stored_reference(_LEGACY_PATH, precision, _legacy_values(), _legacy_bound, _REGEN)
 
 
 # The legacy ExoVista edges are hard; the port ramps them over 0.1 AU.
@@ -201,7 +143,7 @@ def ported_disk(kind, n_nodes, **moved):
             **params,
             taper_width_AU=taper,
             amplitude=DensityDust(
-                level=1.0, profile_id="grater-1999", calibration_id="unit-profile"
+                level=1.0, profile_id="parametric-disk", calibration_id="unit-profile"
             ),
             reference_wavelength_nm=LEGACY_WAVELENGTH_NM,
             n_los_nodes=n_nodes,
@@ -210,7 +152,7 @@ def ported_disk(kind, n_nodes, **moved):
         **{**LEGACY_EXOVISTA, **moved},
         taper_width_AU=_PORT_EXOVISTA_TAPER_AU,
         amplitude=DensityDust(
-            level=1.0, profile_id="exovista-parametric", calibration_id="unit-profile"
+            level=1.0, profile_id="parametric-disk", calibration_id="unit-profile"
         ),
         reference_wavelength_nm=LEGACY_WAVELENGTH_NM,
         n_los_nodes=n_nodes,
@@ -1192,8 +1134,9 @@ def test_scene_route_calibrates_a_chromatic_disk_against_the_full_star(precision
 def test_calibration_and_construction_errors_raise():
     """Fails if an inconsistent disk or calibration is accepted silently.
 
-    Exact refusals: a chromatic surface-brightness disk on a node star (no
-    knots to integrate between), a wrong profile id, nonpositive ring widths,
+    Exact refusals: a legacy profile id (directly and through both builders), a
+    chromatic surface-brightness disk on a node star (no knots to integrate
+    between), nonpositive ring widths,
     an inclined calibration, a spectrum reference outside its knots, slopes
     that do not straddle zero (directly and through ``from_augereau``), a
     weight count that does not match the breakpoints, unevenly spaced
@@ -1212,8 +1155,32 @@ def test_calibration_and_construction_errors_raise():
         GaussianRingRadialProfile(1.2, 0.03, 0.0, 0.3, 3.0, 0.3)
     with pytest.raises(ValueError, match="dror must be positive"):
         ExovistaRadialProfile(1.0, -0.05, 0.2, 1.0, 0.1, 3.0, 0.05)
-    with pytest.raises(ValueError, match="profile_id"):
-        _disk(amplitude=replace(_UNIT, profile_id="grater-1999"))
+    augereau = {**LEGACY_GRATER, "taper_width_AU": LEGACY_GRATER["cutoff_width_AU"]}
+    del augereau["cutoff_width_AU"]
+    for old_id in ("grater-1999", "exovista-parametric"):
+        legacy = replace(_UNIT, profile_id=old_id)
+        with pytest.raises(ValueError, match="profile_id"):
+            _disk(amplitude=legacy)
+        with pytest.raises(ValueError, match="profile_id"):
+            from_augereau(
+                **{
+                    **{
+                        k: v for k, v in LEGACY_GRATER.items() if k != "cutoff_width_AU"
+                    },
+                    "taper_width_AU": 0.1,
+                },
+                amplitude=legacy,
+                reference_wavelength_nm=LEGACY_WAVELENGTH_NM,
+                n_los_nodes=8,
+            )
+        with pytest.raises(ValueError, match="profile_id"):
+            from_exovista(
+                **LEGACY_EXOVISTA,
+                taper_width_AU=0.1,
+                amplitude=legacy,
+                reference_wavelength_nm=LEGACY_WAVELENGTH_NM,
+                n_los_nodes=8,
+            )
     with pytest.raises(ValueError, match="face-on"):
         _disk(
             amplitude=SurfaceBrightnessDust(

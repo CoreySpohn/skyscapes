@@ -297,8 +297,10 @@ def test_scene_forward_closure(promotion, method):
     )
     disk = None
     if method == "calibrated_sources":
-        disk = profile("grater")
-        disk = profile("grater", replace(disk.amplitude, luminosity_rule="bolometric"))
+        disk = profile("augereau")
+        disk = profile(
+            "augereau", replace(disk.amplitude, luminosity_rule="bolometric")
+        )
     scene = _scene(
         star,
         None if empty else model,
@@ -779,11 +781,11 @@ def test_local_zodi_forward_closure(promotion, kind, reader):
         ("cube", "point"),
         ("exovista", "point"),
         ("fixed_radius", "point"),
-        ("grater", "point"),
+        ("augereau", "point"),
         ("composite", "point"),
         ("cube", "image"),
         ("exovista", "image"),
-        ("grater", "scene_point"),
+        ("augereau", "scene_point"),
         ("cube", "scene_image"),
         ("empty", "scene_point"),
         ("empty", "scene_image"),
@@ -801,7 +803,7 @@ def test_disk_forward_closure(kind, reader):
         [500.0, 550.0, 650.0],
         jnp.linspace(1e-10, 2e-10, 12).reshape(3, 2, 2),
     )
-    if kind in {"exovista", "grater", "fixed_radius"}:
+    if kind in {"exovista", "augereau", "fixed_radius"}:
         disk = profile("exovista" if kind == "fixed_radius" else kind, order=16)
         if kind == "fixed_radius":
             disk = profile(

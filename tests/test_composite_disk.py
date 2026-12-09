@@ -10,7 +10,13 @@ from hwoutils.testing import ulps
 from optixstuff.grids import PixelGrid, SkyOrientation
 from zodi import DensityDust
 
-from skyscapes.disk import AbstractDisk, CompositeDisk, ExovistaDisk, GraterDisk
+from skyscapes.disk import (
+    AbstractDisk,
+    CompositeDisk,
+    ExovistaDisk,
+    ParametricDisk,
+    from_augereau,
+)
 from tests.conftest import radiance, sky_grid
 
 _GRID = sky_grid(51, 51, 0.2)
@@ -21,36 +27,38 @@ _INCL = jnp.array(60.0)
 _PA = jnp.array(0.0)
 
 
-def _make_grater(sma_AU: float, ksi0_AU: float = 1.0) -> GraterDisk:
-    return GraterDisk(
-        sma_AU=jnp.array(sma_AU),
-        alpha_in=jnp.array(5.0),
-        alpha_out=jnp.array(-5.0),
-        ksi0_AU=jnp.array(ksi0_AU),
-        gamma=jnp.array(2.0),
-        beta=jnp.array(1.0),
-        rmin_AU=jnp.array(0.5 * sma_AU),
-        rmax_AU=jnp.array(2.5 * sma_AU),
+def _make_ring(sma_AU: float, ksi0_AU: float = 1.0) -> ParametricDisk:
+    return from_augereau(
+        sma_AU=sma_AU,
+        alpha_in=5.0,
+        alpha_out=-5.0,
+        ksi0_AU=ksi0_AU,
+        gamma=2.0,
+        beta=1.0,
+        rmin_AU=0.5 * sma_AU,
+        rmax_AU=2.5 * sma_AU,
+        taper_width_AU=0.1 * sma_AU,
         wavelengths_nm=jnp.array([400.0, 1000.0]),
         g_HG_grid=jnp.array([0.3, 0.3]),
         Ag_grid=jnp.array([0.5, 0.5]),
-        n_slices_los=31,
+        reference_wavelength_nm=500.0,
+        n_los_nodes=31,
         amplitude=DensityDust(
-            level=1.0, profile_id="grater-1999", calibration_id="unit-profile"
+            level=1.0, profile_id="parametric-disk", calibration_id="unit-profile"
         ),
     )
 
 
 def test_composite_is_abstract():
     """CompositeDisk satisfies the AbstractDisk interface."""
-    c = CompositeDisk(components=(_make_grater(20.0),))
+    c = CompositeDisk(components=(_make_ring(20.0),))
     assert isinstance(c, AbstractDisk)
 
 
 def test_composite_sums_components():
     """Two-component composite equals the sum of the individual renderings."""
-    d1 = _make_grater(20.0)
-    d2 = _make_grater(40.0)
+    d1 = _make_ring(20.0)
+    d2 = _make_ring(40.0)
     composite = CompositeDisk(components=(d1, d2))
     sb_sum = radiance(composite, _WL, _T, _INCL, 90.0 - (_PA), dist_pc=10.0, grid=_GRID)
     sb_indiv = radiance(
@@ -68,7 +76,7 @@ def test_composite_retrograde_render_is_nonnegative_and_mirrored():
     returning a negated map would make the sum negative. Both degree-reduced
     renders evaluate the same sums, so the reflection is exact.
     """
-    composite = CompositeDisk(components=(_make_grater(20.0), _make_grater(40.0)))
+    composite = CompositeDisk(components=(_make_ring(20.0), _make_ring(40.0)))
     low = np.asarray(
         radiance(
             composite, _WL, _T, jnp.array(60.0), 90.0 - (_PA), dist_pc=10.0, grid=_GRID
@@ -85,7 +93,7 @@ def test_composite_retrograde_render_is_nonnegative_and_mirrored():
 
 def test_composite_jit_round_trip():
     """JIT'd composite matches the eager output."""
-    composite = CompositeDisk(components=(_make_grater(20.0), _make_grater(40.0)))
+    composite = CompositeDisk(components=(_make_ring(20.0), _make_ring(40.0)))
 
     @jax.jit
     def f(c):
@@ -139,8 +147,8 @@ def test_composite_resamples_mismatched_native_grids():
 
 
 def test_composite_heterogeneous_components():
-    """A GraterDisk + ExovistaDisk pair composes if extents match."""
-    grater = _make_grater(20.0)
+    """A ParametricDisk + ExovistaDisk pair composes if extents match."""
+    ring = _make_ring(20.0)
     cube = jnp.zeros((2, _GRID.shape[0], _GRID.shape[1])) + 1e-9
     exo = ExovistaDisk(
         wavelengths_nm=jnp.array([400.0, 1000.0]),
@@ -152,7 +160,7 @@ def test_composite_heterogeneous_components():
             orientation=SkyOrientation(0.0),
         ),
     )
-    composite = CompositeDisk(components=(grater, exo))
+    composite = CompositeDisk(components=(ring, exo))
     sb = radiance(composite, _WL, _T, _INCL, 90.0 - (_PA), dist_pc=10.0, grid=_GRID)
     assert sb.shape == (_GRID.shape[0], _GRID.shape[1])
     assert bool(jnp.all(jnp.isfinite(sb)))

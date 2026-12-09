@@ -16,13 +16,13 @@ observer measures a dust density. Observers state a brightness, in magnitudes pe
 square arcsecond, and a disk that is "three zodis" bright should look the same
 brightness around any star at the same distance in stellar insolation. The
 calibration is the step that turns a requested brightness level into a dust amplitude
-and back. This page works through it for `skyscapes.disk.ParametricDisk`, built here with
-`from_augereau`. The disk classes themselves are described in
+and back. This page works through it for `skyscapes.disk.ParametricDisk`, built here from its
+components. The disk classes themselves are described in
 [Source models](source_models.md#disks).
 
 ## One level, read back as a surface brightness
 
-Let's calibrate an Augereau disk at a level of three zodis and measure what it does on
+Let's calibrate a parametric disk at a level of three zodis and measure what it does on
 the sky. A `zodi.SurfaceBrightnessDust` amplitude states the level, in zodis, and the
 radius at which that level applies. One zodi is the Stark et al. (2014) convention:
 22 magnitudes per square arcsecond in V at 1 AU around the Sun.
@@ -38,7 +38,13 @@ from hwoutils.constants import arcsec2rad
 from optixstuff.grids import PixelGrid, SkyOrientation
 from zodi import SurfaceBrightnessDust
 
-from skyscapes.disk import from_augereau
+from skyscapes.disk import (
+    AnchoredHenyeyGreensteinPhase,
+    GaussianVerticalProfile,
+    ParametricDisk,
+    TabulatedScatteringSpectrum,
+    TwoPowerLawRadialProfile,
+)
 from skyscapes.disk.amplitude import (
     default_calibration_band,
     zero_magnitude_photon_flux_density,
@@ -54,21 +60,23 @@ planet = Planet(jnp.ones(1), LambertianPhysicalModel(jnp.array([0.3])))
 
 
 def face_on_scene(level):
-    disk = from_augereau(
-        sma_AU=jnp.array(3.0),
-        alpha_in=jnp.array(5.0),
-        alpha_out=jnp.array(-3.0),
-        ksi0_AU=jnp.array(0.1),
-        gamma=jnp.array(2.0),
-        beta=jnp.array(1.0),
-        rmin_AU=jnp.array(1.5),
-        rmax_AU=jnp.array(5.0),
-        wavelengths_nm=jnp.array([400.0, 1000.0]),
-        g_HG_grid=jnp.array([0.4, 0.4]),
-        Ag_grid=jnp.array([0.3, 0.3]),
+    disk = ParametricDisk(
+        surface_density=TwoPowerLawRadialProfile(
+            peak_radius_AU=3.0,
+            inner_slope=6.0,
+            outer_slope=-2.0,
+            inner_radius_AU=1.5,
+            outer_radius_AU=5.0,
+            taper_width_AU=0.1,
+        ),
+        vertical=GaussianVerticalProfile(
+            e_folding_height_AU=0.1, flaring_index=1.0, height_radius_AU=3.0
+        ),
+        phase=AnchoredHenyeyGreensteinPhase(g=jnp.array([0.4])),
+        spectrum=TabulatedScatteringSpectrum(
+            jnp.array([400.0, 1000.0]), jnp.array([0.3, 0.3]), 550.0
+        ),
         amplitude=SurfaceBrightnessDust(level=level, reference_radius_au=3.0),
-        taper_width_AU=0.1,
-        reference_wavelength_nm=550.0,
         n_los_nodes=64,
     )
     return skyscapes.Scene.from_classical(
@@ -127,7 +135,7 @@ must keep a factor of 4 pi). The function
 a brightness amplitude into that multiplier, and its inverse is
 `skyscapes.disk.surface_brightness_level(density, profile, calibration=template, ...)`.
 The face-on line-of-sight integral at the calibration radius fixes the normalization.
-For retrievals on a real disk, fit a `ParametricDisk` (for example `from_exovista`) to
+For retrievals on a real disk, fit a `ParametricDisk` (for example from `from_exovista`) to
 the ExoVista data once, then use the parametric form in the inference loop.
 
 ## Why a magnitude is a band quantity
@@ -174,7 +182,7 @@ the choice of which star enters is the `luminosity_rule`.
 The default `"band"` rule builds the host magnitude from the same flux that divides
 the level, so the flux cancels. A disk whose colour does not change across the band
 gets the same level around any star. A disk whose colour does change (every disk with a
-scattering spectrum, such as the ones `from_augereau` and `from_exovista` build) is
+scattering spectrum, such as the one built here) is
 calibrated on the band mean of the star's photon flux times the disk's response, over
 the band mean of the star's flux. The level then depends on the star's spectral shape in
 the band, and never on its brightness. The rendered disk is that level times the star
@@ -215,7 +223,7 @@ surface-brightness disk against a node star directly is refused for the same rea
 
 The calibration is at the scene epoch. A passband other than V needs an explicit
 `calibration_band` under this rule. Set the band on a parametric disk with
-`from_augereau(..., calibration_band=Band(...))`.
+`ParametricDisk(..., calibration_band=Band(...))`.
 
 ## From zodis to a pixel
 

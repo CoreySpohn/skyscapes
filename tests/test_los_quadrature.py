@@ -1,7 +1,7 @@
 """Line-of-sight quadrature rules of the parametric disks.
 
-Gauss-Legendre is checked against a high-node reference and its gradients
-against central differences. Images are 16 x 16 pixels.
+Gauss-Legendre is checked against a high-node reference. Images are 16 x 16
+pixels.
 """
 
 from __future__ import annotations
@@ -12,40 +12,48 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.numerics import eps
-from hwoutils.testing import ulps
+from scipy.special import erfcx
 from zodi import DensityDust
 
-from skyscapes.disk import ExovistaParametricDisk, GraterDisk
-from skyscapes.disk.grater import two_power_law_density
+from skyscapes.disk import (
+    AnchoredHenyeyGreensteinPhase,
+    GaussianVerticalProfile,
+    ParametricDisk,
+    TwoPowerLawRadialProfile,
+    from_augereau,
+    from_exovista,
+)
+from skyscapes.disk._los import los_integrate_scattered
 from tests.conftest import radiance, sky_grid
 
 _GRID = sky_grid(16, 16, 0.015)
 
 _PA_DEG = 30.0
 
+_UNIT = DensityDust(
+    level=1.0, profile_id="parametric-disk", calibration_id="unit-profile"
+)
 
-def _ring(n_slices_los: int, **overrides) -> GraterDisk:
+
+def _ring(n_los_nodes: int) -> ParametricDisk:
     """Narrow ring at 0.7 AU (alpha = 5, h/r = 0.05) with tapered edges."""
-    settings = dict(
-        amplitude=DensityDust(
-            level=1.0, profile_id="grater-1999", calibration_id="unit-profile"
-        ),
-        sma_AU=jnp.array(0.7),
-        alpha_in=jnp.array(5.0),
-        alpha_out=jnp.array(-5.0),
-        ksi0_AU=jnp.array(0.035),
-        gamma=jnp.array(2.0),
-        beta=jnp.array(1.0),
-        rmin_AU=jnp.array(0.15),
-        rmax_AU=jnp.array(2.5),
+    return from_augereau(
+        sma_AU=0.7,
+        alpha_in=5.0,
+        alpha_out=-5.0,
+        ksi0_AU=0.035,
+        gamma=2.0,
+        beta=1.0,
+        rmin_AU=0.15,
+        rmax_AU=2.5,
+        taper_width_AU=0.1,
         wavelengths_nm=jnp.array([400.0, 1000.0]),
         g_HG_grid=jnp.array([0.3, 0.3]),
         Ag_grid=jnp.array([1.0, 1.0]),
-        n_slices_los=n_slices_los,
-        cutoff_width_AU=jnp.array(0.1),
+        amplitude=_UNIT,
+        reference_wavelength_nm=500.0,
+        n_los_nodes=n_los_nodes,
     )
-    settings.update(overrides)
-    return GraterDisk(**settings)
 
 
 @eqx.filter_jit
@@ -97,174 +105,96 @@ def test_rule_converges_to_the_reference(reference, n_slices_los, incl, toleranc
     assert error < tolerance
 
 
-_FIT_FIELDS = ("sma_AU", "alpha_in", "alpha_out", "ksi0_AU", "gamma", "g_HG_grid")
+def test_radial_law_gradient_is_finite_past_the_power_overflow():
+    """Steep inner slope: value and gradient stay finite and match the log form.
 
-
-@pytest.mark.parametrize(
-    ("n_slices_los", "incl", "gamma"),
-    [
-        (32, 45.0, 2.0),
-        (32, 88.0, 2.0),
-        (32, 90.0, 2.0),
-    ],
-)
-@pytest.mark.float64_only(reason="finite-difference derivative")
-def test_gradients_match_central_differences(n_slices_los, incl, gamma):
-    """Fails if a rule's nodes or weights drop a dependence on a parameter.
-
-    A weighted image sum is differentiated with respect to the shape
-    parameters, the vertical exponent (which sets the Gauss-Legendre window),
-    the scattering
-    asymmetry and the inclination, including exactly edge-on. Tolerance
-    basis: central differences with a 1e-6 relative step, measured agreement
-    1e-9 to 1e-7 relative to the largest component.
-    """
-    disk = _ring(n_slices_los, gamma=jnp.array(gamma))
-    weights = jnp.asarray(np.random.default_rng(0).random((16, 16)))
-    base = jnp.array([getattr(disk, name).ravel()[0] for name in _FIT_FIELDS])
-    start = jnp.concatenate([jnp.ones(len(_FIT_FIELDS)), jnp.array([1.0])])
-
-    @jax.jit
-    def loss(scale):
-        values = [
-            jnp.broadcast_to(scale[k] * base[k], getattr(disk, name).shape)
-            for k, name in enumerate(_FIT_FIELDS)
-        ]
-        updated = eqx.tree_at(
-            lambda d: [getattr(d, name) for name in _FIT_FIELDS], disk, values
-        )
-        image = radiance(
-            updated,
-            jnp.array(500.0),
-            jnp.array(0.0),
-            incl * scale[-1],
-            90.0 - (jnp.array(_PA_DEG)),
-            dist_pc=10.0,
-            grid=_GRID,
-        )
-        return jnp.sum(weights * image)
-
-    value = loss(start)
-    grad = np.asarray(jax.jit(jax.grad(loss))(start)) / value
-    step = 1e-6
-    fd = np.array(
-        [
-            (loss(start.at[k].add(step)) - loss(start.at[k].add(-step))) / (2 * step)
-            for k in range(start.size)
-        ]
-    ) / float(value)
-    print(f"at {incl}: grad {grad}, max diff {np.abs(grad - fd).max():.2e}")
-    assert np.all(np.isfinite(grad))
-    assert np.all(np.abs(grad) > 1e-6), "a parameter lost its gradient"
-    np.testing.assert_allclose(grad, fd, rtol=1e-5, atol=1e-6 * np.abs(grad).max())
-
-
-def test_fixed_vertical_profile_matches_the_general_density():
-    """Fails if the power-free density differs.
-
-    ``fixed_vertical_profile`` promises the same numbers to rounding for
-    ``gamma = 2`` and ``beta = 1``: checked on the density over three decades
-    in radius and on an image. A disk that sets the
-    flag with another exponent must be rejected at construction. Allow 32
-    relative epsilons for the log/power paths (log-radius error amplified
-    by the radial exponent, at most 9). The 24-node image adds five sum
-    stages and window/weight arithmetic, for 48 epsilons of peak density.
-    """
-    rng = np.random.default_rng(0)
-    r = jnp.asarray(10.0 ** rng.uniform(-1.0, 2.0, 200))
-    z = jnp.asarray(rng.normal(0.0, 0.05, 200)) * r
-    args = (r, z, 3.0, 4.5, -3.5, 0.2, 2.0, 1.0)
-    np.testing.assert_allclose(
-        two_power_law_density(*args, fixed_vertical_profile=True),
-        two_power_law_density(*args),
-        rtol=32 * eps(r),
-        atol=0.0,
-    )
-    general = _render(_ring(24), 45.0)
-    fixed = _ring(24, fixed_vertical_profile=True)
-    np.testing.assert_allclose(
-        _render(fixed, 45.0), general, rtol=0, atol=float(ulps(48, general.max()))
-    )
-    with pytest.raises(ValueError, match="gamma = 2 and beta = 1"):
-        _ring(24, gamma=jnp.array(1.5), fixed_vertical_profile=True)
-
-
-@pytest.mark.parametrize("fixed", [False, True])
-def test_radial_law_gradient_is_finite_past_the_power_overflow(fixed):
-    """Steep inner slope: value and gradient against the factored closed form.
-
-    At r = sma / 2 the slope is set 20 percent past the point where
-    x^(-2 alpha_in) overflows the lane dtype, so a direct power gives a
-    zero value and a NaN gradient (a fit drove alpha_in there). For x < 1,
-    rho = x^a (1 + x^(2(a - b)))^(-1/2) with log-derivatives
-    L w_a, L (1 - w_a) and -(a w_a + b (1 - w_a)) / sma, where L = log x and
-    w_a = 1 / (1 + x^(2(a - b))); evaluated here in NumPy float64.
-    Tolerance: the value is exp(alpha_in log x), so a rounding of its
-    argument grows by |alpha_in log x| (about 400 in float64); allow four
-    times that in relative epsilons.
+    At r = peak / 2 the inner slope is set 20 percent past the point where a
+    direct power x^(-2 alpha) overflows the lane dtype, so a law evaluated by
+    powers gives a zero value and a NaN gradient (a fit drove the slope
+    there). The law is ``exp(-0.5 (LSE(-2 a s, -2 b s) - LSE(-2 a p, -2 b p)))``
+    with ``s = ln(r / r_peak) + p`` and ``p = ln(-a / b) / (2 (a - b))``, and
+    ``LSE`` the log-sum-exp; the reference evaluates it in NumPy float64 and
+    differentiates it by central differences with a 1e-6 relative step.
+    Tolerance: the value is exp(a ln x), so a rounding of its argument grows
+    by |a ln x| (about 400 in float64); allow four times that in relative
+    epsilons. The finite-difference gradient is checked in float64 only, to
+    1e-5 relative to the largest component.
     """
     dtype = jnp.asarray(1.0).dtype
-    sma, x, alpha_out = 3.0, 0.5, -3.0
-    alpha_in = 1.2 * float(np.log(jnp.finfo(dtype).max)) / (2.0 * np.log(1.0 / x))
+    peak, x, outer = 3.0, 0.5, -3.0
+    inner = 1.2 * float(np.log(jnp.finfo(dtype).max)) / (2.0 * np.log(1.0 / x))
 
-    def density(a_in, a_out, s):
-        return two_power_law_density(
-            jnp.asarray(x * sma),
-            jnp.asarray(0.0),
-            s,
-            a_in,
-            a_out,
-            0.2,
-            2.0,
-            1.0,
-            fixed_vertical_profile=fixed,
+    def law(a, b, r_peak):
+        profile = TwoPowerLawRadialProfile(r_peak, a, b, 1e-3, 100.0, 1e-3)
+        return profile(jnp.asarray(x * peak), jnp.asarray(0.0))
+
+    def reference(a, b, r_peak):
+        p = np.log(-a / b) / (2.0 * (a - b))
+        s = np.log(x * peak / r_peak) + p
+        lse = lambda u, v: np.logaddexp(-2.0 * a * u, -2.0 * b * v)  # noqa: E731
+        return np.exp(-0.5 * (lse(s, s) - lse(p, p)))
+
+    args = (inner, outer, peak)
+    value, grads = jax.value_and_grad(law, argnums=(0, 1, 2))(
+        *(jnp.asarray(v) for v in args)
+    )
+    expected = reference(*args)
+    tol = 4 * (1.0 + abs(inner * np.log(x))) * eps(value)
+    assert expected > 0.0
+    np.testing.assert_allclose(value, expected, rtol=tol, atol=0.0)
+    assert np.all(np.isfinite(np.array(grads)))
+    if dtype == jnp.float64:
+        step = 1e-6
+        fd = np.array(
+            [
+                (
+                    reference(
+                        *(v * (1 + step) if k == j else v for k, v in enumerate(args))
+                    )
+                    - reference(
+                        *(v * (1 - step) if k == j else v for k, v in enumerate(args))
+                    )
+                )
+                / (2 * step * args[j])
+                for j in range(3)
+            ]
         )
-
-    args = tuple(jnp.asarray(v) for v in (alpha_in, alpha_out, sma))
-    value, grads = jax.value_and_grad(density, argnums=(0, 1, 2))(*args)
-
-    log_x = np.log(x)
-    tail = x ** (2.0 * (alpha_in - alpha_out))
-    w_in = 1.0 / (1.0 + tail)
-    rho = x**alpha_in / np.sqrt(1.0 + tail)
-    d_sma = -(alpha_in * w_in + alpha_out * (1.0 - w_in)) / sma
-    expected = rho * np.array([log_x * w_in, log_x * (1.0 - w_in), d_sma])
-    tol = 4 * (1.0 + abs(alpha_in * log_x)) * eps(value)
-    np.testing.assert_allclose(value, rho, rtol=tol, atol=0.0)
-    np.testing.assert_allclose(np.array(grads), expected, rtol=tol, atol=0.0)
+        np.testing.assert_allclose(
+            np.array(grads) / expected,
+            fd / expected,
+            rtol=0,
+            atol=1e-5 * np.abs(fd / expected).max(),
+        )
 
 
 def test_unusable_rule_is_rejected_at_construction():
     """Fails if a nonpositive node count surfaces only inside a trace."""
-    for constructor in (_ring, _exovista):
-        with pytest.raises(ValueError, match="must be positive"):
-            constructor(0)
+    with pytest.raises(ValueError, match="must be positive"):
+        _ring(0)
 
 
-def _exovista(n_slices_los: int) -> ExovistaParametricDisk:
+def _exovista(n_los_nodes: int) -> ParametricDisk:
     """Ring at 20 AU with a halo to 80 AU on the 16-pixel grid, 3 AU pixels."""
-    return ExovistaParametricDisk(
-        r0_AU=jnp.array(20.0),
-        dror=jnp.array(0.1),
-        rinner_AU=jnp.array(2.0),
-        hor=jnp.array(0.05),
-        eta=jnp.array(1.0),
-        g0=jnp.array(0.9),
-        g1=jnp.array(0.6),
-        g2=jnp.array(0.0),
-        w0=jnp.array(0.7),
-        w1=jnp.array(0.25),
-        w2=jnp.array(0.05),
-        rmin_AU=jnp.array(0.5),
-        rmax_AU=jnp.array(80.0),
+    return from_exovista(
+        r0_AU=20.0,
+        dror=0.1,
+        rinner_AU=2.0,
+        hor=0.05,
+        eta=1.0,
+        g0=0.9,
+        g1=0.6,
+        g2=0.0,
+        w0=0.7,
+        w1=0.25,
+        w2=0.05,
+        rmin_AU=0.5,
+        rmax_AU=80.0,
+        taper_width_AU=0.1,
         wavelengths_nm=jnp.array([400.0, 1000.0]),
         Ag_grid=jnp.array([0.5, 0.5]),
-        n_slices_los=n_slices_los,
-        amplitude=DensityDust(
-            level=jnp.array(3.0),
-            profile_id="exovista-parametric",
-            calibration_id="unit-profile",
-        ),
+        amplitude=_UNIT,
+        reference_wavelength_nm=550.0,
+        n_los_nodes=n_los_nodes,
     )
 
 
@@ -282,8 +212,74 @@ def test_exovista_rules_converge_to_the_reference():
         (96, 60.0, 1e-3),
         (96, 90.0, 2e-2),
     )
-    for n_slices_los, incl, tolerance in cases:
-        image = _render(_exovista(n_slices_los), incl, sky_grid(16, 16, 0.3))
+    for n_los_nodes, incl, tolerance in cases:
+        image = _render(_exovista(n_los_nodes), incl, sky_grid(16, 16, 0.3))
         error = _peak_error(image, reference[incl])
-        print(f"exovista {n_slices_los} at {incl}: {error:.2e}")
+        print(f"exovista {n_los_nodes} at {incl}: {error:.2e}")
         assert error < tolerance
+
+
+def _thick_disk(n_los_nodes: int) -> ParametricDisk:
+    """Belt at 50 AU with a 6.65 AU Gaussian e-folding height, as a fit may reach."""
+    return ParametricDisk(
+        surface_density=TwoPowerLawRadialProfile(50.0, 5.0, -5.0, 10.0, 120.0, 5.0),
+        vertical=GaussianVerticalProfile(6.65, 1.0, 50.0),
+        phase=AnchoredHenyeyGreensteinPhase(g=jnp.array([0.4])),
+        amplitude=_UNIT,
+        n_los_nodes=n_los_nodes,
+    )
+
+
+def test_a_thick_disk_needs_more_than_31_line_of_sight_nodes():
+    """Fails if 31 nodes stop under-resolving a thick disk, or 64 stop resolving it.
+
+    A photometric fit that frees the disk height can reach an e-folding
+    height of 6.65 AU at 50 AU (three sigma of the fit's height prior), and
+    the nodes of one Gauss-Legendre rule then spread over a chord that is
+    thick compared with them. The image at 55 deg on 5 AU pixels is compared
+    with 400 nodes. Tolerance basis: spike, peak-relative errors 2.5e-2 at 31
+    nodes and 2.9e-4 at 64 (the forward-fit fixture recorded 0.26 at its
+    brightest pixel, 6e-3 at 64): the 31-node error must exceed 1e-2, so a
+    default lowered to 31 is caught, and the 64-node error must stay under
+    1e-3. A fit of such a disk passes ``n_los_nodes >= 64``.
+    """
+    grid = sky_grid(16, 16, 0.5)
+    reference = _render(_thick_disk(400), 55.0, grid)
+    errors = {
+        n: _peak_error(_render(_thick_disk(n), 55.0, grid), reference) for n in (31, 64)
+    }
+    assert errors[31] > 1e-2, errors
+    assert errors[64] < 1e-3, errors
+
+
+def test_legendre_window_captures_the_outer_halo():
+    """Fails if the local Gaussian column is truncated in the outer halo.
+
+    Exact-algebra basis: integral exp(-z^2/(2 sigma^2))/(r^2+z^2) dz
+    is pi/r * erfcx(r/(sqrt(2)*sigma)). Allow 3e-7 relative for omitted
+    exp(-16) tails at four local sqrt(2)*sigma heights and quadrature error.
+    """
+    radii = jnp.array([[55.0, 65.0, 75.0]])
+    hor = 0.05
+
+    def integrand(sample):
+        r = jnp.sqrt(sample.x_AU**2 + sample.y_AU**2)
+        density = (r / 20.0) ** -1.5 * jnp.exp(-0.5 * (sample.z_AU / (hor * r)) ** 2)
+        return density / sample.distance_AU**2
+
+    def height_bounds(r_lo, r_hi, tail_tolerance):
+        return np.sqrt(-np.log(tail_tolerance)) * np.sqrt(2.0) * hor * r_hi
+
+    image = los_integrate_scattered(
+        integrand,
+        inclination_deg=0.0,
+        position_angle_deg=0.0,
+        east_AU=radii,
+        north_AU=jnp.zeros_like(radii),
+        outer_radius_AU=80.0,
+        height_bounds=height_bounds,
+        n_nodes=48,
+    )
+    expected = (np.asarray(radii) / 20.0) ** -1.5 * np.pi / np.asarray(radii)
+    expected *= erfcx(1.0 / (np.sqrt(2.0) * hor))
+    np.testing.assert_allclose(image, expected, rtol=3e-7, atol=0.0)

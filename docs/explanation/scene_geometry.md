@@ -38,7 +38,12 @@ from optixstuff.grids import PixelGrid, SkyOrientation
 from zodi import SurfaceBrightnessDust
 
 from skyscapes import Scene, viz
-from skyscapes.disk import from_augereau
+from skyscapes.disk import (
+    AnchoredHenyeyGreensteinPhase,
+    GaussianVerticalProfile,
+    ParametricDisk,
+    TwoPowerLawRadialProfile,
+)
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import FlatStar, Planet
 
@@ -66,21 +71,20 @@ planets = Planet(
     Rp_Rearth=jnp.array([1.0, 3.0]),
     physical_model=LambertianPhysicalModel(Ag=jnp.array([0.3, 0.3])),
 )
-disk = from_augereau(
-    sma_AU=jnp.array(3.0),
-    alpha_in=jnp.array(5.0),
-    alpha_out=jnp.array(-3.0),
-    ksi0_AU=jnp.array(0.1),
-    gamma=jnp.array(2.0),
-    beta=jnp.array(1.0),
-    rmin_AU=jnp.array(1.5),
-    rmax_AU=jnp.array(5.0),
-    wavelengths_nm=jnp.array([400.0, 1000.0]),
-    g_HG_grid=jnp.array([0.4, 0.4]),
-    Ag_grid=jnp.array([0.3, 0.3]),
+disk = ParametricDisk(
+    surface_density=TwoPowerLawRadialProfile(
+        peak_radius_AU=3.0,
+        inner_slope=6.0,
+        outer_slope=-2.0,
+        inner_radius_AU=1.5,
+        outer_radius_AU=5.0,
+        taper_width_AU=0.1,
+    ),
+    vertical=GaussianVerticalProfile(
+        e_folding_height_AU=0.1, flaring_index=1.0, height_radius_AU=3.0
+    ),
+    phase=AnchoredHenyeyGreensteinPhase(g=jnp.array([0.4])),
     amplitude=SurfaceBrightnessDust(level=3, reference_radius_au=3.0),
-    taper_width_AU=0.1,
-    reference_wavelength_nm=550.0,
     n_los_nodes=64,
 )
 grid = PixelGrid.regular((121, 121), 0.0085, "arcsec", orientation=SkyOrientation(0.0))

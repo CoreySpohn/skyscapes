@@ -130,8 +130,8 @@ def test_bolometric_level_divides_by_the_band_mean_of_a_phoenix_star():
     the first band's mean for both; each is far above the tolerance.
     """
     star = _phoenix()
-    narrow = profile("grater", _dust("bolometric"))
-    wide = profile("grater", _dust("bolometric"), calibration_band=WIDE_BAND)
+    narrow = profile("augereau", _dust("bolometric"))
+    wide = profile("augereau", _dust("bolometric"), calibration_band=WIDE_BAND)
     scene = _scene_with(star, CompositeDisk((narrow, wide)))
     assert scene.calibration_bands() == (V_BAND, WIDE_BAND)
     rule, resolution = _resolved(scene)
@@ -173,7 +173,7 @@ def test_bolometric_level_divides_by_the_band_mean_of_a_blackbody():
     point sample at 550 nm misses the band mean by 4.9e-3 here, far above it.
     """
     star = _LuminousBlackbody(5772.0, 6.957e8, luminosity_Lsun=1.0)
-    disk = profile("grater", _dust("bolometric"))
+    disk = profile("augereau", _dust("bolometric"))
     scene = _scene_with(star, disk)
     rule, resolution = _resolved(scene)
     sources = scene.sources(rule, resolution, TIMES)
@@ -213,7 +213,7 @@ def test_band_rule_level_does_not_read_the_star():
         flux_density_jy=1.07 * base.flux_density_jy,
         luminosity_Lsun=base.luminosity_Lsun,
     )
-    disk = profile("grater", _dust("band"))
+    disk = profile("augereau", _dust("band"))
     unscaled_level = _level(disk, base)
     np.testing.assert_allclose(_level(disk, scaled), unscaled_level, rtol=4e-16)
     zero = Star(
@@ -244,7 +244,7 @@ def test_a_band_rule_disk_carries_the_node_effective_star():
     from its point sample by up to 8e-2 on this fixture.
     """
     star = _phoenix()
-    scene = _scene_with(star, profile("grater", _dust("band")))
+    scene = _scene_with(star, profile("augereau", _dust("band")))
     rule, resolution = _resolved(scene)
     sources = scene.sources(rule, resolution, TIMES)
     nodes = rule.nodes_nm
@@ -273,7 +273,7 @@ def test_calibration_without_the_band_quadrature_is_refused():
     needs no quadrature.
     """
     star = _phoenix()
-    disk = profile("grater", _dust("bolometric"))
+    disk = profile("augereau", _dust("bolometric"))
     scene = _scene_with(star, disk)
     with pytest.raises(LookupError, match=r"Scene\.sources"):
         _level(disk, star)
@@ -297,18 +297,20 @@ def test_calibration_band_declaration_is_checked():
     with no band, and a band that is not a ``Band`` are refused at
     construction, while an AB passband with a centred band is accepted.
     """
-    default = profile("grater", _dust("bolometric"))
+    default = profile("augereau", _dust("bolometric"))
     assert default.calibration_bands() == (V_BAND,)
-    assert profile("grater", _dust("band")).calibration_bands() == ()
-    density = DensityDust(level=1.0, profile_id="grater-1999", calibration_id="x")
-    assert profile("grater", density).calibration_bands() == ()
+    assert profile("augereau", _dust("band")).calibration_bands() == ()
+    density = DensityDust(level=1.0, profile_id="parametric-disk", calibration_id="x")
+    assert profile("augereau", density).calibration_bands() == ()
     with pytest.raises(ValueError, match="centred"):
-        profile("grater", _dust("bolometric"), calibration_band=Band(500.0, 620.0))
+        profile("augereau", _dust("bolometric"), calibration_band=Band(500.0, 620.0))
     ab = Passband("g", 480.0, "ab")
     with pytest.raises(ValueError, match="calibration_band"):
-        profile("grater", _dust("bolometric", passband=ab))
+        profile("augereau", _dust("bolometric", passband=ab))
     centred = profile(
-        "grater", _dust("bolometric", passband=ab), calibration_band=Band(440.0, 520.0)
+        "augereau",
+        _dust("bolometric", passband=ab),
+        calibration_band=Band(440.0, 520.0),
     )
     assert centred.calibration_bands() == (Band(440.0, 520.0),)
     # A passband read in float32 still identifies its host-defined band.
@@ -316,10 +318,10 @@ def test_calibration_band_declaration_is_checked():
     rounded = Passband("g", float(np.float32(host_center)), "ab")
     band = Band(host_center - 40.0, host_center + 40.0)
     assert profile(
-        "grater", _dust("bolometric", passband=rounded), calibration_band=band
+        "augereau", _dust("bolometric", passband=rounded), calibration_band=band
     ).calibration_bands() == (band,)
     with pytest.raises(TypeError, match="Band"):
-        profile("grater", _dust("bolometric"), calibration_band=(506.0, 594.0))
+        profile("augereau", _dust("bolometric"), calibration_band=(506.0, 594.0))
 
 
 @vv.case("stellar-photometry", "code-verification")
@@ -356,7 +358,7 @@ def test_sources_calibration_is_one_traced_program():
     so the value is read in the graph, not frozen at the build.
     """
     star = _phoenix()
-    disk = profile("grater", _dust("bolometric"))
+    disk = profile("augereau", _dust("bolometric"))
     scene = _scene_with(star, disk)
     rule, resolution = _resolved(scene)
     eager = scene.sources(rule, resolution, TIMES).calibration
