@@ -19,7 +19,10 @@ _REGEN = "SKYSCAPES_REGEN_GOLDEN"
 
 # Legacy disks captured on the kernel they were written for. The Grater ring is
 # chromatic between its knots and tapered; the ExoVista component keeps its hard
-# support edges. Both are read at 550 nm, between their wavelength knots.
+# support edges. Both are read at 550 nm, between their wavelength knots. The
+# ExoVista derivatives are taken for leaves that move no slope break: a leaf that
+# moves one (r0_AU, hor) has a quadrature derivative that converges only at a few
+# percent of its peak at 1025 nodes.
 LEGACY_GRATER = dict(
     sma_AU=0.7,
     alpha_in=5.0,
@@ -56,7 +59,7 @@ LEGACY_EXOVISTA = dict(
 LEGACY_CASES = {
     "grater_i60": ("grater", 60.0, 96, 0.015, ("sma_AU", "alpha_out")),
     "grater_i90": ("grater", 90.0, 257, 0.015, ("sma_AU", "alpha_out")),
-    "exovista_i60": ("exovista", 60.0, 96, 0.3, ("r0_AU", "hor")),
+    "exovista_i60": ("exovista", 60.0, 257, 0.3, ("g0", "eta")),
 }
 LEGACY_POSITION_ANGLE_DEG = 60.0
 LEGACY_WAVELENGTH_NM = 550.0
@@ -115,11 +118,23 @@ def _legacy_values():
     return values
 
 
+def _legacy_bound(key):
+    """Peak-relative bound of a stored legacy key; basis in the test docstring."""
+    return PeakRtol(5e-5 if key.startswith("exovista") else 1e-6)
+
+
 @vv.regression
 def test_legacy_wrappers_match_their_captured_references(precision):
     """Fails if the legacy disks drift from their pre-rewrite images or derivatives.
 
     References: images and forward derivatives for two leaves per case, captured
     from the legacy kernel before any change and stored per precision lane.
+    Tolerance basis: spike. The rewritten integrator places its nodes on a
+    different (conservative) window, so the difference is the quadrature error
+    of each rule. Grater, 1e-6 of each key's peak: measured 6e-8 in float64
+    (the omitted exp(-16) tails of the two windows differ by 8.5e-9) and 3e-7
+    in float32 (summation roundoff). ExoVista, 5e-5: measured 1.35e-5 in both
+    lanes, the 257-node error of its hard support edges and slope breaks
+    (3.2e-5 against 1025 nodes on the legacy kernel itself).
     """
-    stored_reference(_LEGACY_PATH, precision, _legacy_values(), PeakRtol(1e-12), _REGEN)
+    stored_reference(_LEGACY_PATH, precision, _legacy_values(), _legacy_bound, _REGEN)
