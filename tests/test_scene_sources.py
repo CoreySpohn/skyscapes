@@ -30,7 +30,7 @@ from optixstuff.spectral import Band, Knots, Quadrature, Resolution
 from scipy.integrate import quad
 from zodi import DensityDust
 
-from skyscapes.disk import GraterDisk
+from skyscapes.disk import from_augereau
 from skyscapes.io import from_phoenix
 from skyscapes.physical_model import (
     BlackbodyPhysicalModel,
@@ -460,21 +460,23 @@ def test_smooth_sources_keep_the_point_read(rule):
     index reads another node).
     """
     star = BlackbodyStar(5772.0, 6.957e8, flux_scale=1.3)
-    disk = GraterDisk(
-        sma_AU=jnp.array(3.0),
-        alpha_in=jnp.array(5.0),
-        alpha_out=jnp.array(-3.0),
-        ksi0_AU=jnp.array(0.1),
-        gamma=jnp.array(2.0),
-        beta=jnp.array(1.0),
-        rmin_AU=jnp.array(1.5),
-        rmax_AU=jnp.array(5.0),
+    disk = from_augereau(
+        sma_AU=3.0,
+        alpha_in=5.0,
+        alpha_out=-3.0,
+        ksi0_AU=0.1,
+        gamma=2.0,
+        beta=1.0,
+        rmin_AU=1.5,
+        rmax_AU=5.0,
+        taper_width_AU=0.1,
         wavelengths_nm=jnp.array([400.0, 1000.0]),
         g_HG_grid=jnp.array([0.4, 0.4]),
         Ag_grid=jnp.array([0.3, 0.3]),
-        n_slices_los=8,
+        reference_wavelength_nm=550.0,
+        n_los_nodes=8,
         amplitude=DensityDust(
-            level=1.0, profile_id="grater-1999", calibration_id="unit-profile"
+            level=1.0, profile_id="parametric-disk", calibration_id="unit-profile"
         ),
     )
     scene = _scene(
@@ -554,21 +556,23 @@ def _tabulated_sources():
     grid = GridPhysicalModel(
         knots, np.array([0.0, 90.0, 180.0]), np.full((1, 3, 3), 1e-10)
     )
-    disk = GraterDisk(
-        sma_AU=jnp.array(3.0),
-        alpha_in=jnp.array(5.0),
-        alpha_out=jnp.array(-3.0),
-        ksi0_AU=jnp.array(0.1),
-        gamma=jnp.array(2.0),
-        beta=jnp.array(1.0),
-        rmin_AU=jnp.array(1.5),
-        rmax_AU=jnp.array(5.0),
+    disk = from_augereau(
+        sma_AU=3.0,
+        alpha_in=5.0,
+        alpha_out=-3.0,
+        ksi0_AU=0.1,
+        gamma=2.0,
+        beta=1.0,
+        rmin_AU=1.5,
+        rmax_AU=5.0,
+        taper_width_AU=0.1,
         wavelengths_nm=np.array([400.0, 700.0, 1000.0]),
         g_HG_grid=jnp.array([0.4, 0.4, 0.4]),
         Ag_grid=jnp.array([0.3, 0.3, 0.3]),
-        n_slices_los=8,
+        reference_wavelength_nm=550.0,
+        n_los_nodes=8,
         amplitude=DensityDust(
-            level=1.0, profile_id="grater-1999", calibration_id="unit-profile"
+            level=1.0, profile_id="parametric-disk", calibration_id="unit-profile"
         ),
     )
     return {

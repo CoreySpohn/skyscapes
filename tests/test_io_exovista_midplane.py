@@ -9,7 +9,7 @@ from hwoutils.numerics import eps
 from zodi import DensityDust
 
 from skyscapes import viz
-from skyscapes.disk import GraterDisk
+from skyscapes.disk import from_augereau
 from skyscapes.io import from_exovista
 from skyscapes.io.exovista import _midplane_to_east_north
 from skyscapes.viz._geometry import disk_axes_sky
@@ -26,29 +26,31 @@ def _major_axis_deg(x, y, weights):
 
 
 def _ring(system, wavelength_nm):
-    """The suite's two-power-law Grater ring sized to the demo cube's field."""
+    """The suite's two-power-law Augereau ring sized to the demo cube's field."""
     loaded = system.disk
     ny, nx = loaded.native_grid.shape
-    # The suite's two-power-law Grater ring, sized to fit this field so
+    # The suite's two-power-law Augereau ring, sized to fit this field so
     # clipping does not set its moments. Only orientation is compared;
     # this is not a fit to ExoVista's density or scattering function.
     radius_AU = 0.25 * min(nx, ny) * loaded.native_grid.step * system.dist_pc
-    return GraterDisk(
-        sma_AU=jnp.asarray(radius_AU),
-        alpha_in=jnp.array(5.0),
-        alpha_out=jnp.array(-5.0),
-        ksi0_AU=jnp.asarray(0.02 * radius_AU),
-        gamma=jnp.array(2.0),
-        beta=jnp.array(1.0),
-        rmin_AU=jnp.asarray(0.1 * radius_AU),
-        rmax_AU=jnp.asarray(1.8 * radius_AU),
+    return from_augereau(
+        sma_AU=radius_AU,
+        alpha_in=5.0,
+        alpha_out=-5.0,
+        ksi0_AU=0.02 * radius_AU,
+        gamma=2.0,
+        beta=1.0,
+        rmin_AU=0.1 * radius_AU,
+        rmax_AU=1.8 * radius_AU,
+        taper_width_AU=0.05 * radius_AU,
         wavelengths_nm=jnp.array([wavelength_nm, loaded.wavelengths_nm[-1]]),
         g_HG_grid=jnp.array([0.3, 0.3]),
         Ag_grid=jnp.array([0.5, 0.5]),
+        reference_wavelength_nm=wavelength_nm,
         amplitude=DensityDust(
-            level=1.0, profile_id="grater-1999", calibration_id="unit-profile"
+            level=1.0, profile_id="parametric-disk", calibration_id="unit-profile"
         ),
-        n_slices_los=31,
+        n_los_nodes=31,
     )
 
 
@@ -108,7 +110,10 @@ def midplane_measurements(fits_fixture):
             system,
             system.epoch.days(jd=2451545.0),
             ax=ax,
-            disk_radii_AU=(float(parametric.rmin_AU), float(parametric.rmax_AU)),
+            disk_radii_AU=(
+                float(parametric.surface_density.inner_radius_AU),
+                float(parametric.surface_density.outer_radius_AU),
+            ),
         )
         outline = next(line for line in ax.lines if line.get_gid() == "disk/outer")
         # Drop the duplicate closing point before taking second moments.

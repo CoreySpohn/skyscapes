@@ -344,7 +344,9 @@ def exovista_radial(r, *, r0_AU, dror, rinner_AU, eta):
     # the unselected branch is infinite.
     drag_root = jnp.sqrt(jnp.maximum(r / (r0_AU - dr_AU), 0.0))
     denominator = 1.0 + 4.0 * eta * (1.0 - drag_root)
-    drag = math.exp(-0.5) / jnp.where(inner_drag, denominator, 1.0)
+    drag = math.exp(-0.5) / jnp.where(
+        inner_drag, denominator, jnp.ones_like(denominator)
+    )
     radial = jnp.where(outer_halo, halo, jnp.where(inner_drag, drag, ring))
     return jnp.where(r <= rinner_AU, radial * (r / rinner_AU) ** 3, radial)
 

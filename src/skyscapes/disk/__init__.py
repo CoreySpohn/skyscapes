@@ -11,8 +11,6 @@ from .ayo_exozodi import AYOExozodi
 from .base import AbstractDisk
 from .composite import CompositeDisk
 from .exovista import ExovistaDisk
-from .exovista_parametric import ExovistaParametricDisk
-from .grater import GraterDisk
 from .parametric_disk import (
     ParametricDisk,
     from_augereau,
@@ -57,11 +55,9 @@ __all__ = [
     "ChromaticAnchoredHenyeyGreensteinPhase",
     "CompositeDisk",
     "ExovistaDisk",
-    "ExovistaParametricDisk",
     "ExovistaRadialProfile",
     "GaussianRingRadialProfile",
     "GaussianVerticalProfile",
-    "GraterDisk",
     "HenyeyGreensteinAlbedoSpectrum",
     "LogPolynomialPhase",
     "LogSplinePhase",

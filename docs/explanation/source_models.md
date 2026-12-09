@@ -266,7 +266,7 @@ of ordering and time conversion are in the reference section at the end of this 
 ### What a disk looks like
 
 A disk returns an `Image` of radiance on a caller-owned pixel grid. Let's render a
-parametric disk (built by `from_augereau`) face-on and tilted by 60 degrees to see what the classes
+parametric disk (built from its components) face-on and tilted by 60 degrees to see what the classes
 produce.
 
 ```{code-cell} ipython3
@@ -274,26 +274,30 @@ from optixstuff.grids import PixelGrid, SkyOrientation
 from zodi import SurfaceBrightnessDust
 
 import skyscapes
-from skyscapes.disk import from_augereau
+from skyscapes.disk import (
+    AnchoredHenyeyGreensteinPhase,
+    GaussianVerticalProfile,
+    ParametricDisk,
+    TwoPowerLawRadialProfile,
+)
 
-# The parameters follow the dust-density law of the GRATER code: a radial profile peaking
-# at sma_AU with inner and outer slopes alpha_in and alpha_out, and a vertical profile
-# of scale height ksi0_AU at sma_AU (exponent gamma, flaring index beta).
-disk = from_augereau(
-    sma_AU=1.0,
-    alpha_in=5.0,
-    alpha_out=-5.0,
-    ksi0_AU=0.03,
-    gamma=2.0,
-    beta=1.0,
-    rmin_AU=0.1,
-    rmax_AU=3.0,
-    wavelengths_nm=jnp.array([400.0, 1000.0]),
-    g_HG_grid=jnp.array([0.3, 0.3]),
-    Ag_grid=jnp.array([0.5, 0.5]),
+# A surface density that peaks at peak_radius_AU with inner and outer slopes, a Gaussian
+# vertical layer of e-folding height 0.03 AU at 1 AU that flares linearly with radius,
+# and a Henyey-Greenstein phase function, under a surface-brightness amplitude.
+disk = ParametricDisk(
+    surface_density=TwoPowerLawRadialProfile(
+        peak_radius_AU=1.0,
+        inner_slope=6.0,
+        outer_slope=-4.0,
+        inner_radius_AU=0.1,
+        outer_radius_AU=3.0,
+        taper_width_AU=0.1,
+    ),
+    vertical=GaussianVerticalProfile(
+        e_folding_height_AU=0.03, flaring_index=1.0, height_radius_AU=1.0
+    ),
+    phase=AnchoredHenyeyGreensteinPhase(g=jnp.array([0.3])),
     amplitude=SurfaceBrightnessDust(level=3),
-    taper_width_AU=0.1,
-    reference_wavelength_nm=550.0,
     n_los_nodes=48,
 )
 grid = PixelGrid.regular((81, 81), 0.01, "arcsec", orientation=SkyOrientation(0.0))
@@ -327,8 +331,9 @@ plt.show()
 
 Each panel has its own color scale, so the tilted disk is not brighter or fainter than the
 face-on one by what the colorbars show. The same disk along a line through the star, face-on,
-shows its radial profile: the radiance peaks near `sma_AU` and falls off with the inner
-and outer slopes, and drops to zero at the outer truncation radius `rmax_AU`, 3 AU here.
+shows its radial profile: the radiance peaks just inside `peak_radius_AU`, where the surface density peaks (the
+starlight it scatters dims as the inverse square of the radius), falls off with the
+inner and outer slopes, and drops to zero at the outer truncation radius, 3 AU here.
 
 ```{code-cell} ipython3
 face_on = disk.photon_radiance(
@@ -337,7 +342,7 @@ face_on = disk.photon_radiance(
 offset_AU = np.arange(1, 41) * 0.01 * 10.0  # arcsec per pixel times pc is AU
 fig, ax = plt.subplots(figsize=(5.8, 3.2), layout="constrained")
 ax.loglog(offset_AU, np.asarray(face_on.data)[40, 41:81] / 1e9)
-ax.axvline(1.0, ls="--", color="gray", label="sma_AU")
+ax.axvline(1.0, ls="--", color="gray", label="peak_radius_AU")
 ax.set_xlabel("Offset from the star [AU]")
 ax.set_ylabel("Disk radiance\n" r"[$10^9$ ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]")
 ax.legend(frameon=False)
@@ -363,9 +368,9 @@ density. Leading image axes match the wavelength array.
 - `ParametricDisk`: a disk composed of a surface density, a vertical law, a phase
   function, an optional scattering spectrum and an amplitude, all under
   `skyscapes.disk`. The line-of-sight integrator is shared by every composition.
-  `from_augereau` builds the two-power-law, Henyey-Greenstein disk of Augereau et al.
-  (1999) and `from_exovista` the ExoVista parametric surrogate; both are ordinary
-  `ParametricDisk` instances, and any other composition (a spline radial profile, a
+  `from_augereau` builds the disk of the Augereau et al. (1999) parametrization, the
+  literature convention for scattered-light disk fits, and `from_exovista` an ExoVista
+  disk component; both return ordinary `ParametricDisk` instances, and any other composition (a spline radial profile, a
   Gaussian ring, a major-axis dipole) is built from the same components.
 - `CompositeDisk`: the sum of any other disks, such as a main disk and a clump. It asks
   every component to render on the requested grid before summation.

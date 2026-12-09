@@ -159,8 +159,8 @@ def _reference_response(
 ):
     """Face-on response at the reference radius that a calibration promises.
 
-    A gray response, or a calibration with no band, is read at the passband
-    center. A chromatic response is the band mean of the stellar photon flux
+    A gray response (no breaks), or a calibration with no band, is read at the
+    passband center. A chromatic response is the band mean of the stellar photon flux
     times the response over the band mean of the flux, on eight Gauss-Legendre
     points in every cell between the breaks inside the band: the band
     observable of the disk divided by that of the star. The breaks are the
@@ -170,9 +170,9 @@ def _reference_response(
     photon spectrum that weights the band.
     """
     star = star if weight_star is None else weight_star
-    if band is None or not profile._chromatic_response():
-        return profile._face_on_reference_integral(wave, radius)
     breaks = profile.spectral_breaks_nm()
+    if band is None or breaks.size == 0:
+        return profile._face_on_reference_integral(wave, radius)
     if not star.smooth_spectrum:
         knots = np.asarray(star.spectral_breaks_nm(), dtype=np.float64)
         if knots.size == 0:

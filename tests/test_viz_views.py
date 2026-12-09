@@ -29,7 +29,6 @@ from skyscapes import Scene
 from skyscapes.disk import (
     CompositeDisk,
     ExovistaDisk,
-    GraterDisk,
     MajorAxisDipole,
     SplineRadialProfile,
     SumSurfaceDensity,
@@ -54,23 +53,25 @@ def _close_figures():
 
 
 def make_disk(g=0.4, nx=81, rmin=1.5, rmax=5.0):
-    """A GraterDisk spanning ``[rmin, rmax]`` AU at 10 pc."""
-    return GraterDisk(
-        sma_AU=jnp.array(3.0),
-        alpha_in=jnp.array(5.0),
-        alpha_out=jnp.array(-3.0),
-        ksi0_AU=jnp.array(0.1),
-        gamma=jnp.array(2.0),
-        beta=jnp.array(1.0),
-        rmin_AU=jnp.array(rmin),
-        rmax_AU=jnp.array(rmax),
+    """An Augereau-law disk spanning ``[rmin, rmax]`` AU at 10 pc."""
+    return from_augereau(
+        sma_AU=3.0,
+        alpha_in=5.0,
+        alpha_out=-3.0,
+        ksi0_AU=0.1,
+        gamma=2.0,
+        beta=1.0,
+        rmin_AU=rmin,
+        rmax_AU=rmax,
+        taper_width_AU=0.1,
         wavelengths_nm=jnp.array([400.0, 1000.0]),
         g_HG_grid=jnp.array([g, g]),
         Ag_grid=jnp.array([0.3, 0.3]),
+        reference_wavelength_nm=550.0,
         amplitude=DensityDust(
-            level=1.0, profile_id="grater-1999", calibration_id="unit-profile"
+            level=1.0, profile_id="parametric-disk", calibration_id="unit-profile"
         ),
-        n_slices_los=21,
+        n_los_nodes=21,
     )
 
 

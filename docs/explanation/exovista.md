@@ -183,7 +183,12 @@ disk on the sky.
 
 ```{code-cell} ipython3
 import skyscapes
-from skyscapes.disk import from_augereau
+from skyscapes.disk import (
+    AnchoredHenyeyGreensteinPhase,
+    GaussianVerticalProfile,
+    ParametricDisk,
+    TwoPowerLawRadialProfile,
+)
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import BlackbodyStar, Planet
 from zodi import SurfaceBrightnessDust
@@ -194,15 +199,20 @@ position_angle = (90.0 + header_pa) % 360.0
 print(f"header (I, PA) = ({header_inclination:.0f}, {header_pa:.0f}) -> "
       f"astronomical ({inclination:.0f}, {position_angle:.0f})")
 
-disk = from_augereau(
-    sma_AU=jnp.array(3.0), alpha_in=jnp.array(5.0), alpha_out=jnp.array(-3.0),
-    ksi0_AU=jnp.array(0.1), gamma=jnp.array(2.0), beta=jnp.array(1.0),
-    rmin_AU=jnp.array(1.5), rmax_AU=jnp.array(5.0),
-    wavelengths_nm=jnp.array([400.0, 1000.0]),
-    g_HG_grid=jnp.array([0.4, 0.4]), Ag_grid=jnp.array([0.3, 0.3]),
+disk = ParametricDisk(
+    surface_density=TwoPowerLawRadialProfile(
+        peak_radius_AU=3.0,
+        inner_slope=6.0,
+        outer_slope=-2.0,
+        inner_radius_AU=1.5,
+        outer_radius_AU=5.0,
+        taper_width_AU=0.1,
+    ),
+    vertical=GaussianVerticalProfile(
+        e_folding_height_AU=0.1, flaring_index=1.0, height_radius_AU=3.0
+    ),
+    phase=AnchoredHenyeyGreensteinPhase(g=jnp.array([0.4])),
     amplitude=SurfaceBrightnessDust(level=3, reference_radius_au=3.0),
-    taper_width_AU=0.1,
-    reference_wavelength_nm=550.0,
     n_los_nodes=64,
 )
 scene = skyscapes.Scene.from_classical(

@@ -1,6 +1,7 @@
 """Absolute disk photometry, sky orientation and JAX contracts from primitives."""
 
 import dataclasses
+import math
 from dataclasses import replace
 from typing import ClassVar
 
@@ -19,14 +20,16 @@ from hwoutils.testing import ulps
 from optixstuff.grids import Measure, PixelGrid, SkyOrientation, resample
 from zodi import DensityDust, SurfaceBrightnessDust
 
-from skyscapes import disk as skyscapes_disk
 from skyscapes.disk import (
     AbstractDisk,
+    AnchoredHenyeyGreensteinPhase,
     AYOExozodi,
     CompositeDisk,
     ExovistaDisk,
-    ExovistaParametricDisk,
-    GraterDisk,
+    ExovistaRadialProfile,
+    GaussianVerticalProfile,
+    ParametricDisk,
+    TwoPowerLawRadialProfile,
     density_level,
     surface_brightness_level,
     zero_magnitude_photon_flux_density,
@@ -67,45 +70,29 @@ class _JanskyFlatStar(AbstractStar):
 
 
 def profile(kind="exovista", amplitude=None, order=48, **extra):
-    """Profiles with support at the reference radius, independently of sampling."""
+    """Gray isotropic disks with support at the reference radius, at any sampling.
+
+    ``"exovista"`` is a ring of ExoVista radial form, ``"augereau"`` a two-power
+    belt with the slopes of an Augereau law of ``beta = 1``.
+    """
     amplitude = (
         SurfaceBrightnessDust(level=jnp.asarray(3.0))
         if amplitude is None
         else amplitude
     )
-    common = dict(
-        amplitude=amplitude,
-        n_slices_los=order,
-        rmin_AU=jnp.asarray(0.1),
-        rmax_AU=jnp.asarray(3.0),
-        wavelengths_nm=jnp.array([500.0, 650.0]),
-        Ag_grid=jnp.array([0.5, 0.5]),
-        **extra,
-    )
     if kind == "exovista":
-        return ExovistaParametricDisk(
-            r0_AU=jnp.asarray(1.0),
-            dror=jnp.asarray(0.3),
-            rinner_AU=jnp.asarray(0.1),
-            hor=jnp.asarray(0.03),
-            eta=jnp.asarray(1.0),
-            g0=jnp.asarray(0.0),
-            g1=jnp.asarray(0.0),
-            g2=jnp.asarray(0.0),
-            w0=jnp.asarray(1.0),
-            w1=jnp.asarray(0.0),
-            w2=jnp.asarray(0.0),
-            **common,
-        )
-    return GraterDisk(
-        sma_AU=jnp.asarray(1.0),
-        alpha_in=jnp.asarray(5.0),
-        alpha_out=jnp.asarray(-5.0),
-        ksi0_AU=jnp.asarray(0.03),
-        gamma=jnp.asarray(2.0),
-        beta=jnp.asarray(1.0),
-        g_HG_grid=jnp.array([0.0, 0.0]),
-        **common,
+        surface_density = ExovistaRadialProfile(1.0, 0.3, 0.1, 1.0, 0.1, 3.0, 0.05)
+        vertical = GaussianVerticalProfile(math.sqrt(2.0) * 0.03, 1.0, 1.0)
+    else:
+        surface_density = TwoPowerLawRadialProfile(1.0, 6.0, -4.0, 0.1, 3.0, 0.05)
+        vertical = GaussianVerticalProfile(0.03, 1.0, 1.0)
+    return ParametricDisk(
+        surface_density=surface_density,
+        vertical=vertical,
+        phase=AnchoredHenyeyGreensteinPhase(g=jnp.array([0.0])),
+        amplitude=amplitude,
+        n_los_nodes=order,
+        **extra,
     )
 
 
@@ -120,7 +107,7 @@ def point_grid(step=0.01, radius=0.1):
     )
 
 
-@pytest.mark.parametrize("kind", ["exovista", "grater"])
+@pytest.mark.parametrize("kind", ["exovista", "augereau"])
 @pytest.mark.float64_only(reason="float64 photometry reference")
 def test_calibration_anchor_and_pixel_area(kind):
     """Fails for missing calibration, host contrast dialect, or pixel-area factors.
@@ -180,11 +167,13 @@ def test_calibration_anchor_and_pixel_area(kind):
     assert image.quantity == "ph s^-1 m^-2 nm^-1"
 
 
-@pytest.mark.parametrize("kind", ["exovista", "grater"])
+@pytest.mark.parametrize("kind", ["exovista", "augereau"])
 def test_amplitude_round_trip_and_profile_identity(kind):
     """Fails if conversions omit the profile or mix profile normalizations.
 
-    Tolerance 2e-15 is the float64 multiplication/division floor.
+    Tolerance 8 ulps of the level in the lane dtype: the multiplication and
+    division of the two conversions round a few times, measured 1 ulp (float64,
+    float32).
     """
     amplitude = SurfaceBrightnessDust(level=jnp.asarray(3.0))
     disk, star = profile(kind, amplitude), solar_star()
@@ -199,14 +188,16 @@ def test_amplitude_round_trip_and_profile_identity(kind):
             density, disk, calibration=amplitude, star=star, dist_pc=10.0
         ),
     )
-    np.testing.assert_allclose(restored.level, amplitude.level, rtol=2e-15)
+    np.testing.assert_allclose(
+        restored.level, amplitude.level, rtol=0, atol=float(ulps(8, 3.0))
+    )
     with pytest.raises(ValueError, match="profile_id"):
         profile(kind, replace(density, profile_id="wrong-profile"))
     with pytest.raises(TypeError, match="amplitude"):
         profile(kind, 3.0)
 
 
-@pytest.mark.parametrize("kind", ["exovista", "grater"])
+@pytest.mark.parametrize("kind", ["exovista", "augereau"])
 def test_host_scaling_once(kind):
     """Fails if a K dwarf's band/bolometric host correction is counted twice.
 
@@ -259,8 +250,8 @@ def test_orientation_and_rotated_grid():
     Cubic resampling uses a 0.0015 arcsec reference: 0.4% peak tolerance
     bounds sampling error at the radial slope breaks, far below axis errors.
     """
-    disk, star = profile("grater"), solar_star()
-    disk = eqx.tree_at(lambda d: d.g_HG_grid, disk, jnp.array([0.2, 0.2]))
+    disk, star = profile("augereau"), solar_star()
+    disk = eqx.tree_at(lambda d: d.phase.g, disk, jnp.array([0.2]))
     tilted = {"inclination_deg": 60.0, "position_angle_deg": 0.0}
     grid = PixelGrid.regular((81, 81), 0.003, "arcsec", orientation=SkyOrientation(0.0))
     north = disk.photon_radiance(
@@ -307,7 +298,7 @@ def test_orientation_and_rotated_grid():
     np.testing.assert_allclose(other.data, north.data[:, ::-1], rtol=2e-14, atol=0)
 
 
-@pytest.mark.parametrize("kind", ["exovista", "grater"])
+@pytest.mark.parametrize("kind", ["exovista", "augereau"])
 def test_jax_radiance_contract(kind):
     """Fails for detached amplitude levels or wavelength-axis broadcasting.
 
@@ -421,21 +412,15 @@ def test_scene_midplane_is_the_one_live_orientation():
     bitwise equal because they run the same operations in the same order.
     """
     from skyscapes.disk import AbstractDisk, CompositeDisk
-    from skyscapes.disk._parametric import AbstractParametricDisk
     from skyscapes.scene import Scene
 
-    parametric = [
-        cls
-        for cls in vars(skyscapes_disk).values()
-        if isinstance(cls, type) and issubclass(cls, AbstractParametricDisk)
-    ]
-    assert len(parametric) >= 2
-    for cls in parametric:
-        names = {f.name for f in dataclasses.fields(cls)}
-        assert not names & {"inclination_deg", "position_angle_deg"}, cls
+    names = {f.name for f in dataclasses.fields(ParametricDisk)}
+    assert not names & {"inclination_deg", "position_angle_deg"}
 
-    ring = profile("grater", order=31)
-    outer = eqx.tree_at(lambda d: d.sma_AU, ring, jnp.asarray(1.4))
+    ring = profile("augereau", order=31)
+    outer = eqx.tree_at(
+        lambda d: d.surface_density.peak_radius_AU, ring, jnp.asarray(1.4)
+    )
     composite = CompositeDisk((ring, outer))
     empty = jnp.empty(0)
     scene = Scene.from_classical(
@@ -483,7 +468,7 @@ def test_scene_midplane_is_the_one_live_orientation():
     assert isinstance(composite, AbstractDisk)
 
 
-@pytest.mark.parametrize("kind", ["exovista", "grater", "cube", "composite", None])
+@pytest.mark.parametrize("kind", ["exovista", "augereau", "cube", "composite", None])
 def test_system_point_radiance_matches_grid(kind):
     """Fails if a disk point uses a different sky frame or wavelength sampling.
 
@@ -576,16 +561,16 @@ def _scaled_disks():
     return {
         "exovista": tabulated,
         "parametric": profile("exovista", SurfaceBrightnessDust(level=3)),
-        "grater": profile("grater", SurfaceBrightnessDust(level=3)),
+        "augereau": profile("augereau", SurfaceBrightnessDust(level=3)),
         "ayo": AYOExozodi(level_zodis=3.0),
         "composite": CompositeDisk(
-            (profile("grater", SurfaceBrightnessDust(level=3)), tabulated)
+            (profile("augereau", SurfaceBrightnessDust(level=3)), tabulated)
         ),
     }
 
 
 @pytest.mark.parametrize(
-    "name", ["exovista", "parametric", "grater", "ayo", "composite"]
+    "name", ["exovista", "parametric", "augereau", "ayo", "composite"]
 )
 def test_flux_scale_is_applied_once_in_the_base(name):
     """Fails if the scale is skipped, doubled, not live, or cancelled by calibration.
@@ -625,7 +610,7 @@ def test_a_disk_flux_scale_is_checked_finite_not_positive():
     assert float(AYOExozodi(flux_scale=-1.0).flux_scale) == -1.0
     for build in (
         lambda v: AYOExozodi(flux_scale=v),
-        lambda v: replace(profile("grater"), flux_scale=v),
+        lambda v: replace(profile("augereau"), flux_scale=v),
     ):
         with pytest.raises(ValueError, match="finite"):
             build(jnp.nan)
