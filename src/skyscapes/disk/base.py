@@ -117,6 +117,24 @@ class AbstractDisk(eqx.Module):
         """
         return ()
 
+    def calibrated_against(self, *, star, weight_star, dist_pc):
+        """Return the disk with its surface-brightness level fixed as a density level.
+
+        A scene route reads the disk against a node star, which holds band-rule
+        values and no knots, so a chromatic calibration cannot weight its band
+        by that star. The scene calibrates once against the full star it owns
+        and renders the returned disk, which reads no star to calibrate.
+
+        Args:
+            star: Star the disk is rendered against (a node star).
+            weight_star: The scene's own full star, weighting a chromatic band.
+            dist_pc: Distance of the system from the observer [pc].
+
+        Returns:
+            This disk; overridden by disks with a surface-brightness amplitude.
+        """
+        return self
+
     def photon_radiance(
         self,
         wavelength_nm,

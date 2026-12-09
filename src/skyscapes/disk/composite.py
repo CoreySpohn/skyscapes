@@ -1,5 +1,7 @@
 """Sum of scattered-light components on a caller's sky grid."""
 
+from dataclasses import replace
+
 import equinox as eqx
 import numpy as np
 from hwoutils.leaves import as_float_leaf
@@ -53,6 +55,27 @@ class CompositeDisk(AbstractDisk):
             (GetAttrKey("components"), SequenceKey(i), *path)
             for i, component in enumerate(self.components)
             for path in component.linear_coefficients()
+        )
+
+    def calibrated_against(self, *, star, weight_star, dist_pc):
+        """Calibrate every component against the scene's full star.
+
+        Args:
+            star: Star the disk is rendered against (a node star).
+            weight_star: The scene's own full star, weighting a chromatic band.
+            dist_pc: Distance of the system from the observer [pc].
+
+        Returns:
+            The composite with each component's level fixed as a density level.
+        """
+        return replace(
+            self,
+            components=tuple(
+                c.calibrated_against(
+                    star=star, weight_star=weight_star, dist_pc=dist_pc
+                )
+                for c in self.components
+            ),
         )
 
     def __check_init__(self):

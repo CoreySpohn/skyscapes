@@ -34,7 +34,7 @@ from .field import FieldGalaxies, FieldSources
 from .local_zodi import AbstractLocalZodi
 from .planet import Planet
 from .sources import Sources, _quadrature_stamps, _scene_words
-from .star import AbstractStar
+from .star import AbstractStar, _NodeStar
 
 _DEFAULT_EPOCH = Epoch()
 
@@ -292,7 +292,14 @@ class Scene(eqx.Module):
                 jnp.shape(wavelength_nm) + sky_shape,
                 dtype=jnp.result_type(jnp.asarray(wavelength_nm), self.dist_pc),
             )
-        return self.disk.photon_radiance_at(
+        disk = self.disk
+        if isinstance(star, _NodeStar):
+            # A node star holds band-rule values and no knots: calibrate once
+            # against the scene's full star and render with the fixed level.
+            disk = disk.calibrated_against(
+                star=star, weight_star=self.star, dist_pc=self.dist_pc
+            )
+        return disk.photon_radiance_at(
             wavelength_nm,
             time_d,
             east_arcsec,

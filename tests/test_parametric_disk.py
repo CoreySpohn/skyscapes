@@ -25,7 +25,7 @@ from hwoutils.testing import (
 from jax.scipy.signal import convolve2d
 from jax.test_util import check_grads
 from jax.tree_util import GetAttrKey, SequenceKey
-from optixstuff.spectral import Band
+from optixstuff.spectral import Band, Quadrature, Resolution
 from scipy.integrate import quad
 from scipy.special import erfcx
 from zodi import DensityDust, SurfaceBrightnessDust, Viewing
@@ -1120,6 +1120,73 @@ def test_band_calibration_on_a_tabulated_star_matches_a_dense_reference(
         per_flux = np.sum(w * reads) / np.sum(w * dense_flux)
         coarse_per_flux = np.sum(cw * coarse_reads) / np.sum(cw * coarse_flux)
         assert abs(coarse_per_flux / per_flux - 1) > 1e-5
+
+
+@vv.case("disk-brightness", "code-verification")
+def test_scene_route_calibrates_a_chromatic_disk_against_the_full_star(precision):
+    """Fails if a scene band route calibrates against the node star or not at all.
+
+    A chromatic surface-brightness disk (alone and inside a composite) on the
+    tabulated star with knots at 530 and 575 nm, rendered through
+    ``Scene.photon_radiance_at`` with ``Sources.node_star``. Truth: the direct
+    read against the full star, rescaled by the node-effective star over its
+    point value, since the level is the only star-dependent factor beyond the
+    flux. Tolerance basis: floating-point, 64 roundings of the peak (the
+    calibration's cells and the 48-node line of sight, measured below that).
+    Mutants: a read of the disk against the node star itself is refused, and a
+    level calibrated with the node star's value in place of the star's spectrum
+    would move the level by the weighting change, which the comparison with the
+    point-star read bounds from below at 1e-5.
+    """
+    star = _kinked_star()
+    one = replace(
+        _disk(phase=LogPolynomialPhase(jnp.zeros(1)), spectrum=_CHROMATIC),
+        amplitude=SurfaceBrightnessDust(level=3.0),
+    )
+    rule = Quadrature.build([Band(500.0, 555.0), Band(560.0, 610.0)])
+    grid = sky_grid(2, 2, 0.1)
+    east, north = grid.orientation.detector_to_sky(*grid.coordinates())
+    for disk in (one, CompositeDisk((one, one))):
+        scene = Scene.from_classical(
+            star,
+            (),
+            star_mass_Msun=1.0,
+            planet_mass_Msun=jnp.empty(0),
+            a_AU=jnp.empty(0),
+            e=jnp.empty(0),
+            W_rad=jnp.empty(0),
+            i_rad=jnp.empty(0),
+            w_rad=jnp.empty(0),
+            M0_rad=jnp.empty(0),
+            dist_pc=_DIST_PC,
+            disk=disk,
+            midplane_inc_deg=50.0,
+            midplane_position_angle_deg=20.0,
+        )
+        sources = scene.sources(
+            rule, Resolution.build((rule,), *scene.spectral_tables()), jnp.zeros(1)
+        )
+        nodes = rule.nodes_nm
+        every = scene.photon_radiance_at(
+            nodes, 0.0, east, north, star=sources.node_star()
+        )
+        direct = scene.photon_radiance_at(nodes, 0.0, east, north)
+        point = star.photon_flux_density(nodes, jnp.zeros(()), dist_pc=_DIST_PC)
+        expected = direct * (sources.unscaled_star[..., 0] / point)[..., None, None]
+        tolerance = float(ulps(64, jnp.max(expected)))
+        np.testing.assert_allclose(every, expected, rtol=0, atol=tolerance)
+        assert float(jnp.max(jnp.abs(every / direct - 1))) > 1e-5
+        with pytest.raises(LookupError, match="node star"):
+            disk.photon_radiance_at(
+                nodes[0, 0],
+                0.0,
+                east,
+                north,
+                star=sources.node_star(0, 0),
+                dist_pc=_DIST_PC,
+                inclination_deg=50.0,
+                position_angle_deg=20.0,
+            )
 
 
 def test_calibration_and_construction_errors_raise():

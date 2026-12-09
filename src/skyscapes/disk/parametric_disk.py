@@ -88,7 +88,9 @@ class ParametricDisk(AbstractDisk):
     structure below order eight), so a dipole does not move it; over a
     calibration band the observable is the band mean of the stellar photon
     flux times the disk response, integrated on cells between the response's
-    and a tabulated star's knots (a node star is refused). The amplitude is
+    and a tabulated star's knots. A direct read against a node star is refused;
+    a scene route calibrates once against the scene's own star
+    (``calibrated_against``) and renders with that density level. The amplitude is
     required; a fit freezes its level.
 
     Attributes:
@@ -174,6 +176,32 @@ class ParametricDisk(AbstractDisk):
         return tuple(
             prefix + path for path in self.surface_density.linear_coefficients()
         )
+
+    def calibrated_against(self, *, star, weight_star, dist_pc):
+        """Fix a surface-brightness level as a density level against the full star.
+
+        Args:
+            star: Star the disk is rendered against (a node star); read for the
+                bolometric luminosity rule.
+            weight_star: The scene's own full star, whose photon spectrum
+                weights a chromatic response over the calibration band.
+            dist_pc: Distance of the system from the observer [pc].
+
+        Returns:
+            The disk with a ``DensityDust`` amplitude at the calibrated level;
+            the disk itself under a density amplitude.
+        """
+        if not isinstance(self.amplitude, SurfaceBrightnessDust):
+            return self
+        level = density_level(
+            self.amplitude, self, star=star, weight_star=weight_star, dist_pc=dist_pc
+        )
+        density = DensityDust(
+            level=level,
+            profile_id=self.profile_id,
+            calibration_id=self.amplitude.calibration_id,
+        )
+        return replace(self, amplitude=density)
 
     def _chromatic_response(self) -> bool:
         """Whether the face-on response depends on wavelength."""

@@ -154,7 +154,9 @@ def check_amplitude(amplitude, profile):
         raise TypeError("amplitude must be DensityDust or SurfaceBrightnessDust")
 
 
-def _reference_response(profile, band, wave, radius, *, star, dist_pc, time_d):
+def _reference_response(
+    profile, band, wave, radius, *, star, weight_star=None, dist_pc, time_d
+):
     """Face-on response at the reference radius that a calibration promises.
 
     A gray response, or a calibration with no band, is read at the passband
@@ -164,8 +166,10 @@ def _reference_response(profile, band, wave, radius, *, star, dist_pc, time_d):
     observable of the disk divided by that of the star. The breaks are the
     response's, and a star that is not smooth adds its own knots, so the rule
     is exact for a linearly interpolated table times a cubic response. A star
-    with neither (a node star) is refused.
+    with neither (a node star) is refused, unless ``weight_star`` supplies the
+    photon spectrum that weights the band.
     """
+    star = star if weight_star is None else weight_star
     if band is None or not profile._chromatic_response():
         return profile._face_on_reference_integral(wave, radius)
     breaks = profile.spectral_breaks_nm()
@@ -193,7 +197,7 @@ def _reference_response(profile, band, wave, radius, *, star, dist_pc, time_d):
     return jnp.sum(weights * response) / jnp.sum(weights)
 
 
-def density_level(amplitude, profile, *, star, dist_pc, time_d=0.0):
+def density_level(amplitude, profile, *, star, dist_pc, time_d=0.0, weight_star=None):
     """Return the multiplier of this profile's unit scattering density.
 
     With all lengths in AU, let J(R,lambda) = Ag(lambda) integral
@@ -235,6 +239,9 @@ def density_level(amplitude, profile, *, star, dist_pc, time_d=0.0):
             cells between its knots and the response's.
         dist_pc: Distance of the system from the observer [pc].
         time_d: Time of the calibration in days from the scene epoch; default 0.
+        weight_star: Star whose photon spectrum weights a chromatic response
+            over the band, when ``star`` (a node star) holds only band-rule
+            values: the scene's own star. None weights by ``star``.
 
     Returns:
         Dimensionless multiplier of the profile's unit scattering density.
@@ -272,7 +279,14 @@ def density_level(amplitude, profile, *, star, dist_pc, time_d=0.0):
         radius = eeid_AU(like(amplitude.reference_star.luminosity_lsun, wave))
     radius = like(radius, wave)
     integral = _reference_response(
-        profile, band, wave, radius, star=star, dist_pc=dist_pc, time_d=time_d
+        profile,
+        band,
+        wave,
+        radius,
+        star=star,
+        weight_star=weight_star,
+        dist_pc=dist_pc,
+        time_d=time_d,
     )
     integral = eqx.error_if(
         integral,
