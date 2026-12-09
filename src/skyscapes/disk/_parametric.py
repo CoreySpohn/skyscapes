@@ -83,8 +83,6 @@ class AbstractParametricDisk(AbstractDisk):
         north_AU,
         inclination_deg,
         position_angle_deg,
-        *,
-        sky_offsets_arcsec=None,
     ):
         """Unit-profile scattering integral at broadcastable sky coordinates."""
 
@@ -120,7 +118,6 @@ class AbstractParametricDisk(AbstractDisk):
                 north_AU,
                 inclination_deg,
                 position_angle_deg,
-                sky_offsets_arcsec=(east_arcsec, north_arcsec, dist_pc),
             )
         )(wave.reshape(-1)).reshape(wave.shape + east.shape)
         flux = star.photon_flux_density(wave, time_d, dist_pc=dist_pc)

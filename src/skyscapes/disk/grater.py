@@ -24,6 +24,7 @@ Notes on quadrature:
 
 from __future__ import annotations
 
+import math
 from typing import ClassVar
 
 import equinox as eqx
@@ -35,9 +36,7 @@ from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 from zodi import AbstractDustAmplitude
 
-from ._los import (
-    los_integrate_scattered,
-)
+from ._los import DiskFrameSample, los_integrate_scattered, safe_sqrt
 from ._parametric import AbstractParametricDisk
 from ._phase import henyey_greenstein
 from .amplitude import as_leaf_amplitude
@@ -205,8 +204,6 @@ class GraterDisk(AbstractParametricDisk):
         north_AU,
         inclination_deg,
         position_angle_deg,
-        *,
-        sky_offsets_arcsec=None,
     ):
         """Unit-density LOS integral times the spectral scattering coefficient."""
         # Wavelength-dependent scattering coefficients.
@@ -229,18 +226,21 @@ class GraterDisk(AbstractParametricDisk):
         )
 
         fixed = self.fixed_vertical_profile
+        gamma = 2.0 if fixed else self.gamma
         cutoff_width = eqx.error_if(
             jnp.asarray(self.cutoff_width_AU),
             self.cutoff_width_AU < 0,
             "cutoff_width_AU must be nonnegative.",
         )
 
-        # Density closure: substitute sma_AU outside the valid annulus
-        # so the (-2 alpha_in) power stays bounded in float32; the kernel
-        # masks these substituted contributions back to zero.
-        def density_fn(r_AU: Array, z_AU: Array, valid: Array) -> Array:
-            r_safe = jnp.where(valid, r_AU, self.sma_AU)
-            z_safe = jnp.where(valid, z_AU, jnp.zeros_like(z_AU))
+        # The hard rmin/rmax support of this class is a density-side step:
+        # outside it the radius is replaced by sma_AU so the (-2 alpha_in)
+        # power stays bounded in float32, and the density is set to zero.
+        def integrand(sample: DiskFrameSample) -> Array:
+            r_AU = safe_sqrt(sample.x_AU**2 + sample.y_AU**2)
+            inside = (r_AU >= self.rmin_AU) & (r_AU <= self.rmax_AU)
+            r_safe = jnp.where(inside, r_AU, self.sma_AU)
+            z_safe = jnp.where(inside, sample.z_AU, jnp.zeros_like(sample.z_AU))
             density = two_power_law_density(
                 r_safe,
                 z_safe,
@@ -261,30 +261,28 @@ class GraterDisk(AbstractParametricDisk):
             inner = inner**3 * (10.0 + inner * (-15.0 + 6.0 * inner))
             outer = outer**3 * (10.0 + outer * (-15.0 + 6.0 * outer))
             taper = jnp.where(cutoff_width > 0, inner * outer, jnp.ones_like(inner))
-            return density * taper
+            density = jnp.where(inside, density * taper, jnp.zeros_like(density))
+            phase = henyey_greenstein(sample.scattering_cosine, g_HG)
+            return density * phase / sample.distance_AU**2
 
-        def phase_fn(cos_phi: Array) -> Array:
-            return henyey_greenstein(cos_phi, g_HG)
-
-        def scale_height_fn(r_AU, sma, ksi0, beta):
-            ratio = r_AU / sma
-            if fixed:
-                return ksi0 * ratio, ksi0 / sma
-            return ksi0 * ratio**beta, (ksi0 * beta / sma) * ratio ** (beta - 1)
+        def height_bounds(r_lo, r_hi, tail_tolerance):
+            # exp(-(|z| / h)^gamma) is below the tolerance outside n_h heights,
+            # and h(r) = ksi0 (r / sma)^beta is monotone in r.
+            n_h = (-math.log(tail_tolerance)) ** (1.0 / gamma)
+            r_lo = jnp.where(r_lo > 0, r_lo, r_hi)
+            beta = 1.0 if fixed else self.beta
+            low = self.ksi0_AU * (r_lo / self.sma_AU) ** beta
+            high = self.ksi0_AU * (r_hi / self.sma_AU) ** beta
+            return n_h * jnp.maximum(low, high)
 
         integral = los_integrate_scattered(
-            density_fn,
-            phase_fn,
-            incl_deg=inclination_deg,
+            integrand,
+            inclination_deg=inclination_deg,
             position_angle_deg=position_angle_deg,
-            rmin_AU=self.rmin_AU,
-            rmax_AU=self.rmax_AU,
             east_AU=east_AU,
             north_AU=north_AU,
-            n_slices_los=self.n_slices_los,
-            scale_height_fn=scale_height_fn,
-            height_args=(self.sma_AU, self.ksi0_AU, self.beta),
-            sky_offsets_arcsec=sky_offsets_arcsec,
-            vertical_exponent=2.0 if fixed else self.gamma,
+            outer_radius_AU=self.rmax_AU,
+            height_bounds=height_bounds,
+            n_nodes=self.n_slices_los,
         )
         return Ag * integral

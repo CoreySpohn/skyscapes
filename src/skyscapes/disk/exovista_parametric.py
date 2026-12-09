@@ -58,9 +58,7 @@ from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 from zodi import AbstractDustAmplitude
 
-from ._los import (
-    los_integrate_scattered,
-)
+from ._los import DiskFrameSample, los_integrate_scattered, safe_sqrt
 from ._parametric import AbstractParametricDisk
 from ._phase import henyey_greenstein
 from .amplitude import as_leaf_amplitude
@@ -244,8 +242,6 @@ class ExovistaParametricDisk(AbstractParametricDisk):
         north_AU,
         inclination_deg,
         position_angle_deg,
-        *,
-        sky_offsets_arcsec=None,
     ):
         """Unit-density LOS integral times the spectral scattering coefficient."""
         knots = self.wavelengths_nm.array(jnp.result_type(wavelength_nm, self.Ag_grid))
@@ -257,13 +253,15 @@ class ExovistaParametricDisk(AbstractParametricDisk):
             extrap=jnp.asarray(jnp.nan, dtype=knots.dtype),
         )
 
-        def density_fn(r_AU: Array, z_AU: Array, valid: Array) -> Array:
-            # Substitute r0_AU outside the annulus so the radial-profile
-            # transitions evaluate at a well-conditioned radius. The
-            # kernel masks these contributions back to zero.
-            r_safe = jnp.where(valid, r_AU, self.r0_AU)
-            z_safe = jnp.where(valid, z_AU, jnp.zeros_like(z_AU))
-            return exovista_density(
+        # The hard rmin/rmax support of this class is a density-side step:
+        # outside it the radius is replaced by r0_AU so the radial-profile
+        # transitions evaluate at a well-conditioned radius.
+        def integrand(sample: DiskFrameSample) -> Array:
+            r_AU = safe_sqrt(sample.x_AU**2 + sample.y_AU**2)
+            inside = (r_AU >= self.rmin_AU) & (r_AU <= self.rmax_AU)
+            r_safe = jnp.where(inside, r_AU, self.r0_AU)
+            z_safe = jnp.where(inside, sample.z_AU, jnp.zeros_like(sample.z_AU))
+            density = exovista_density(
                 r_safe,
                 z_safe,
                 r0_AU=self.r0_AU,
@@ -273,10 +271,9 @@ class ExovistaParametricDisk(AbstractParametricDisk):
                 density_multiplier=1.0,
                 eta=self.eta,
             )
-
-        def phase_fn(cos_phi: Array) -> Array:
-            return three_component_hg(
-                cos_phi,
+            density = jnp.where(inside, density, jnp.zeros_like(density))
+            phase = three_component_hg(
+                sample.scattering_cosine,
                 self.g0,
                 self.g1,
                 self.g2,
@@ -284,24 +281,21 @@ class ExovistaParametricDisk(AbstractParametricDisk):
                 self.w1,
                 self.w2,
             )
+            return density * phase / sample.distance_AU**2
 
-        def scale_height_fn(r_AU, hor):
-            slope = 2.0**0.5 * hor
-            return slope * r_AU, slope
+        def height_bounds(r_lo, r_hi, tail_tolerance):
+            # exp(-(z / h)^2) with h = sqrt(2) hor r, monotone in r.
+            n_h = math.sqrt(-math.log(tail_tolerance))
+            return n_h * math.sqrt(2.0) * self.hor * r_hi
 
         integral = los_integrate_scattered(
-            density_fn,
-            phase_fn,
-            incl_deg=inclination_deg,
+            integrand,
+            inclination_deg=inclination_deg,
             position_angle_deg=position_angle_deg,
-            rmin_AU=self.rmin_AU,
-            rmax_AU=self.rmax_AU,
             east_AU=east_AU,
             north_AU=north_AU,
-            n_slices_los=self.n_slices_los,
-            scale_height_fn=scale_height_fn,
-            height_args=(self.hor,),
-            sky_offsets_arcsec=sky_offsets_arcsec,
-            vertical_exponent=2.0,
+            outer_radius_AU=self.rmax_AU,
+            height_bounds=height_bounds,
+            n_nodes=self.n_slices_los,
         )
         return Ag * integral
