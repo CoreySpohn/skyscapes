@@ -60,11 +60,11 @@ def two_power_law_density(
     with ``x = r / sma_AU`` and ``h = ksi0_AU x^beta``.
 
     Args:
-        r: Cylindrical radius in disk frame [AU]. Must be strictly positive;
-            callers are responsible for masking r values that are too small
-            for the radial power law to evaluate cleanly in the chosen dtype
-            (e.g. r_ratio^(-2 alpha_in) overflows float32 below r/sma ~ 1e-3
-            at alpha_in = 5).
+        r: Cylindrical radius in disk frame [AU]. Must be strictly positive.
+            The radial law is evaluated in log space, so its value and its
+            gradient stay finite for any slopes and radii (a direct power
+            overflows, for example, at alpha_in = 360 and r = sma / 2 in
+            float64, which makes the gradient NaN while the value is 0).
         z: Height above disk midplane [AU].
         sma_AU: Reference radius (radial profile peak) [AU].
         alpha_in: Inner power-law slope (positive convention).
@@ -73,24 +73,23 @@ def two_power_law_density(
         gamma: Vertical profile exponent (2 = Gaussian, 1 = exponential).
         beta: Flaring index (0 = none, 1 = linear).
         fixed_vertical_profile: Static. When True the density is evaluated
-            for ``gamma = 2`` and ``beta = 1`` without general powers (one
-            logarithm, three exponentials and a reciprocal square root in
-            place of five ``pow`` calls), which is 1.5 to 1.8 times faster
-            and agrees with the general expression to rounding. ``gamma``
-            and ``beta`` are then ignored and carry no gradient.
+            for ``gamma = 2`` and ``beta = 1`` without general powers, which
+            is faster and agrees with the general expression to rounding.
+            ``gamma`` and ``beta`` are then ignored and carry no gradient.
 
     Returns:
         Density in arbitrary units (relative), same shape as ``r`` and ``z``.
     """
+    log_ratio = jnp.log(r / sma_AU)
+    # (x^a + x^b)^(-1/2) = exp(-logaddexp(a log x, b log x) / 2): no overflow
+    # in the value or the gradient for any slope.
+    radial = jnp.exp(
+        -0.5 * jnp.logaddexp(-2.0 * alpha_in * log_ratio, -2.0 * alpha_out * log_ratio)
+    )
     if fixed_vertical_profile:
-        log_ratio = jnp.log(r / sma_AU)
-        radial = jax.lax.rsqrt(
-            jnp.exp(-2.0 * alpha_in * log_ratio) + jnp.exp(-2.0 * alpha_out * log_ratio)
-        )
         height = z * sma_AU / (ksi0_AU * r)
         return radial * jnp.exp(-height * height)
     r_ratio = r / sma_AU
-    radial = (r_ratio ** (-2.0 * alpha_in) + r_ratio ** (-2.0 * alpha_out)) ** (-0.5)
     h_r = ksi0_AU * r_ratio**beta
     vertical = jnp.exp(-((jnp.abs(z) / h_r) ** gamma))
     return radial * vertical
