@@ -72,10 +72,17 @@ class AbstractStar(eqx.Module):
             is given and False when it dilutes its spectrum by ``dist_pc``; a
             field source, whose distance is not the host's, refuses a False
             model. It has no default, so a new model states which it is.
+        smooth_spectrum: Class trait, False unless a star declares it. True
+            when the photon spectrum may be read at any wavelength and an
+            eight-point Gauss-Legendre rule integrates it, times a smooth
+            response, across a band. A star that is not smooth is integrated
+            on cells between its ``spectral_breaks_nm``; one with no breaks
+            (a node star) cannot be integrated against a response.
     """
 
     flux_scale: eqx.AbstractVar[Array]
     apparent_spectrum: eqx.AbstractClassVar[bool]
+    smooth_spectrum: ClassVar[bool] = False
 
     def __check_init__(self):
         """Require a finite ``flux_scale``."""
@@ -284,12 +291,14 @@ class FlatStar(AbstractStar):
         flux_scale: Dimensionless factor on the flux, default one; see
             :class:`AbstractStar`.
         apparent_spectrum: True; the stored flux is the flux at the observer.
+        smooth_spectrum: True; the spectrum is constant.
     """
 
     flux_phot_per_nm_m2: Array = eqx.field(converter=as_float_leaf)
     fixed_diameter_arcsec: Array = eqx.field(default=0.0, converter=as_float_leaf)
     flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
     apparent_spectrum: ClassVar[bool] = True
+    smooth_spectrum: ClassVar[bool] = True
 
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
         """Return the stored apparent diameter in arcseconds, ignoring dist_pc.
@@ -348,12 +357,14 @@ class BlackbodyStar(AbstractStar):
             :class:`AbstractStar`.
         apparent_spectrum: False; the spectrum is diluted by the observer
             distance, so it cannot be a field source.
+        smooth_spectrum: True; the Planck function is smooth.
     """
 
     teff_K: Array = eqx.field(converter=as_float_leaf)
     radius_m: Array = eqx.field(converter=as_float_leaf)
     flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
     apparent_spectrum: ClassVar[bool] = False
+    smooth_spectrum: ClassVar[bool] = True
 
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
         """Small-angle diameter, 2 R / d, in arcseconds.
@@ -430,6 +441,7 @@ class Star(AbstractStar):
         spots: Imported spot history, or None.
         sample_origin: First-sample offset of a shared-epoch import, or None.
         apparent_spectrum: True; the table is the flux at the observer.
+        smooth_spectrum: False; band integrals split at the knots.
     """
 
     knots: Knots = eqx.field(static=True)
@@ -443,6 +455,7 @@ class Star(AbstractStar):
     _times_d: Array = eqx.field(converter=as_float_leaf)
     _flux_density_phot: Array = eqx.field(converter=as_float_leaf)
     apparent_spectrum: ClassVar[bool] = True
+    smooth_spectrum: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -729,6 +742,8 @@ class _NodeStar(AbstractStar):
             ``calibration``.
         apparent_spectrum: True; the node values are the host star's flux at
             the observer, whatever ``dist_pc`` is given.
+        smooth_spectrum: False; the values hold only at their nodes, and
+            it has no knots to integrate between.
     """
 
     values: Array
@@ -738,6 +753,7 @@ class _NodeStar(AbstractStar):
     calibration: Array = eqx.field(default_factory=lambda: jnp.zeros((0,)))
     calibration_bands: tuple = eqx.field(static=True, default=())
     apparent_spectrum: ClassVar[bool] = True
+    smooth_spectrum: ClassVar[bool] = False
 
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
         """Return the host star's apparent diameter, ignoring dist_pc.

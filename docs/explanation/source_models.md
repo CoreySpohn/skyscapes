@@ -266,7 +266,7 @@ of ordering and time conversion are in the reference section at the end of this 
 ### What a disk looks like
 
 A disk returns an `Image` of radiance on a caller-owned pixel grid. Let's render a
-parametric `GraterDisk` face-on and tilted by 60 degrees to see what the classes
+parametric disk (built by `from_augereau`) face-on and tilted by 60 degrees to see what the classes
 produce.
 
 ```{code-cell} ipython3
@@ -274,12 +274,12 @@ from optixstuff.grids import PixelGrid, SkyOrientation
 from zodi import SurfaceBrightnessDust
 
 import skyscapes
-from skyscapes.disk import GraterDisk
+from skyscapes.disk import from_augereau
 
 # The parameters follow the dust-density law of the GRATER code: a radial profile peaking
 # at sma_AU with inner and outer slopes alpha_in and alpha_out, and a vertical profile
 # of scale height ksi0_AU at sma_AU (exponent gamma, flaring index beta).
-disk = GraterDisk(
+disk = from_augereau(
     sma_AU=1.0,
     alpha_in=5.0,
     alpha_out=-5.0,
@@ -292,7 +292,9 @@ disk = GraterDisk(
     g_HG_grid=jnp.array([0.3, 0.3]),
     Ag_grid=jnp.array([0.5, 0.5]),
     amplitude=SurfaceBrightnessDust(level=3),
-    n_slices_los=24,
+    taper_width_AU=0.1,
+    reference_wavelength_nm=550.0,
+    n_los_nodes=48,
 )
 grid = PixelGrid.regular((81, 81), 0.01, "arcsec", orientation=SkyOrientation(0.0))
 
@@ -358,10 +360,13 @@ density. Leading image axes match the wavelength array.
 - `ExovistaDisk`: a disk loaded from an ExoVista FITS file, a runtime-tabulated
   brightness map. The native cube is host contrast per pixel; its radiance divides by
   the native pixel solid angle before resampling as a density.
-- `ExovistaParametricDisk`: a three-component Henyey-Greenstein fit to an ExoVista
-  disk, a differentiable surrogate.
-- `GraterDisk`: a two-power-law density times Henyey-Greenstein scattering, for
-  parametric and synthetic disks.
+- `ParametricDisk`: a disk composed of a surface density, a vertical law, a phase
+  function, an optional scattering spectrum and an amplitude, all under
+  `skyscapes.disk`. The line-of-sight integrator is shared by every composition.
+  `from_augereau` builds the two-power-law, Henyey-Greenstein disk of Augereau et al.
+  (1999) and `from_exovista` the ExoVista parametric surrogate; both are ordinary
+  `ParametricDisk` instances, and any other composition (a spline radial profile, a
+  Gaussian ring, a major-axis dipole) is built from the same components.
 - `CompositeDisk`: the sum of any other disks, such as a main disk and a clump. It asks
   every component to render on the requested grid before summation.
 
@@ -396,8 +401,7 @@ plt.show()
 
 ### Which disk to use
 
-Use `ExovistaDisk` to reproduce a simulated system exactly. Use `GraterDisk` or
-`ExovistaParametricDisk` when the disk's parameters are fitted or varied. Use
+Use `ExovistaDisk` to reproduce a simulated system exactly. Use a `ParametricDisk` when the disk's parameters are fitted or varied. Use
 `AYOExozodi` for a yield calculation that needs only a level in zodis.
 
 ## Zodi (backgrounds)

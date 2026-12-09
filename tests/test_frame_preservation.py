@@ -23,22 +23,27 @@ def test_disk_image_mirrors_stored_columns(inc, pa):
     Allow 1e-4 of the peak for quadrature and exp(-16) vertical-tail truncation.
     """
 
-    def density(r, z, valid):
+    def integrand(sample):
+        r = jnp.sqrt(sample.x_AU**2 + sample.y_AU**2)
         u = jnp.clip((r - 0.5) / 0.5, 0.0, 1.0)
         taper = u**3 * (10.0 + u * (-15.0 + 6.0 * u))
-        return taper * jnp.exp(-((r - 2.0) ** 2 + (z / 0.2) ** 2))
+        density = taper * jnp.exp(-((r - 2.0) ** 2 + (sample.z_AU / 0.2) ** 2))
+        cos_phi = sample.scattering_cosine
+        phase = (1.0 - 0.6**2) / (1.0 + 0.6**2 - 1.2 * cos_phi) ** 1.5
+        return density * phase / sample.distance_AU**2
+
+    def height_bounds(r_lo, r_hi, tail_tolerance):
+        return np.sqrt(-np.log(tail_tolerance)) * 0.2 * jnp.ones_like(r_hi)
 
     image = los_integrate_scattered(
-        density,
-        lambda cos_phi: (1.0 - 0.6**2) / (1.0 + 0.6**2 - 1.2 * cos_phi) ** 1.5,
-        incl_deg=jnp.array(inc),
+        integrand,
+        inclination_deg=jnp.array(inc),
         position_angle_deg=jnp.array(90.0 - pa),
-        rmin_AU=jnp.array(0.5),
-        rmax_AU=jnp.array(4.0),
-        scale_height_fn=lambda r: jnp.full_like(r, 0.2),
         east_AU=-jnp.broadcast_to(jnp.arange(5) - 2, (5, 5)),
         north_AU=jnp.broadcast_to((jnp.arange(5) - 2)[:, None], (5, 5)),
-        n_slices_los=101,
+        outer_radius_AU=jnp.array(4.0),
+        height_bounds=height_bounds,
+        n_nodes=101,
     )
     ci, si = np.cos(inc * deg2rad), np.sin(inc * deg2rad)
     cp, sp = np.cos(pa * deg2rad), np.sin(pa * deg2rad)

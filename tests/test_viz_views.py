@@ -10,6 +10,7 @@ side with the planet phase angle (0 = full phase, planet behind the star).
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 import eyepiece
 import jax.numpy as jnp
@@ -25,7 +26,15 @@ from zodi import DensityDust
 
 import skyscapes.viz as viz
 from skyscapes import Scene
-from skyscapes.disk import ExovistaDisk, GraterDisk
+from skyscapes.disk import (
+    CompositeDisk,
+    ExovistaDisk,
+    GraterDisk,
+    MajorAxisDipole,
+    SplineRadialProfile,
+    SumSurfaceDensity,
+    from_augereau,
+)
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import FlatStar, Planet
 from tests.conftest import radiance, sky_grid
@@ -624,6 +633,43 @@ def test_pre_rendered_disk_draws_no_invented_outline():
     assert "disk/outer" in given
     with pytest.raises(ValueError, match="radii_AU"):
         viz.plot_disk_geometry(system)
+
+
+def test_parametric_disk_declares_the_support_of_its_surface_density():
+    """Fails if a parametric disk's outline radii are not its density's support.
+
+    Exact: the two support ends of a ``from_augereau`` belt, the union over a
+    spline with a dipole on a belt, and a composite spanning both.
+    """
+    belt = from_augereau(
+        sma_AU=3.0,
+        alpha_in=5.0,
+        alpha_out=-3.0,
+        ksi0_AU=0.1,
+        gamma=2.0,
+        beta=1.0,
+        rmin_AU=1.5,
+        rmax_AU=5.0,
+        taper_width_AU=0.1,
+        wavelengths_nm=np.array([400.0, 1000.0]),
+        g_HG_grid=np.array([0.4, 0.4]),
+        Ag_grid=np.array([0.3, 0.3]),
+        amplitude=DensityDust(
+            level=1.0, profile_id="parametric-disk", calibration_id="t"
+        ),
+        reference_wavelength_nm=550.0,
+        n_los_nodes=8,
+    )
+    assert viz._geometry.disk_radii_AU(belt) == (1.5, 5.0)
+    density = SumSurfaceDensity(
+        (
+            SplineRadialProfile(np.geomspace(0.5, 8.0, 13), jnp.ones(9)),
+            MajorAxisDipole(belt.surface_density),
+        )
+    )
+    spanning = replace(belt, surface_density=density)
+    assert viz._geometry.disk_radii_AU(spanning) == (0.5, 8.0)
+    assert viz._geometry.disk_radii_AU(CompositeDisk((belt, spanning))) == (0.5, 8.0)
 
 
 @pytest.mark.parametrize(

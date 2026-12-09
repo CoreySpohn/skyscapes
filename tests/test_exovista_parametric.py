@@ -281,22 +281,23 @@ def test_legendre_window_captures_the_outer_halo():
     radii = jnp.array([[55.0, 65.0, 75.0]])
     hor = 0.05
 
-    def density(r, z, valid):
-        return jnp.where(
-            valid, (r / 20.0) ** -1.5 * jnp.exp(-0.5 * (z / (hor * r)) ** 2), 0.0
-        )
+    def integrand(sample):
+        r = jnp.sqrt(sample.x_AU**2 + sample.y_AU**2)
+        density = (r / 20.0) ** -1.5 * jnp.exp(-0.5 * (sample.z_AU / (hor * r)) ** 2)
+        return density / sample.distance_AU**2
+
+    def height_bounds(r_lo, r_hi, tail_tolerance):
+        return np.sqrt(-np.log(tail_tolerance)) * np.sqrt(2.0) * hor * r_hi
 
     image = los_integrate_scattered(
-        density,
-        lambda cosine: jnp.ones_like(cosine),
-        incl_deg=0.0,
+        integrand,
+        inclination_deg=0.0,
         position_angle_deg=0.0,
-        rmin_AU=0.5,
-        rmax_AU=80.0,
         east_AU=radii,
         north_AU=jnp.zeros_like(radii),
-        n_slices_los=48,
-        scale_height_fn=lambda r: jnp.sqrt(2.0) * hor * r,
+        outer_radius_AU=80.0,
+        height_bounds=height_bounds,
+        n_nodes=48,
     )
     expected = (np.asarray(radii) / 20.0) ** -1.5 * np.pi / np.asarray(radii)
     expected *= erfcx(1.0 / (np.sqrt(2.0) * hor))

@@ -17,7 +17,6 @@ from zodi import DensityDust
 
 from skyscapes.disk import ExovistaParametricDisk, GraterDisk
 from skyscapes.disk.grater import two_power_law_density
-from skyscapes.scene import FlatStar
 from tests.conftest import radiance, sky_grid
 
 _GRID = sky_grid(16, 16, 0.015)
@@ -190,6 +189,51 @@ def test_fixed_vertical_profile_matches_the_general_density():
         _ring(24, gamma=jnp.array(1.5), fixed_vertical_profile=True)
 
 
+@pytest.mark.parametrize("fixed", [False, True])
+def test_radial_law_gradient_is_finite_past_the_power_overflow(fixed):
+    """Steep inner slope: value and gradient against the factored closed form.
+
+    At r = sma / 2 the slope is set 20 percent past the point where
+    x^(-2 alpha_in) overflows the lane dtype, so a direct power gives a
+    zero value and a NaN gradient (a fit drove alpha_in there). For x < 1,
+    rho = x^a (1 + x^(2(a - b)))^(-1/2) with log-derivatives
+    L w_a, L (1 - w_a) and -(a w_a + b (1 - w_a)) / sma, where L = log x and
+    w_a = 1 / (1 + x^(2(a - b))); evaluated here in NumPy float64.
+    Tolerance: the value is exp(alpha_in log x), so a rounding of its
+    argument grows by |alpha_in log x| (about 400 in float64); allow four
+    times that in relative epsilons.
+    """
+    dtype = jnp.asarray(1.0).dtype
+    sma, x, alpha_out = 3.0, 0.5, -3.0
+    alpha_in = 1.2 * float(np.log(jnp.finfo(dtype).max)) / (2.0 * np.log(1.0 / x))
+
+    def density(a_in, a_out, s):
+        return two_power_law_density(
+            jnp.asarray(x * sma),
+            jnp.asarray(0.0),
+            s,
+            a_in,
+            a_out,
+            0.2,
+            2.0,
+            1.0,
+            fixed_vertical_profile=fixed,
+        )
+
+    args = tuple(jnp.asarray(v) for v in (alpha_in, alpha_out, sma))
+    value, grads = jax.value_and_grad(density, argnums=(0, 1, 2))(*args)
+
+    log_x = np.log(x)
+    tail = x ** (2.0 * (alpha_in - alpha_out))
+    w_in = 1.0 / (1.0 + tail)
+    rho = x**alpha_in / np.sqrt(1.0 + tail)
+    d_sma = -(alpha_in * w_in + alpha_out * (1.0 - w_in)) / sma
+    expected = rho * np.array([log_x * w_in, log_x * (1.0 - w_in), d_sma])
+    tol = 4 * (1.0 + abs(alpha_in * log_x)) * eps(value)
+    np.testing.assert_allclose(value, rho, rtol=tol, atol=0.0)
+    np.testing.assert_allclose(np.array(grads), expected, rtol=tol, atol=0.0)
+
+
 def test_unusable_rule_is_rejected_at_construction():
     """Fails if a nonpositive node count surfaces only inside a trace."""
     for constructor in (_ring, _exovista):
@@ -243,86 +287,3 @@ def test_exovista_rules_converge_to_the_reference():
         error = _peak_error(image, reference[incl])
         print(f"exovista {n_slices_los} at {incl}: {error:.2e}")
         assert error < tolerance
-
-
-def test_face_on_annulus_includes_its_rounded_edges():
-    """The hard annulus includes sub-float32 offsets at either edge in both lanes.
-
-    At the same projected radius every face-on node has the same support.
-    A quarter spacing rounds onto the edge in float32. The ray four float32
-    spacings beyond one AU has a resolved exterior radius in both lanes, even
-    though squaring it in float32 drops its second-order displacement.
-    """
-    disk = _ring(8, cutoff_width_AU=jnp.array(0.0), rmin_AU=0.5, rmax_AU=1.0)
-    spacing = np.spacing(np.float32(1)).item()
-    host_radius = np.array(
-        [0.49, 0.5 - spacing / 16, 0.75, 1.0 + spacing / 4, 1.0 + 2**-21, 1.01]
-    )
-
-    def render(r, disk=disk, distance=1.0):
-        return disk.photon_radiance_at(
-            500.0,
-            0.0,
-            r,
-            0.0,
-            star=FlatStar(1.0),
-            dist_pc=distance,
-            inclination_deg=0.0,
-            position_angle_deg=90.0,
-        )
-
-    radius = jnp.asarray(host_radius)
-    # A device-owned edge or distance puts even host offsets on the common grid.
-    device_edge = eqx.tree_at(lambda d: d.rmax_AU, disk, jnp.asarray(1.0))
-    for image in (
-        render(radius),
-        jax.jit(render)(radius),
-        render(host_radius, disk=device_edge),
-        render(host_radius, distance=jnp.asarray(1.0)),
-    ):
-        np.testing.assert_array_equal(
-            image > 0, [False, True, True, True, False, False]
-        )
-    # Host coordinates use the same float32 rule, not a finer one.
-    np.testing.assert_array_equal(
-        render(host_radius) > 0, [False, True, True, True, False, False]
-    )
-
-
-def test_annulus_edge_band_is_the_same_on_host_and_jit_reads():
-    """Host, device and compiled reads of one edge point agree in both lanes.
-
-    Squared radii compare on a float32 grid with a band of four float32
-    epsilons at each edge. A radius j epsilons off an edge is 2j epsilons off
-    in its square, so j = 0 and 1 are inside the band and j = 3 and 4 outside;
-    j = 2 sits on the band and is not probed. Every radius is exactly
-    representable in float32.
-    """
-    eps = 2.0**-23
-    disk = _ring(8, cutoff_width_AU=jnp.array(0.0), rmin_AU=0.5, rmax_AU=1.0)
-    host_radius = np.array(
-        [
-            *(0.5 * (1 - j * eps) for j in (4, 3, 1, 0)),
-            *(1 + j * eps for j in (0, 1, 3, 4)),
-        ]
-    )
-
-    def render(r):
-        return disk.photon_radiance_at(
-            500.0,
-            0.0,
-            r,
-            0.0,
-            star=FlatStar(1.0),
-            dist_pc=1.0,
-            inclination_deg=0.0,
-            position_angle_deg=90.0,
-        )
-
-    expected = [False, False, True, True, True, True, False, False]
-    for image in (
-        render(host_radius),
-        render(jnp.asarray(host_radius)),
-        jax.jit(render)(jnp.asarray(host_radius)),
-    ):
-        np.testing.assert_array_equal(image > 0, expected)
