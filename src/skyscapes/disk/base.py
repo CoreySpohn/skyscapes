@@ -96,6 +96,18 @@ class AbstractDisk(eqx.Module):
         """
         return np.empty(0)
 
+    def linear_coefficients(self) -> tuple:
+        """Key paths of the leaves the image is affine in, in stable packing order.
+
+        With geometry, calibration and every scale fixed, the image is
+        ``b + A(w)`` in these leaves ``w``. ``flux_scale`` is never one of them.
+
+        Returns:
+            A tuple of key paths (tuples of ``jax.tree_util`` keys) from this
+            disk; empty here, and overridden by disks with a linear block.
+        """
+        return ()
+
     def calibration_bands(self) -> tuple:
         """Bands over which the disk's calibration averages the host star, on the host.
 

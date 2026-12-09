@@ -72,10 +72,15 @@ class AbstractStar(eqx.Module):
             is given and False when it dilutes its spectrum by ``dist_pc``; a
             field source, whose distance is not the host's, refuses a False
             model. It has no default, so a new model states which it is.
+        smooth_spectrum: Class trait, True (the default) when the photon
+            spectrum may be read at any wavelength to the accuracy of an
+            eight-point band rule; False for a tabulated or node star, whose
+            band means come from ``Scene.sources``.
     """
 
     flux_scale: eqx.AbstractVar[Array]
     apparent_spectrum: eqx.AbstractClassVar[bool]
+    smooth_spectrum: ClassVar[bool] = True
 
     def __check_init__(self):
         """Require a finite ``flux_scale``."""
@@ -430,6 +435,7 @@ class Star(AbstractStar):
         spots: Imported spot history, or None.
         sample_origin: First-sample offset of a shared-epoch import, or None.
         apparent_spectrum: True; the table is the flux at the observer.
+        smooth_spectrum: False; the table is read only between its knots.
     """
 
     knots: Knots = eqx.field(static=True)
@@ -443,6 +449,7 @@ class Star(AbstractStar):
     _times_d: Array = eqx.field(converter=as_float_leaf)
     _flux_density_phot: Array = eqx.field(converter=as_float_leaf)
     apparent_spectrum: ClassVar[bool] = True
+    smooth_spectrum: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -729,6 +736,7 @@ class _NodeStar(AbstractStar):
             ``calibration``.
         apparent_spectrum: True; the node values are the host star's flux at
             the observer, whatever ``dist_pc`` is given.
+        smooth_spectrum: False; the values hold only at their nodes.
     """
 
     values: Array
@@ -738,6 +746,7 @@ class _NodeStar(AbstractStar):
     calibration: Array = eqx.field(default_factory=lambda: jnp.zeros((0,)))
     calibration_bands: tuple = eqx.field(static=True, default=())
     apparent_spectrum: ClassVar[bool] = True
+    smooth_spectrum: ClassVar[bool] = False
 
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
         """Return the host star's apparent diameter, ignoring dist_pc.

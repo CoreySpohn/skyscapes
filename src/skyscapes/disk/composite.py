@@ -3,6 +3,7 @@
 import equinox as eqx
 import numpy as np
 from hwoutils.leaves import as_float_leaf
+from jax.tree_util import GetAttrKey, SequenceKey
 from jaxtyping import Array
 from optixstuff.spectral import spectral_breaks
 
@@ -38,6 +39,20 @@ class CompositeDisk(AbstractDisk):
         """
         return tuple(
             dict.fromkeys(b for c in self.components for b in c.calibration_bands())
+        )
+
+    def linear_coefficients(self) -> tuple:
+        """Every component's linear coefficients, in component order.
+
+        The composite's own ``flux_scale`` multiplies the sum and is excluded.
+
+        Returns:
+            Key paths prefixed by ``GetAttrKey("components")`` and the index.
+        """
+        return tuple(
+            (GetAttrKey("components"), SequenceKey(i), *path)
+            for i, component in enumerate(self.components)
+            for path in component.linear_coefficients()
         )
 
     def __check_init__(self):

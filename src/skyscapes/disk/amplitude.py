@@ -18,6 +18,10 @@ from skyscapes.habitable_zone import eeid_AU
 # 550.0 nm the Johnson zero point is keyed on.
 _V_HALF_WIDTH_NM = 44.0
 
+# Gauss-Legendre points per cell of a chromatic calibration response across its
+# band, as many as a smooth star's own band mean uses.
+_BAND_POINTS = 8
+
 
 def as_leaf_amplitude(amplitude):
     """Return the amplitude with its level as a working-precision leaf.
@@ -149,6 +153,38 @@ def check_amplitude(amplitude, profile):
         raise TypeError("amplitude must be DensityDust or SurfaceBrightnessDust")
 
 
+def _reference_response(profile, band, wave, radius, *, star, dist_pc, time_d):
+    """Face-on response at the reference radius that a calibration promises.
+
+    A gray response, or a calibration with no band, is read at the passband
+    center. A chromatic response is the band mean of the stellar photon flux
+    times the response over the band mean of the flux, on eight Gauss-Legendre
+    points in every cell between the response's spectral breaks inside the
+    band: the band observable of the disk divided by that of the star. Reading
+    the star at points needs a smooth star.
+    """
+    if band is None or not profile._chromatic_response():
+        return profile._face_on_reference_integral(wave, radius)
+    if not star.smooth_spectrum:
+        raise LookupError(
+            "a disk whose response changes across its calibration band weights "
+            "it by the star's photon spectrum, read at points: this needs a "
+            "smooth star, not a tabulated one or a node star. Calibrate with a "
+            "gray disk or a DensityDust level, or a smooth host model"
+        )
+    # Eight points on every cell between the response's breaks in the band.
+    breaks = profile.spectral_breaks_nm()
+    inner = breaks[(breaks > band.low_nm) & (breaks < band.high_nm)]
+    edges = np.concatenate([[band.low_nm], inner, [band.high_nm]])
+    x, w = np.polynomial.legendre.leggauss(_BAND_POINTS)
+    widths = np.diff(edges)[:, None]
+    nodes = like((edges[:-1, None] + widths * (x + 1) / 2).ravel(), wave)
+    weights = like((widths * w / 2).ravel(), wave)
+    response = profile._face_on_reference_integral(nodes, radius)
+    weights = weights * star.photon_flux_density(nodes, time_d, dist_pc=dist_pc)
+    return jnp.sum(weights * response) / jnp.sum(weights)
+
+
 def density_level(amplitude, profile, *, star, dist_pc, time_d=0.0):
     """Return the multiplier of this profile's unit scattering density.
 
@@ -160,7 +196,9 @@ def density_level(amplitude, profile, *, star, dist_pc, time_d=0.0):
     L = level_density * Phi_star * (d_pc*pc2AU)^2 * J, in
     ph s^-1 m^-2 nm^-1 sr^-1, with no pixel solid angle in this expression.
 
-    Evaluate J once face-on at R_ref (sqrt(reference L) for 'eeid').
+    Evaluate J once face-on at R_ref (sqrt(reference L) for 'eeid'); a
+    ``ParametricDisk`` takes the azimuthal mean there, and a chromatic one the
+    star-weighted band mean of J over the calibration band.
     The target is amplitude.flux_ratio(host magnitude, host L, R_ref)
     * F0_ph / arcsec2rad^2. Dividing this by Phi_star(ref,d)*d_AU^2*J
     chooses the density multiplier. The host magnitude is inferred from
@@ -223,9 +261,8 @@ def density_level(amplitude, profile, *, star, dist_pc, time_d=0.0):
     if radius == "eeid":
         radius = eeid_AU(like(amplitude.reference_star.luminosity_lsun, wave))
     radius = like(radius, wave)
-    zero_offset = like(0.0, wave)
-    integral = profile._scattered_integral(
-        wave, radius, zero_offset, zero_offset, zero_offset
+    integral = _reference_response(
+        profile, band, wave, radius, star=star, dist_pc=dist_pc, time_d=time_d
     )
     integral = eqx.error_if(
         integral,

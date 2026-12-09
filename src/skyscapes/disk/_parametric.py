@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import pc2AU
 from hwoutils.conversions import arcsec_to_au
+from hwoutils.precision import like
 from optixstuff.spectral import Band, Knots
 from zodi import AbstractDustAmplitude, SurfaceBrightnessDust
 
@@ -74,6 +75,15 @@ class AbstractParametricDisk(AbstractDisk):
     def __check_init__(self):
         """Validate the declared disk inputs."""
         check_amplitude(self.amplitude, self)
+
+    def _chromatic_response(self) -> bool:
+        """The legacy calibration reads the response at the passband center."""
+        return False
+
+    def _face_on_reference_integral(self, wavelength_nm, radius_AU):
+        """Face-on integral at one point of the reference radius, east of the star."""
+        zero = like(0.0, radius_AU)
+        return self._scattered_integral(wavelength_nm, radius_AU, zero, zero, zero)
 
     @abstractmethod
     def _scattered_integral(
