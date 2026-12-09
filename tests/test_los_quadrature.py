@@ -190,6 +190,51 @@ def test_fixed_vertical_profile_matches_the_general_density():
         _ring(24, gamma=jnp.array(1.5), fixed_vertical_profile=True)
 
 
+@pytest.mark.parametrize("fixed", [False, True])
+def test_radial_law_gradient_is_finite_past_the_power_overflow(fixed):
+    """Steep inner slope: value and gradient against the factored closed form.
+
+    At r = sma / 2 the slope is set 20 percent past the point where
+    x^(-2 alpha_in) overflows the lane dtype, so a direct power gives a
+    zero value and a NaN gradient (a fit drove alpha_in there). For x < 1,
+    rho = x^a (1 + x^(2(a - b)))^(-1/2) with log-derivatives
+    L w_a, L (1 - w_a) and -(a w_a + b (1 - w_a)) / sma, where L = log x and
+    w_a = 1 / (1 + x^(2(a - b))); evaluated here in NumPy float64.
+    Tolerance: the value is exp(alpha_in log x), so a rounding of its
+    argument grows by |alpha_in log x| (about 400 in float64); allow four
+    times that in relative epsilons.
+    """
+    dtype = jnp.asarray(1.0).dtype
+    sma, x, alpha_out = 3.0, 0.5, -3.0
+    alpha_in = 1.2 * float(np.log(jnp.finfo(dtype).max)) / (2.0 * np.log(1.0 / x))
+
+    def density(a_in, a_out, s):
+        return two_power_law_density(
+            jnp.asarray(x * sma),
+            jnp.asarray(0.0),
+            s,
+            a_in,
+            a_out,
+            0.2,
+            2.0,
+            1.0,
+            fixed_vertical_profile=fixed,
+        )
+
+    args = tuple(jnp.asarray(v) for v in (alpha_in, alpha_out, sma))
+    value, grads = jax.value_and_grad(density, argnums=(0, 1, 2))(*args)
+
+    log_x = np.log(x)
+    tail = x ** (2.0 * (alpha_in - alpha_out))
+    w_in = 1.0 / (1.0 + tail)
+    rho = x**alpha_in / np.sqrt(1.0 + tail)
+    d_sma = -(alpha_in * w_in + alpha_out * (1.0 - w_in)) / sma
+    expected = rho * np.array([log_x * w_in, log_x * (1.0 - w_in), d_sma])
+    tol = 4 * (1.0 + abs(alpha_in * log_x)) * eps(value)
+    np.testing.assert_allclose(value, rho, rtol=tol, atol=0.0)
+    np.testing.assert_allclose(np.array(grads), expected, rtol=tol, atol=0.0)
+
+
 def test_unusable_rule_is_rejected_at_construction():
     """Fails if a nonpositive node count surfaces only inside a trace."""
     for constructor in (_ring, _exovista):
