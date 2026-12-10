@@ -379,6 +379,20 @@ def draw_population(key, occurrence, types, luminosity_Lsun, mass_Msun, config=N
     Returns:
         A `PlanetPopulation` with ``[n_stars, config.max_planets]`` planet leaves.
     """
+    return _draw_population(
+        key,
+        occurrence,
+        types,
+        jnp.asarray(luminosity_Lsun),
+        jnp.asarray(mass_Msun),
+        config,
+    )
+
+
+# One module-level program per (shapes, static fields): an eager call used to build
+# fresh while-loop closures and recompile on every call.
+@eqx.filter_jit
+def _draw_population(key, occurrence, types, luminosity_Lsun, mass_Msun, config):
     luminosity_Lsun, mass_Msun = jnp.asarray(luminosity_Lsun), jnp.asarray(mass_Msun)
     dtype = jnp.result_type(luminosity_Lsun, mass_Msun, occurrence.rate)
     luminosity_Lsun = jnp.asarray(luminosity_Lsun, dtype=dtype)

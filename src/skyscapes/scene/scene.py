@@ -59,6 +59,9 @@ def _known_planet_mass(mass_Msun, *, xp=jnp):
     return xp.where(xp.isfinite(mass) & (mass > 0), mass, 0.0)
 
 
+_state_to_keplerian = jax.jit(jax.vmap(state_vector_to_keplerian))
+
+
 def _state_a_e(position_AU, velocity_AU_per_d, mu_AU3_per_d2):
     """Return osculating semimajor axis [AU] and eccentricity in host float64.
 
@@ -74,7 +77,7 @@ def _state_a_e(position_AU, velocity_AU_per_d, mu_AU3_per_d2):
 
     def build(r, v, mu):
         shape = r.shape[:-1]
-        a, e, *_ = jax.vmap(state_vector_to_keplerian)(
+        a, e, *_ = _state_to_keplerian(
             jnp.asarray(r).reshape(-1, 3),
             jnp.asarray(v).reshape(-1, 3),
             jnp.asarray(np.broadcast_to(mu, shape)).reshape(-1),
