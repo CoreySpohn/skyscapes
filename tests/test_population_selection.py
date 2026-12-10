@@ -185,8 +185,8 @@ def test_second_eager_draw_compiles_nothing():
     jax.block_until_ready(
         draw_population(jax.random.key(0), occurrence, types, luminosity, mass)
     )
+    # Build the second call's inputs first: their own eager ops compile too.
+    key, scaled = jax.random.key(1), jax.block_until_ready(luminosity * 1.1)
     before = compiles.compile_count() + compiles.cache_hit_count()
-    jax.block_until_ready(
-        draw_population(jax.random.key(1), occurrence, types, luminosity * 1.1, mass)
-    )
+    jax.block_until_ready(draw_population(key, occurrence, types, scaled, mass))
     assert compiles.compile_count() + compiles.cache_hit_count() == before
