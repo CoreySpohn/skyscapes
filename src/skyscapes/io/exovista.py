@@ -65,6 +65,10 @@ _V_BAND_FACTOR = 3.0
 
 # Unresolved phase separation in the imported grid [deg].
 _PHASE_MERGE_DEG = 1e-6  # tol: physical, one microdegree of orbital phase
+# Header pixel scales are decimal text; the check exists to catch a 1000x unit mix-up.
+_PIXEL_SCALE_KEYS_RTOL = (
+    1e-3  # tol: algorithm, far below the 1000x unit error, above header rounding
+)
 
 
 def _finite_header_number(header, key):
@@ -379,6 +383,30 @@ def _midplane_to_east_north(inc_deg: float, pa_deg: float) -> tuple[float, float
     return inc_deg, (90.0 + pa_deg) % 360.0
 
 
+def _pixel_scale_arcsec(header: fits.Header) -> float:
+    """Pixel scale of an ExoVista image extension, in arcsec.
+
+    Newer ExoVista writes ``PIXSCALE`` in arcsec; earlier versions write
+    ``PXSCLMAS`` in milliarcseconds. ``PIXSCALE`` is used when present. A
+    header carrying both must agree, so a key whose unit was mislabelled is
+    caught instead of silently rescaling the disk by 1000.
+    """
+    arcsec, mas = header.get("PIXSCALE"), header.get("PXSCLMAS")
+    if arcsec is None and mas is None:
+        raise KeyError(
+            "ExoVista disk header has neither PIXSCALE (arcsec) nor PXSCLMAS (mas)"
+        )
+    if arcsec is None:
+        return float(mas) * mas2arcsec
+    if mas is not None and not np.isclose(
+        float(arcsec), float(mas) * mas2arcsec, rtol=_PIXEL_SCALE_KEYS_RTOL, atol=0.0
+    ):
+        raise ValueError(
+            f"ExoVista PIXSCALE = {arcsec} arcsec disagrees with PXSCLMAS = {mas} mas"
+        )
+    return float(arcsec)
+
+
 def _load_disk(hdul: fits.HDUList, fits_ext: int) -> ExovistaDisk:
     """Load the ExoVista disk extension into an ExovistaDisk.
 
@@ -403,7 +431,7 @@ def _load_disk(hdul: fits.HDUList, fits_ext: int) -> ExovistaDisk:
     # values into a float32 buffer when x64 is enabled.
     wavelengths_nm = np.asarray(wavelengths_um, dtype=np.float64) * um2nm
     contrast_cube = jnp.asarray(obj_data[:-1].astype(np.float32), dtype=float_dtype())
-    pixel_scale_arcsec = header["PXSCLMAS"] * mas2arcsec
+    pixel_scale_arcsec = _pixel_scale_arcsec(header)
 
     return ExovistaDisk(
         native_grid=PixelGrid.regular(
