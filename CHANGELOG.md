@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.0.1](https://github.com/CoreySpohn/skyscapes/compare/v6.0.0...v6.0.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **io:** read the ExoVista disk pixel scale from PIXSCALE (arcsec) or PXSCLMAS (mas) ([6366fcf](https://github.com/CoreySpohn/skyscapes/commit/6366fcf113f823d1ca69558f9c68e97f2e7c9e21))
+
 ## [6.0.0](https://github.com/CoreySpohn/skyscapes/compare/v5.1.0...v6.0.0) (2026-11-28)
 
 
