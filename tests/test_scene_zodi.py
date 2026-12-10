@@ -81,7 +81,12 @@ def _read(disk, star, wave, east, north, dist_pc):
 
 @pytest.mark.float64_only(reason="float64 photometry reference")
 def test_ayo_exozodi_solar_twin_reduces_to_the_flat_ab_law():
-    """A flat-AB star of absolute magnitude 4.83 gives the magnitude-zero AB law.
+    """Regression pin: a flat-AB star of M = 4.83 gives the magnitude-zero AB law.
+
+    This pins the normalization, not the star scaling (the pre-fix law passed
+    it too; the non-solar and colour tests below fail on the old law). The
+    22 mag arcsec^-2 level is an AB surface brightness at the observing
+    wavelength, and M_V,sun = 4.83 is applied in that same AB convention.
 
     Basis: float64 unit arithmetic, rtol 1e-12 (the log and power round trip
     through the magnitude costs a few ulps). The star is at 10 pc, one AU is

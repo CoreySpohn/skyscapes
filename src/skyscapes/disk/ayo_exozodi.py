@@ -37,7 +37,9 @@ class AYOExozodi(AbstractDisk):
     flux enters through the star's absolute AB magnitude at lambda, passed
     to ``zodi.exozodi.exozodi_flux_ratio_v``. A star with a flat AB spectrum
     and absolute magnitude 4.83 (a solar twin in this convention) gives one
-    zodi of exactly x AB mag arcsec^-2 at 1 AU.
+    zodi of exactly x AB mag arcsec^-2 at 1 AU: x is an AB surface brightness
+    at the observing wavelength, and MV_sun = 4.83 is applied in that AB
+    convention at every wavelength.
 
     The star's ``flux_scale`` carries through, so a disk drawn against a
     scaled star scales with it. Face-on and inclined definitions differ by a
