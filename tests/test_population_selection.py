@@ -5,6 +5,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.testbudget import compiles
 
 import skyscapes.population._draw as draw_module
 from skyscapes.population import (
@@ -159,10 +160,33 @@ def test_draw_matches_full_sort_reference_bitwise(seed, monkeypatch):
         return _reference(sort_key, per_bin_count, n_take, bin_entry)
 
     monkeypatch.setattr(draw_module, "_first_in_bin", full_only)
-    slow = draw_population(*args)
+    # The module-level program is cached on its arguments, not on the patched global,
+    # so trace the same body again under a fresh jit.
+    slow = eqx.filter_jit(draw_module._draw_population.__wrapped__)(*args, None)
     for a, b in zip(
         jax.tree.leaves(eqx.filter(fast, eqx.is_array)),
         jax.tree.leaves(eqx.filter(slow, eqx.is_array)),
         strict=True,
     ):
         assert a.dtype == b.dtype and np.array_equal(np.asarray(a), np.asarray(b))
+
+
+def test_second_eager_draw_compiles_nothing():
+    """Fails if an eager draw rebuilds its jitted closures and recompiles per call.
+
+    Called eagerly, the draw used to build fresh while-loop closures every call
+    (0.3 to 0.5 s each). The first call warms the program; a second call with a
+    new key and new star values of the same shape must compile and load nothing.
+    """
+    compiles.install()
+    occurrence, types = load_occurrence_table(), load_planet_types()
+    luminosity = jnp.linspace(0.3, 1.4, 12)
+    mass = 0.6 + 0.4 * luminosity**0.25
+    jax.block_until_ready(
+        draw_population(jax.random.key(0), occurrence, types, luminosity, mass)
+    )
+    before = compiles.compile_count() + compiles.cache_hit_count()
+    jax.block_until_ready(
+        draw_population(jax.random.key(1), occurrence, types, luminosity * 1.1, mass)
+    )
+    assert compiles.compile_count() + compiles.cache_hit_count() == before
