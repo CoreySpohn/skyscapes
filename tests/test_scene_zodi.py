@@ -11,7 +11,7 @@ from hwoutils.testing import ulps
 from skyscapes import AYOZodi, Scene
 from skyscapes.disk import AYOExozodi
 from skyscapes.physical_model import LambertianPhysicalModel
-from skyscapes.scene import FlatStar, Planet
+from skyscapes.scene import BlackbodyStar, FlatStar, Planet, Star
 
 
 def _scene(**extra):
@@ -59,41 +59,106 @@ def test_batches_reject_zodi():
         )
 
 
-@pytest.mark.float64_only(reason="float64 photometry reference")
-def test_ayo_exozodi_units():
-    """Check AB normalization and photon units from SI primitives.
+ARCSEC2RAD = np.pi / (180 * 3600)
+H_PLANCK = 6.62607015e-34
+# One AB zero point and the Stark et al. (2014) solar absolute V magnitude.
+AB_ZERO_JY = 10 ** (-0.4 * 48.60) * 1e4 / 1e7 / 1e-26
+MV_SUN = 4.83
 
-    A 1e-12 relative tolerance allows float64 unit arithmetic. The separation
-    is one AU, a distance of 10 pc seeing 0.1 arcsec.
+
+def _read(disk, star, wave, east, north, dist_pc):
+    return disk.photon_radiance_at(
+        wave,
+        0.0,
+        east,
+        north,
+        star=star,
+        dist_pc=dist_pc,
+        inclination_deg=0.0,
+        position_angle_deg=0.0,
+    )
+
+
+@pytest.mark.float64_only(reason="float64 photometry reference")
+def test_ayo_exozodi_solar_twin_reduces_to_the_flat_ab_law():
+    """A flat-AB star of absolute magnitude 4.83 gives the magnitude-zero AB law.
+
+    Basis: float64 unit arithmetic, rtol 1e-12 (the log and power round trip
+    through the magnitude costs a few ulps). The star is at 10 pc, one AU is
+    0.1 arcsec there, and the expected value is built from SI primitives.
     """
     disk = AYOExozodi()
     np.testing.assert_array_equal(disk.spectral_breaks_nm(), np.empty(0))
     waves = jnp.array([450.0, 550.0, 750.0])
-    zero_jy = 10 ** (-0.4 * 48.60) * 1e4 / 1e7 / 1e-26
-    expected = zero_jy * 1e-26 / (6.62607015e-34 * np.asarray(waves))
-    expected *= 3 * 10 ** (-0.4 * 22) / (np.pi / (180 * 3600)) ** 2
-    got = disk.photon_radiance_at(
-        waves,
-        0.0,
-        0.1,
-        0.0,
-        star=None,
-        dist_pc=10.0,
-        inclination_deg=0.0,
-        position_angle_deg=0.0,
+    twin = Star(
+        wavelengths_nm=waves,
+        times_d=jnp.array([0.0]),
+        flux_density_jy=jnp.full((3, 1), AB_ZERO_JY * 10 ** (-0.4 * MV_SUN)),
+        luminosity_Lsun=1.0,
+        interpolation_method="linear",
     )
+    zero_ph = AB_ZERO_JY * 1e-26 / (H_PLANCK * np.asarray(waves))
+    expected = zero_ph * 3 * 10 ** (-0.4 * 22) / ARCSEC2RAD**2
+    got = _read(disk, twin, waves, 0.1, 0.0, 10.0)
     np.testing.assert_allclose(got, expected, rtol=1e-12, atol=0)
-    got = AYOExozodi(6.0, 23.0).photon_radiance_at(
-        waves,
-        0.0,
-        0.0,
-        0.1,
-        star=None,
-        dist_pc=10.0,
-        inclination_deg=0.0,
-        position_angle_deg=0.0,
-    )
+    got = _read(AYOExozodi(6.0, 23.0), twin, waves, 0.0, 0.1, 10.0)
     np.testing.assert_allclose(got, expected * 2 * 10 ** (-0.4), rtol=1e-12, atol=0)
+
+
+@pytest.mark.float64_only(reason="float64 photometry reference")
+def test_ayo_exozodi_matches_stark_2014_eq_c4_for_a_non_solar_star():
+    """Eq. C4 at the EEID, written from primitives, for a 25 pc star of M_V = 2.
+
+    Basis: float64, rtol 1e-12. Stark et al. (2014) Eq. C4 gives
+    n F0V 10^(-0.4 (MV - MVsun)) 10^(-0.4 x) / L at the EEID, sqrt(L) AU. The
+    star's V flux at 10 pc is F0V 10^(-0.4 MV), so the test builds the
+    observer flux from a chosen F0V and MV, evaluates the law at the EEID of
+    a 6.3 Lsun star and compares with Eq. C4 directly. The exozodi level is 2.
+    """
+    f0v = 1.1e9  # ph s^-1 m^-2 nm^-1, any value: it cancels against the star
+    mv, luminosity, dist_pc, n_zodi = 2.0, 6.3, 25.0, 2.0
+    observer_flux = f0v * 10 ** (-0.4 * mv) * (10.0 / dist_pc) ** 2
+    eeid_au = np.sqrt(luminosity)
+    separation_arcsec = eeid_au / dist_pc
+    c4 = (
+        n_zodi
+        * f0v
+        * 10 ** (-0.4 * (mv - MV_SUN))
+        * 10 ** (-0.4 * 22)
+        / luminosity
+        / ARCSEC2RAD**2
+    )
+    got = _read(
+        AYOExozodi(n_zodi),
+        FlatStar(observer_flux),
+        550.0,
+        separation_arcsec,
+        0.0,
+        dist_pc,
+    )
+    np.testing.assert_allclose(got, c4, rtol=1e-12, atol=0)
+
+
+@pytest.mark.float64_only(reason="float64 photometry reference")
+def test_ayo_exozodi_follows_the_host_colour_and_flux_scale():
+    """The radiance ratio between two wavelengths is the star's, not 1/lambda.
+
+    Basis: float64, rtol 1e-12 for the colour identity (the law is linear in
+    the host photon flux density). The flat-AB law has a photon ratio of
+    450/750 between these wavelengths; a 4000 K blackbody differs by far
+    more than the tolerance.
+    """
+    star = BlackbodyStar(4000.0, 4.0e8)
+    waves = jnp.array([450.0, 750.0])
+    disk = AYOExozodi()
+    got = np.asarray(_read(disk, star, waves, 0.1, 0.0, 10.0))
+    host = np.asarray(star.photon_flux_density(waves, 0.0, dist_pc=10.0))
+    np.testing.assert_allclose(got[1] / got[0], host[1] / host[0], rtol=1e-12)
+    assert abs(got[1] / got[0] - 450.0 / 750.0) > 0.1 * 450.0 / 750.0
+    scaled = BlackbodyStar(4000.0, 4.0e8, flux_scale=3.0)
+    np.testing.assert_allclose(
+        _read(disk, scaled, waves, 0.1, 0.0, 10.0), 3.0 * got, rtol=1e-12
+    )
 
 
 def test_ayo_exozodi_projected_separation_law():
@@ -106,26 +171,14 @@ def test_ayo_exozodi_projected_separation_law():
     distances = jnp.array([10.0, 20.0, 10.0, 20.0])
     separations = jnp.array([0.1, 0.1, 0.2, 0.05])
 
+    # The host is fixed at 10 pc, so its flux scales as distance^-2 and the
+    # product with the 10 pc rescaling inside the law leaves the radiance
+    # set by the separation alone.
     def read(distance, separation):
-        return disk.photon_radiance_at(
-            550.0,
-            0.0,
-            separation,
-            0.0,
-            star=None,
-            dist_pc=distance,
-            inclination_deg=0.0,
-            position_angle_deg=0.0,
-        )
+        star = FlatStar(1e9 * (10.0 / distance) ** 2)
+        return _read(disk, star, 550.0, separation, 0.0, distance)
 
-    base = (
-        10 ** (-0.4 * 48.60)
-        * 1e-3
-        / (6.62607015e-34 * 550)
-        * 3
-        * 10 ** (-0.4 * 22)
-        / (np.pi / (180 * 3600)) ** 2
-    )
+    base = 1e9 * 10 ** (0.4 * MV_SUN) * 3 * 10 ** (-0.4 * 22) / ARCSEC2RAD**2
     expected = jnp.array([1.0, 0.25, 0.25, 1.0]) * base
     rtol = max(1e-12, float(ulps(32, expected.dtype.type(1))))
     np.testing.assert_allclose(

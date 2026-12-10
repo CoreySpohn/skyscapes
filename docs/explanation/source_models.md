@@ -383,8 +383,9 @@ calibration](disk_calibration.md).
 `scene.disk` is the scene's only exozodi, and an analytic exozodi is a disk too.
 `AYOExozodi(level_zodis=3.0)` is the analytic exozodi of AYO (Altruistic Yield Optimization),
 an exoplanet yield code. Its level is in zodis, multiples of the Solar System's
-zodiacal dust. Its radiance depends only on the projected physical separation from the star. It ignores time, the star and the
-midplane angles, and diverges at zero separation.
+zodiacal dust. Its radiance scales with the host star's flux at 10 pc and follows the star's colour, as in AYO, and
+otherwise depends only on the projected physical separation from the star. It ignores the midplane angles
+and diverges at zero separation.
 
 The exozodi's radiance along a line through the star, for two levels, shows its
 dependence on separation and its divergence toward zero.

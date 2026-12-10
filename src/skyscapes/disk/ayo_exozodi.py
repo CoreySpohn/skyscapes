@@ -5,11 +5,12 @@ from __future__ import annotations
 import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.conversions import arcsec_to_au
+from hwoutils.constants import AB_ZERO_POINT_JY
+from hwoutils.conversions import arcsec_to_au, jy_to_photons_per_nm_per_m2
 from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import like
 from jaxtyping import Array
-from zodi.exozodi import MAG_1ZODI_V_ARCSEC2, MV_SUN, exozodi_flux_ratio_v
+from zodi.exozodi import MAG_1ZODI_V_ARCSEC2, exozodi_flux_ratio_v
 from zodi.units import intensity_from_ab_mag_arcsec2, power_to_photon_intensity
 
 from .._dtype import _working_dtype
@@ -17,32 +18,42 @@ from .base import AbstractDisk
 
 
 class AYOExozodi(AbstractDisk):
-    """Scalar AYO exozodi with flat AB colour and inverse-square illumination.
+    """Scalar AYO exozodi scaled by the host star's flux and colour.
 
-    At 1 AU, Fexozodi = level_zodis * 10**(-0.4 * brightness), per arcsec^2,
-    where brightness is surface_brightness_mag_arcsec2 for one zodi.
-    Its denominator is the AB magnitude-zero flux density F0(lambda), from
-    hwoutils.constants.AB_ZERO_POINT_JY, not the host-star flux. Radiance is
-    F0 * Fexozodi divided by arcsec2rad**2 and separation_au**2. There is no
-    host colour, luminosity, or inclination correction. The analytic AB zero point has
-    no table knots; photon colour is 1/lambda (constant F_nu).
+    Stark et al. (2014), Eq. C4, sets the surface brightness at the
+    Earth-equivalent instellation distance of the host star, and with the
+    ``1/r**2`` illumination falloff the luminosity cancels. At wavelength
+    lambda and physical separation r (AU) from the star the radiance is
 
-    One 22-mag/arcsec^2 zodi is 10^-8.8 relative to a magnitude-zero source.
-    The alternative approximately 10^-6.87 ratio uses a solar absolute-V
-    magnitude 4.83 source at 10 pc as denominator. Face-on and inclined
-    definitions also differ by a factor 0.49; no such conversion is applied
-    here. These dialects must not be substituted without conversion.
+        I(lambda, r) = level_zodis * 10**(-0.4 * x) * 10**(0.4 * MV_sun)
+                       * F10(lambda) / r**2 per arcsec^2,
+
+    where x is ``surface_brightness_mag_arcsec2`` (22 for one zodi), MV_sun
+    is 4.83 and F10 is the host photon flux density the star would have at
+    10 pc, ``star.photon_flux_density`` scaled by ``(dist_pc / 10)**2``. At
+    V this is Eq. C4 with ``F0V * 10**(-0.4 * MV)`` replaced by the star's
+    own flux, and at other wavelengths the exozodi colour follows the star
+    (the grey-scatterer assumption of the ETC calibration task group). The
+    flux enters through the star's absolute AB magnitude at lambda, passed
+    to ``zodi.exozodi.exozodi_flux_ratio_v``. A star with a flat AB spectrum
+    and absolute magnitude 4.83 (a solar twin in this convention) gives one
+    zodi of exactly x AB mag arcsec^-2 at 1 AU.
+
+    The star's ``flux_scale`` carries through, so a disk drawn against a
+    scaled star scales with it. Face-on and inclined definitions differ by a
+    factor 0.49; no inclination correction is applied here.
 
     The radiance depends only on the projected physical separation
     ``dist_pc * hypot(east, north)`` from the star, not the orbital radius, so
-    the disk is face-on symmetric and ignores time, the star and the scene
-    midplane angles. The scalar law is singular at zero separation: sample it
-    away from the star pixel.
+    the disk is face-on symmetric and ignores time (beyond the star's own
+    variation), the scene midplane angles and the stellar luminosity. The
+    scalar law is singular at zero separation: sample it away from the star
+    pixel.
 
     Attributes:
         level_zodis: Exozodi level, in zodis.
-        surface_brightness_mag_arcsec2: AB surface brightness of one zodi at
-            1 AU.
+        surface_brightness_mag_arcsec2: Surface brightness of one zodi at
+            the EEID of a solar twin, in mag arcsec^-2.
         flux_scale: Dimensionless factor on the radiance, default one; see
             :class:`~skyscapes.disk.AbstractDisk`.
     """
@@ -54,7 +65,7 @@ class AYOExozodi(AbstractDisk):
     flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
 
     def spectral_breaks_nm(self) -> np.ndarray:
-        """The analytic flat-AB spectrum has no wavelength breaks.
+        """The analytic law has no wavelength breaks of its own.
 
         Returns:
             Empty 1-D array of wavelength breaks [nm].
@@ -76,7 +87,8 @@ class AYOExozodi(AbstractDisk):
         """Photons/s/m^2/nm/sr, wavelength axes first, then the sky shape.
 
         The analytic model is azimuthally symmetric: ``inclination_deg`` and
-        ``position_angle_deg`` are accepted and ignored.
+        ``position_angle_deg`` are accepted and ignored. ``star`` supplies
+        the host flux and colour.
         """
         dtype = _working_dtype(
             wavelength_nm,
@@ -91,7 +103,15 @@ class AYOExozodi(AbstractDisk):
         east = jnp.asarray(east_arcsec, dtype=dtype)
         north = jnp.asarray(north_arcsec, dtype=dtype)
         separation = jnp.hypot(east, north)
-        wave = wave.reshape(wave.shape + (1,) * separation.ndim)
+        host = star.photon_flux_density(wave, time_d, dist_pc=dist_pc)
+        host = (
+            jnp.asarray(host, dtype=dtype) * (jnp.asarray(dist_pc, dtype) / 10.0) ** 2
+        )
+        trailing = (1,) * separation.ndim
+        wave = wave.reshape(wave.shape + trailing)
+        host = host.reshape(host.shape + trailing)
+        zero_flux = jy_to_photons_per_nm_per_m2(like(AB_ZERO_POINT_JY, wave), wave)
+        abs_mag = -2.5 * jnp.log10(host / zero_flux)
         magnitude = self.surface_brightness_mag_arcsec2
         if hasattr(magnitude, "dtype"):
             magnitude = like(magnitude, wave)
@@ -99,7 +119,7 @@ class AYOExozodi(AbstractDisk):
         # multiplying by device arrays. Preserve that host calculation.
         ratio = exozodi_flux_ratio_v(
             like(self.level_zodis, wave),
-            like(MV_SUN, wave),
+            abs_mag,
             arcsec_to_au(separation, like(dist_pc, wave)),
             mag_1zodi=magnitude,
         )

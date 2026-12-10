@@ -578,7 +578,7 @@ def test_flux_scale_is_applied_once_in_the_base(name):
     Basis: exact equality for the disk's own scale (the public method is the
     hook times one scalar), and linearity to rounding in the star's scale, which a
     disk defined relative to the star must follow even where it is calibrated
-    against the star's flux; the analytic exozodi is not relative to the star.
+    against the star's flux, the analytic exozodi included.
     """
     disk, star = _scaled_disks()[name], solar_star()
     args = (jnp.array([550.0]), 0.0, jnp.array([0.05, 0.1]), jnp.array([0.0, 0.02]))
@@ -599,10 +599,10 @@ def test_flux_scale_is_applied_once_in_the_base(name):
     assert float(jnp.max(jnp.abs(hook))) > 0.0
     brighter = eqx.tree_at(lambda s: s.flux_scale, star, jnp.asarray(2.0))
     follows = disk.photon_radiance_at(*args, star=brighter, dist_pc=10.0, **FACE_ON)
-    # The analytic exozodi is defined against a magnitude zero point, not the star.
-    np.testing.assert_allclose(
-        follows, (1.0 if name == "ayo" else 2.0) * hook, rtol=1e-13
-    )
+    # The analytic exozodi reads the star through an AB magnitude, whose log and
+    # power round trip errs by about the magnitude (up to ~30) times one ulp.
+    rtol = max(1e-13, float(ulps(32, hook.dtype.type(1))))
+    np.testing.assert_allclose(follows, 2.0 * hook, rtol=rtol)
 
 
 def test_a_disk_flux_scale_is_checked_finite_not_positive():
