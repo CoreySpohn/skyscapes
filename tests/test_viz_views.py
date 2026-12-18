@@ -693,6 +693,18 @@ def test_parametric_disk_declares_the_support_of_its_surface_density():
         ),
         (lambda s: viz.plot_local_zodi_geometry(10.0, 10.0, view="x"), "view"),
     ],
+    ids=[
+        "system-view",
+        "system-time",
+        "radiance-pixel-scale",
+        "radiance-wavelength",
+        "radiance-ndim",
+        "geometry-incl",
+        "zodi-latitude",
+        "zodi-longitude-high",
+        "zodi-longitude-low",
+        "zodi-view",
+    ],
 )
 def test_bad_inputs_raise_named_errors(call, match):
     """Each refused input raises with a message naming the problem."""
