@@ -55,14 +55,13 @@ docs = [
 # The viz tests need the same dependencies as the viz extra. List them directly
 # so shallow checkouts with an inferred development version need no self floor.
 test = [
-    "pytest>=8.0",
+    "pytest>=9.0",
     "hypothesis>=6.79.1",
     "ineedvalidation>=1.1.0",
-    "pytest-xdist>=2.5",
+    "pytest-xdist>=3.8.0",
     "pytest-testmon>=2.1.1",
     "pytest-markdown-docs>=0.1.0",
     "pytest-timeout>=1.3.1",
-    "pytest-fail-slow>=0.1.0",
     "packaging>=24.2",
     "orbix>=7.0.0",
     "eyepiece>=0.16.0",
@@ -91,7 +90,7 @@ content-type = "text/markdown"
 path = "README.md"
 
 [tool.ruff.lint]
-select = ["B", "D", "E", "F", "I", "UP", "RUF"]
+select = ["B", "D", "E", "F", "I", "UP", "RUF", "NPY"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D"]  # test functions / fixtures do not need docstrings
