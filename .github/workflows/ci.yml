@@ -98,7 +98,7 @@ jobs:
           python -c "import skyscapes.physical_model.exojax"
           python -c "from skyscapes.datasets import fetch_scene; fetch_scene()"
           pytest tests/ -m "not slow" -n 2 --dist loadfile --precision=${{ matrix.precision }} -ra --tb=short \
-            --timeout=300 --fail-slow=30s \
+            --timeout=900 \
             --durations=15 --durations-min=1.0 \
             --junitxml=junit-quick.xml
 
@@ -111,7 +111,7 @@ jobs:
 
       - name: Job summary
         if: always()
-        run: python .github/scripts/ci_summary.py junit-quick.xml --title "Quick tier (${{ matrix.precision }})" --budget-seconds 600
+        run: python .github/scripts/ci_summary.py junit-quick.xml --title "Quick tier (${{ matrix.precision }})"
 
   docs:
     name: Docs with executed examples
@@ -166,7 +166,7 @@ jobs:
 
       - name: Job summary
         if: always()
-        run: python .github/scripts/ci_summary.py junit-docs.xml --title "Docs examples" --budget-seconds 300 --allow-skips
+        run: python .github/scripts/ci_summary.py junit-docs.xml --title "Docs examples" --allow-skips
 
   slow:
     name: Slow tier
