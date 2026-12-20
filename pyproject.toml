@@ -18,19 +18,19 @@ classifiers = [
 ]
 dependencies = [
     "astropy>=6.1",
-    "equinox>=0.13.2",
+    "equinox>=0.13.3",
     "exojax>=2.2",
     "hwoutils[jax]>=4.0.0",
-    "interpax>=0.3.13",
-    "jax>=0.8.1",
-    "jaxlib>=0.8.1",
+    "interpax>=0.3.16",
+    "jax>=0.12.1",
+    "jaxlib>=0.12.1",
     "jaxtyping>=0.3.3",
-    "numpy>=2.1.2",
+    "numpy>=2.2",
     "optixstuff>=8.0.0",
     "orbix>=7.0.0",
     "pooch>=1.8",
     "priorities",
-    "scipy>=1.13",
+    "scipy>=1.15",
     "zodi>=2.0.0",
     # exojax -> radis 0.17 -> vaex-core. vaex-core 4.19 has Linux py3.12
     # wheels but requires pandas<3; without this pin uv falls back to
