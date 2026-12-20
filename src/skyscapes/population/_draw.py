@@ -215,14 +215,18 @@ def _remove_unstable(a_AU, mass_Mearth, present, three_star_mass_Mearth, hill_mi
     One star, slots sorted by semi-major axis. The first unstable pair loses its
     lighter member and the scan restarts, which is the generator's sweep.
     """
+    if present.size < 2:
+        return present
+    slots = jnp.arange(present.size, dtype=jnp.int32)
 
-    def unstable_pair(alive):
-        idx = jnp.argsort(~alive, stable=True)
-        a, m, ok = a_AU[idx], mass_Mearth[idx], alive[idx]
-        a_in, a_out = a[:-1], a[1:]
-        m_in, m_out = m[:-1], m[1:]
-        both = ok[:-1] & ok[1:]
-        safe_m = jnp.where(both, m_in + m_out, like(1.0, m))
+    def inspect(alive):
+        # Each live outer slot pairs with its nearest surviving predecessor.
+        previous = jax.lax.cummax(jnp.where(alive, slots, -1), axis=0)[:-1]
+        inner = jnp.maximum(previous, 0)
+        both = (previous >= 0) & alive[1:]
+        a_in, a_out = a_AU[inner], a_AU[1:]
+        m_in, m_out = mass_Mearth[inner], mass_Mearth[1:]
+        safe_m = jnp.where(both, m_in + m_out, like(1.0, mass_Mearth))
         hill = (
             2.0
             * (a_out - a_in)
@@ -231,17 +235,14 @@ def _remove_unstable(a_AU, mass_Mearth, present, three_star_mass_Mearth, hill_mi
         )
         bad = both & (hill < hill_min)
         k = jnp.argmax(bad)
-        remove = jnp.where(m_out[k] > m_in[k], idx[k], idx[k + 1])
-        return jnp.any(bad), remove
+        remove = jnp.where(m_out[k] > m_in[k], inner[k], slots[k + 1])
+        return alive, jnp.any(bad), remove
 
-    def cond(alive):
-        return unstable_pair(alive)[0]
+    def remove_one(state):
+        alive, _, remove = state
+        return inspect(alive.at[remove].set(False))
 
-    def body(alive):
-        _, remove = unstable_pair(alive)
-        return alive.at[remove].set(False)
-
-    return jax.lax.while_loop(cond, body, present)
+    return jax.lax.while_loop(lambda state: state[1], remove_one, inspect(present))[0]
 
 
 def _type_weights(types, config, a_scaled, radius):
@@ -442,19 +443,17 @@ def _draw_population(key, occurrence, types, luminosity_Lsun, mass_Msun, config)
             covered * occurrence.rate.ravel()[:, None] * jnp.ones(n_stars, dtype=dtype)
         )
     )
-    hits_per_bin = per_bin(hit)
-    diff = target - hits_per_bin
-    entries_per_bin = per_bin(covered * jnp.ones(n_stars, dtype=dtype))
-
+    # Each bin needs only one ranking: highest draws among all covered
+    # entries for additions, or lowest draws among hits for removals.
+    diff = target - per_bin(hit)
+    delta = diff[bin_entry]
+    adding = delta > 0
+    eligible = (delta != 0) & jnp.where(adding, covered, hit)
+    score = jnp.where(adding, 1.0 - rand, rand)
     big = like(occurrence.n_bins + 1.0, rand)
-    sort_bins = bin_entry.astype(dtype)
-    add_key = jnp.where(covered, sort_bins + (1.0 - rand) * 0.5, big)
-    drop_key = jnp.where(hit, sort_bins + rand * 0.5, big)
-    add_sel = _first_in_bin(add_key, entries_per_bin, diff, bin_entry, big)
-    drop_sel = _first_in_bin(drop_key, hits_per_bin, -diff, bin_entry, big)
-    hit = (hit | (covered & (diff[bin_entry] > 0) & add_sel)) & ~(
-        hit & (-diff[bin_entry] > 0) & drop_sel
-    )
+    sort_key = jnp.where(eligible, bin_entry.astype(dtype) + score * 0.5, big)
+    chosen = _first_in_bin(sort_key, per_bin(eligible), jnp.abs(diff), bin_entry, big)
+    hit = jnp.where(eligible & chosen, adding, hit)
     expected = hit.sum(axis=1).astype(dtype)
     n_expected = jnp.sum(expected)
     k = jnp.arange(cap, dtype=jnp.int32)

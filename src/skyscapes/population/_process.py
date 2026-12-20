@@ -210,15 +210,9 @@ class OccurrencePopulation(eqx.Module):
         """
         return jnp.log(self.rate(stars))
 
-    def _marks(self, key, n, luminosity):
+    def _marks(self, key, n, luminosity, cumulative):
         """Return n independent classical marks and type indices for one host."""
         keys = jax.random.split(key, 8)
-        cumulative = jnp.cumsum(self._rates().ravel())
-        cumulative = eqx.error_if(
-            cumulative,
-            cumulative[-1] <= 0,
-            "mark_sample requires a positive total rate",
-        )
         cell = jnp.minimum(
             jnp.searchsorted(
                 cumulative,
@@ -297,6 +291,32 @@ class OccurrencePopulation(eqx.Module):
             mu_AU3_per_d2=enclosed_mu(mass_msun, mass),
             epoch_d=epoch,
         )
+        return self._finish_system(
+            orbit,
+            marks["mass"],
+            marks["type_index"],
+            valid,
+            star,
+            mass_msun,
+            dist_pc,
+            mid_inc,
+            mid_pa,
+        )
+
+    def _finish_system(
+        self,
+        orbit,
+        mass_earth,
+        label,
+        valid,
+        star,
+        mass_msun,
+        dist_pc,
+        mid_inc=0.0,
+        mid_pa=0.0,
+    ):
+        """Attach the host and photometry to a Jacobi orbit and pad unused slots."""
+        mass = mass_earth * _MASS_RATIO
         dynamics = _mask_dynamics(
             DynamicsSystem(
                 Body(mass_msun), Body(mass), orbit, SkyFrame(dist_pc, self.epoch)
@@ -304,11 +324,11 @@ class OccurrencePopulation(eqx.Module):
             valid,
         )
         model = _TypeReflector(
-            jnp.where(valid, marks["type_index"], 0),
+            jnp.where(valid, label, 0),
             self.types.wavelength_nm,
             self.types.albedo,
         )
-        radius = mass_to_radius(marks["mass"])
+        radius = mass_to_radius(mass_earth)
         return Scene(
             star,
             Planet(
@@ -322,31 +342,21 @@ class OccurrencePopulation(eqx.Module):
             midplane_position_angle_deg=(90.0 + like(mid_pa, mass)) % like(360.0, mass),
         )
 
-    def _sample_star(self, key, star):
+    def _sample_star(self, key, star, total, cumulative):
         """Draw all candidates, prune, then gather the innermost capacity slots."""
         # The Poisson count is never clipped or redrawn. The static allocation
         # has a checked tail, independent of the final output capacity.
         mean = self.occurrence.total_rate
         capacity = math.ceil(mean + 12 * math.sqrt(mean) + 64)
         count_key, mark_key, plane_key, tilt_key = jax.random.split(key, 4)
-        count = jax.random.poisson(count_key, self._rates().sum())
+        count = jax.random.poisson(count_key, total)
         count = eqx.error_if(
             count,
             count > capacity,
             "Poisson candidate buffer overflow; rebuild with a larger total_rate "
             "allocation bound (the count was not truncated or redrawn)",
         )
-        # A zero-rate process is empty; the unused marks still need safe cells.
-        mark_rates = jnp.where(
-            self._rates().sum() > 0, self._rates(), jnp.ones_like(self.occurrence.rate)
-        )
-        mark_table = eqx.tree_at(
-            lambda t: (t.rate, t.bin_id),
-            self.occurrence,
-            (mark_rates, jnp.zeros_like(self.occurrence.bin_id)),
-        )
-        marker = eqx.tree_at(lambda p: p.occurrence, self, mark_table)
-        marks = marker._marks(mark_key, capacity, star.luminosity_Lsun)
+        marks = self._marks(mark_key, capacity, star.luminosity_Lsun, cumulative)
         order = jnp.argsort(
             jnp.where(
                 jnp.arange(capacity) < count,
@@ -424,12 +434,17 @@ class OccurrencePopulation(eqx.Module):
             Scenes with batch shape ``(n_worlds, S)`` and capacity
             ``config.max_planets``, planets sorted inner to outer.
         """
+        rates = self._rates()
+        total = rates.sum()
+        # A zero-rate process is empty; the unused marks still need safe cells.
+        weights = jnp.where(total > 0, rates, jnp.ones_like(rates))
+        cumulative = jnp.cumsum(weights.ravel())
 
         def world(w):
             world_key = jax.random.fold_in(key, w)
             return jax.lax.map(
                 lambda host: self._sample_star(
-                    jax.random.fold_in(world_key, host.star_id), host
+                    jax.random.fold_in(world_key, host.star_id), host, total, cumulative
                 ),
                 stars,
             )
@@ -453,7 +468,13 @@ class OccurrencePopulation(eqx.Module):
         """
         if star.star_id.shape != (1,):
             raise ValueError("mark_sample requires HostStars of length one")
-        marks = self._marks(key, n, star.luminosity_Lsun[0])
+        cumulative = jnp.cumsum(self._rates().ravel())
+        cumulative = eqx.error_if(
+            cumulative,
+            cumulative[-1] <= 0,
+            "mark_sample requires a positive total rate",
+        )
+        marks = self._marks(key, n, star.luminosity_Lsun[0], cumulative)
         host = jax.tree.map(lambda x: x[0], star.star)
         return jax.vmap(
             lambda row: self._system(
@@ -527,24 +548,19 @@ class OccurrencePopulation(eqx.Module):
         host = jax.tree.map(lambda x: x[0], star.star)
 
         def one(relative, mass, index):
-            marks = dict(relative.to_classical(), mass=mass, type_index=index)
-            scene = self._system(
-                jax.tree.map(lambda x: x[None], marks),
-                jnp.ones(1, bool),
-                host,
-                star.mass_Msun[0],
-                star.dist_pc[0],
-            )
-            # For one planet the relative and Jacobi states coincide. Keeping
-            # the supplied frame avoids an unnecessary inverse-angle round trip.
+            # For one planet the relative and Jacobi frames coincide.
             mu = GM_SUN_AU3_PER_D2 * (star.mass_Msun[0] + mass * _MASS_RATIO)
             relative = eqx.tree_at(
                 lambda o: o.n_rad_per_d, relative, jnp.sqrt(mu / relative.a_AU**3)
             )
-            return eqx.tree_at(
-                lambda s: s.dynamics.orbits,
-                scene,
+            return self._finish_system(
                 jax.tree.map(lambda x: x[None], relative),
+                mass[None],
+                index[None],
+                jnp.ones(1, bool),
+                host,
+                star.mass_Msun[0],
+                star.dist_pc[0],
             )
 
         build = one

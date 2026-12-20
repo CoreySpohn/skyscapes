@@ -70,14 +70,17 @@ from ..base import AbstractPhysicalModel
 from .cia import TabulatedCIA, cia_path, load_cia
 from .components import (
     Absorption,
-    ConstantMmr,
     EmittingSurface,
     MolecularSpecies,
     PolynomialTPProfile,
-    build_species_prebuilt,
 )
 from .components.mmr_profile import AbstractMmrProfile
-from .physical_model import _check_species_planet_axis, _species_at_planet
+from .components.species import (
+    _assemble_species,
+    _check_species_planet_axis,
+    _prepare_species,
+    _species_at_planet,
+)
 
 # Optical depth of the opaque ground layer; exp(-tau / mu) underflows to
 # exactly zero for every quadrature angle.
@@ -212,24 +215,17 @@ def build_exojax_emission_engines(
     )
 
     cia_prebuilt = tuple(load_cia(pair, cia_dir, nu_grid) for pair in cia_pairs)
-    species_prebuilt: dict[str, dict[str, Any]] = {}
-    for name in molecules:
-        molmass, opa, rayleigh_xs = build_species_prebuilt(
-            name=name,
-            nu_grid=nu_grid,
-            nu_min=float(nu_min),
-            nu_max=float(nu_max),
-            databases_dir=databases_dir,
-            crit=crit,
-            use_line_lists=True,
-            temperature_range_K=temperature_range_K,
-            rayleigh=False,
-        )
-        species_prebuilt[name] = {
-            "molmass": molmass,
-            "opa": opa,
-            "rayleigh_xs": rayleigh_xs,
-        }
+    species_prebuilt = _prepare_species(
+        molecules,
+        nu_grid=nu_grid,
+        nu_min=float(nu_min),
+        nu_max=float(nu_max),
+        databases_dir=databases_dir,
+        crit=crit,
+        use_line_lists=True,
+        temperature_range_K=temperature_range_K,
+        rayleigh=False,
+    )
     return {
         "rt_engine": rt_engine,
         "nu_grid": nu_grid,
@@ -379,24 +375,13 @@ class ExoJaxEmissionModel(AbstractPhysicalModel):
             cia_pairs=cia_pairs,
             cia_dir=cia_dir,
         )
-        species = []
-        for name, value in log_mmrs.items():
-            pre = engines["species_prebuilt"][name]
-            profile = (
-                value if isinstance(value, AbstractMmrProfile) else ConstantMmr(value)
-            )
-            species.append(
-                MolecularSpecies(
-                    profile=profile,
-                    name=name,
-                    molmass=pre["molmass"],
-                    opa=pre["opa"],
-                    rayleigh_xs=pre["rayleigh_xs"],
-                )
-            )
         return cls.from_engines(
             engines=engines,
-            species=tuple(species),
+            species=_assemble_species(
+                log_mmrs,
+                engines["species_prebuilt"],
+                builder="build_exojax_emission_engines",
+            ),
             temperature_coefficients=temperature_coefficients,
             log_gravity_cgs=log_gravity_cgs,
             surface_temperature_K=surface_temperature_K,

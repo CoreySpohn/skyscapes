@@ -62,24 +62,23 @@ class RayleighScattering(AbstractScattering):
                 gravity,
             )
 
-        dtau_tracked = jnp.stack(
-            [
-                _ray(s.rayleigh_xs, s.profile.evaluate(pressure), s.molmass)
-                for s in species
-            ],
-            axis=0,
-        ).sum(axis=0)
+        profiles = []
+        dtau = None
+        for gas in species:
+            profile = gas.profile.evaluate(pressure)
+            profiles.append(profile)
+            term = _ray(gas.rayleigh_xs, profile, gas.molmass)
+            dtau = term if dtau is None else dtau + term
+        if dtau is None:
+            raise ValueError(
+                "Rayleigh scattering requires at least one tracked species"
+            )
 
         if bulk is not None:
-            total_tracked = jnp.stack(
-                [s.profile.evaluate(pressure) for s in species],
-                axis=0,
-            ).sum(axis=0)  # (n_layers,)
+            # Keep the original reduction order in the small residual profiles.
+            total_tracked = jnp.stack(profiles).sum(axis=0)
             mmr_bulk_profile = jnp.maximum(0.0, 1.0 - total_tracked)
-            dtau_bulk = _ray(bulk.rayleigh_xs, mmr_bulk_profile, bulk.molmass)
-            dtau = dtau_tracked + dtau_bulk
-        else:
-            dtau = dtau_tracked
+            dtau = dtau + _ray(bulk.rayleigh_xs, mmr_bulk_profile, bulk.molmass)
 
         # Rayleigh: pure scattering (ssa=1), isotropic (g=0).
         zeros = jnp.zeros_like(dtau)

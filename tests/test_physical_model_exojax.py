@@ -323,7 +323,7 @@ def test_coarse_grid_warning_only_for_line_lists(
     """Coarse line-list grids warn, while PSG-only or resolved grids do not."""
     # Opacity data are irrelevant to this grid contract; never access a database.
     monkeypatch.setattr(
-        exojax_pm,
+        species_pm,
         "build_species_prebuilt",
         lambda **kw: (32.0, None, jnp.zeros_like(kw["nu_grid"])),
     )

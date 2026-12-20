@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 from exojax.database import molinfo
 from exojax.database.hitran.api import MdbHitran
@@ -33,7 +34,7 @@ from hwoutils.precision import require_float64
 from jaxtyping import Array
 
 from ..psg_xs import PsgCrossSectionOpacity
-from .mmr_profile import AbstractMmrProfile
+from .mmr_profile import AbstractMmrProfile, ConstantMmr
 
 # ---------------------------------------------------------------------------
 # PyTree records
@@ -298,6 +299,114 @@ def build_species_prebuilt(
         molmass = float(mdb.molmass)
 
     return molmass, opa, _rayleigh()
+
+
+def _prepare_species(names, **options) -> dict[str, dict[str, Any]]:
+    """Build the shared opacity data for each requested molecule."""
+    prepared = {}
+    for name in names:
+        molmass, opa, rayleigh_xs = build_species_prebuilt(name=name, **options)
+        prepared[name] = {
+            "molmass": molmass,
+            "opa": opa,
+            "rayleigh_xs": rayleigh_xs,
+        }
+    return prepared
+
+
+def _assemble_species(
+    log_mmrs: dict[str, Array | AbstractMmrProfile],
+    species_prebuilt: dict[str, dict[str, Any]],
+    *,
+    builder: str,
+) -> tuple[MolecularSpecies, ...]:
+    """Combine per-planet log_mmrs with prebuilt opacity data into species.
+
+    Each dict entry can be either a per-planet ``(K,)`` array (treated
+    as a constant-mmr profile, the back-compat path) or an
+    :class:`AbstractMmrProfile` instance (use as-is for altitude-
+    resolved profiles like O3 stratospheric peak or H2O cold trap).
+    """
+    species = []
+    for name, value in log_mmrs.items():
+        if name not in species_prebuilt:
+            raise KeyError(
+                f"Species {name!r} not in prebuilt set "
+                f"{sorted(species_prebuilt.keys())}. "
+                f"Pass molecules=(...) to {builder} to include it."
+            )
+        pre = species_prebuilt[name]
+        if isinstance(value, AbstractMmrProfile):
+            profile = value
+        else:
+            profile = ConstantMmr(log_mmr=value)
+        species.append(
+            MolecularSpecies(
+                profile=profile,
+                name=name,
+                molmass=pre["molmass"],
+                opa=pre["opa"],
+                rayleigh_xs=pre["rayleigh_xs"],
+            )
+        )
+    return tuple(species)
+
+
+def _check_species_planet_axis(model) -> None:
+    """Refuse a species profile leaf whose leading axis is not the planet axis.
+
+    A shared array (one value per atmospheric layer, say) stored where a
+    per-planet array is required would be sliced as if its layers were
+    planets, so it is refused here, naming the layer count when it matches.
+
+    Args:
+        model: A model with ``log_gravity_cgs``, ``rt_engine`` and ``species``.
+
+    Raises:
+        ValueError: If a profile leaf has a leading length other than the
+            planet count.
+    """
+    shape = jnp.shape(model.log_gravity_cgs)
+    if not shape:
+        return
+    n_planets = shape[0]
+    pressure = getattr(model.rt_engine, "pressure", None)
+    n_layers = None if pressure is None else jnp.shape(pressure)[0]
+    for species in model.species:
+        for leaf in jax.tree.leaves(species.profile):
+            leaf_shape = jnp.shape(leaf)
+            if leaf_shape and leaf_shape[0] != n_planets:
+                cause = (
+                    f" (its length is the layer count, {n_layers})"
+                    if leaf_shape[0] == n_layers
+                    else ""
+                )
+                raise ValueError(
+                    f"the {species.name} profile has an array of shape "
+                    f"{leaf_shape}{cause}, but a per-planet array of "
+                    f"length {n_planets} is required"
+                )
+
+
+def _species_at_planet(
+    species: tuple[MolecularSpecies, ...], k: int
+) -> tuple[MolecularSpecies, ...]:
+    """Index every species' profile at planet ``k``.
+
+    Tree-map replaces K-shaped array leaves with their k-th slice while
+    leaving static fields (name, molmass, opa) untouched.
+    """
+
+    def _index_at_k(tree):
+        return jax.tree.map(
+            lambda x: x[k] if eqx.is_array(x) and x.ndim > 0 else x,
+            tree,
+        )
+
+    return tuple(
+        eqx.tree_at(lambda s: s.profile, s, replace=_index_at_k(s.profile))
+        for s in species
+    )
 
 
 def recipe_default_molmass(name: str) -> float:

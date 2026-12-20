@@ -287,7 +287,7 @@ def test_zero_flux_is_exact_zero_with_finite_derivative(precision):
 
 @vv.case("stellar-photometry", "code-verification")
 def test_narrow_line_signed_node_coefficients_match_dense_integral(precision):
-    """Fails if negative node-effective values are clipped or star total divides.
+    """Fails if signed values are clipped or a static spectrum loses later dates.
 
     Kills: clipping node_flux_density at zero (positivity clip); dividing by
     the star's own total flux; sampling a rough table at nodes instead of
@@ -320,14 +320,14 @@ def test_narrow_line_signed_node_coefficients_match_dense_integral(precision):
     # Lagrange-moment coefficients.
     rule = Quadrature.build([Band(540.0, 560.0)], order=4)
     resolution = Resolution.build(rule, star)
-    times = jnp.array([0.0], dtype=precision)
+    times = jnp.array([0.0, 10.0, 20.0], dtype=precision)
     tau = 0.5 + 0.025 * (rule.nodes_nm - 540.0)
 
     node_flux = star.node_flux_density(rule, resolution, times, dist_pc=10.0)
     assert bool(jnp.any(node_flux < 0.0))
 
     actual = star.band_flux_density_jy(rule, resolution, tau, times, dist_pc=10.0)
-    assert actual.shape == (1, 1)
+    assert actual.shape == (1, times.size)
 
     photons_at_knots = flux_jy[:, 0] * (Jy / h) / knots
     refine = 50
@@ -347,5 +347,5 @@ def test_narrow_line_signed_node_coefficients_match_dense_integral(precision):
 
     rtol = 1e-10 if precision == np.dtype(np.float64) else 1e-4
     np.testing.assert_allclose(
-        np.asarray(actual), np.full((1, 1), expected_jy), rtol=rtol, atol=0.0
+        np.asarray(actual), np.full((1, times.size), expected_jy), rtol=rtol, atol=0.0
     )

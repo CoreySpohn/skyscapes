@@ -18,6 +18,21 @@ from .base import AbstractAbsorption, Contribution
 from .species import MolecularSpecies
 
 
+def _absorption(pairs, temperature, pressure, gravity, rt_engine):
+    """Accumulate optical depth without stacking a matrix for every species."""
+    total = None
+    for species, xs in pairs:
+        term = rt_engine.opacity_profile_xs(
+            xs, species.profile.evaluate(pressure), species.molmass, gravity
+        )
+        total = term if total is None else total + term
+    if total is None:
+        shape = (pressure.shape[0], rt_engine.nu_grid.shape[0])
+        total = jnp.zeros(shape, dtype=temperature.dtype)
+    zeros = jnp.zeros_like(total)
+    return Contribution(dtau_total=total, dtau_scatter=zeros, g_weighted_num=zeros)
+
+
 class Absorption(AbstractAbsorption):
     """Sum of per-species line-list / cross-section absorption.
 
@@ -49,26 +64,10 @@ class Absorption(AbstractAbsorption):
             absorption optical depth, shape ``(n_layers, n_nu)``; the
             scattering fields are zero.
         """
-        dtau_per_mol = [
-            rt_engine.opacity_profile_xs(
-                s.opa.xsmatrix(Tarr, pressure),
-                s.profile.evaluate(pressure),
-                s.molmass,
-                gravity,
-            )
-            for s in species
-            if s.opa is not None
-        ]
-        if not dtau_per_mol:
-            zeros = jnp.zeros(
-                (pressure.shape[0], rt_engine.nu_grid.shape[0]), dtype=Tarr.dtype
-            )
-            return Contribution(
-                dtau_total=zeros, dtau_scatter=zeros, g_weighted_num=zeros
-            )
-        dtau = jnp.stack(dtau_per_mol, axis=0).sum(axis=0)
-        zeros = jnp.zeros_like(dtau)
-        return Contribution(dtau_total=dtau, dtau_scatter=zeros, g_weighted_num=zeros)
+        pairs = (
+            (s, s.opa.xsmatrix(Tarr, pressure)) for s in species if s.opa is not None
+        )
+        return _absorption(pairs, Tarr, pressure, gravity, rt_engine)
 
 
 def _leaf_tuple(matrices):
@@ -123,20 +122,6 @@ class PrecomputedAbsorption(AbstractAbsorption):
             absorption optical depth, shape ``(n_layers, n_nu)``; the
             scattering fields are zero.
         """
-        absorbing = [s for s in species if s.opa is not None]
-        dtau_per_mol = [
-            rt_engine.opacity_profile_xs(
-                xs, s.profile.evaluate(pressure), s.molmass, gravity
-            )
-            for xs, s in zip(self.xsmatrix_per_species, absorbing, strict=True)
-        ]
-        if not dtau_per_mol:
-            zeros = jnp.zeros(
-                (pressure.shape[0], rt_engine.nu_grid.shape[0]), dtype=Tarr.dtype
-            )
-            return Contribution(
-                dtau_total=zeros, dtau_scatter=zeros, g_weighted_num=zeros
-            )
-        dtau = jnp.stack(dtau_per_mol, axis=0).sum(axis=0)
-        zeros = jnp.zeros_like(dtau)
-        return Contribution(dtau_total=dtau, dtau_scatter=zeros, g_weighted_num=zeros)
+        absorbing = (s for s in species if s.opa is not None)
+        pairs = zip(absorbing, self.xsmatrix_per_species, strict=True)
+        return _absorption(pairs, Tarr, pressure, gravity, rt_engine)

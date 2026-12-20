@@ -684,10 +684,14 @@ class Star(AbstractStar):
             self.flux_scale,
         )
         time = jnp.atleast_1d(jnp.asarray(time_d, dtype=dtype))
+        # A static spectrum only needs one column through the reduction.
+        dates = time[:1] if self._times_d.size == 1 else time
         if rule.kind == "table":
-            return rule.apply(self._table_at(time))
-        points = quadrature.nodes_nm if rule.kind == "identity" else rule.fine_nm
-        return rule.apply(self._interpolate(points[..., None], time))
+            nodes = rule.apply(self._table_at(dates))
+        else:
+            points = quadrature.nodes_nm if rule.kind == "identity" else rule.fine_nm
+            nodes = rule.apply(self._interpolate(points[..., None], dates))
+        return jnp.broadcast_to(nodes, (*nodes.shape[:-1], time.size))
 
     def spectral_breaks_nm(self) -> np.ndarray:
         """Return table breakpoints [nm] for consumer quadrature.

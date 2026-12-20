@@ -496,9 +496,20 @@ def test_structure_padding_and_compile(process, packed_mark):
     from skyscapes.population import mass_to_radius
     from skyscapes.scene._system_batch import _PAD_ORBIT
 
-    run = jax.jit(lambda key, stars: process.sample(key, stars, 4))
-    scene = run(jax.random.key(0), _hosts())
-    run(jax.random.fold_in(jax.random.key(0), 1), _hosts())
+    run = jax.jit(lambda p, key, stars: p.sample(key, stars, 4))
+    stars = _hosts()
+    scene = run(process, jax.random.key(0), stars)
+    run(process, jax.random.fold_in(jax.random.key(0), 1), stars)
+    # Masking every cell leaves no Poisson events and no mark distribution.
+    empty = eqx.tree_at(
+        lambda p: p.occurrence.bin_id,
+        process,
+        -jnp.ones_like(process.occurrence.bin_id),
+    )
+    assert not run(empty, jax.random.key(0), stars).valid.any()
+    host = jax.tree.map(lambda x: x[:1], stars)
+    with pytest.raises(eqx.EquinoxRuntimeError, match="positive total rate"):
+        empty.mark_sample(jax.random.key(0), 1, host)
     assert run._cache_size() == 1
     assert scene.batch_shape == (4, 3) and scene.capacity == 12
     valid = np.asarray(scene.valid)
@@ -596,11 +607,16 @@ def test_pruning_residual(process, worlds):
     ).statistic
     print(f"pruning removed={removed:.6f}; max ln(a) CDF shift={shift:.6f}")
     assert 0 < removed < 0.35 and shift < 0.1
-    # The specified outer-member mass tie must survive reuse of the helper.
+    # Removing the lighter middle planet exposes a tie across the gap.
+    # The outer member loses the tie, leaving the distant planet untouched.
     alive = _remove_unstable(
-        jnp.array([1.0, 1.001]), jnp.ones(2), jnp.ones(2, bool), 999000.0, 6.0
+        jnp.array([1.0, 1.001, 1.002, 2.0]),
+        jnp.array([2.0, 1.0, 2.0, 1.0]),
+        jnp.ones(4, bool),
+        999000.0,
+        6.0,
     )
-    np.testing.assert_array_equal(alive, [True, False])
+    np.testing.assert_array_equal(alive, [True, False, False, True])
 
 
 def test_capacity_keeps_innermost(process):

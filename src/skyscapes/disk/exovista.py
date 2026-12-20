@@ -133,7 +133,6 @@ class ExovistaDisk(AbstractDisk):
         operator = like(_spline_operator(self.knots), knots)
 
         def at_wavelength(wave):
-            # A wavelength needs only the four planes from its spline segment.
             index = jnp.clip(
                 jnp.searchsorted(knots, wave, side="right") - 1,
                 0,
@@ -141,19 +140,14 @@ class ExovistaDisk(AbstractDisk):
             )
             segment = jax.lax.dynamic_slice_in_dim(knots, index, 2)
             rows = operator[:, index]
-            planes = jnp.einsum("km,myx->kyx", rows, cube.astype(dtype))
-
-            def sample(plane):
-                return map_coordinates(
-                    plane, (pixels.y, pixels.x), order=1, cval=like(0.0, plane)
-                )
-
-            # Spatial interpolation commutes with the spectral polynomial.
-            coefficients = jax.vmap(sample)(planes)
-            sampled = interpax.PPoly.construct_fast(
-                coefficients[:, None], segment, True
+            # The spline weights are shared by every pixel. Combine the
+            # knot planes once before the linear spatial interpolation.
+            polynomial = interpax.PPoly.construct_fast(rows[:, None], segment, True)
+            weights = polynomial(wave).reshape(-1)
+            plane = jnp.einsum("m,myx->yx", weights, cube.astype(dtype))
+            return map_coordinates(
+                plane, (pixels.y, pixels.x), order=1, cval=like(0.0, plane)
             )
-            return sampled(wave)
 
         wave = jnp.asarray(wavelength_nm, dtype=dtype)
         contrast = jax.vmap(at_wavelength)(wave.reshape(-1))
