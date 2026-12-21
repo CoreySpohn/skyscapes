@@ -19,7 +19,6 @@ from importlib import resources
 from typing import NamedTuple
 
 import equinox as eqx
-import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.interpolation import interp_linear
@@ -535,7 +534,7 @@ def load_occurrence_table():
 class PlanetTypes(eqx.Module):
     """Planet types, the ranges that select them and their albedo spectra.
 
-    The loader clips negative tabulated albedos to zero.
+    Read the spectra only within their common wavelength range.
 
     Attributes:
         names: One name per type.
@@ -576,14 +575,14 @@ class PlanetTypes(eqx.Module):
 
 def _type_albedo(type_index, wavelength_nm, wavelengths_nm, spectrum):
     """Shared indexed spectrum interpolation for tables and scene reflectors."""
-    spectra = jax.vmap(lambda y: interp_linear(wavelength_nm, wavelengths_nm, y))(
-        spectrum
+    spectra = interp_linear(
+        wavelength_nm, wavelengths_nm, spectrum, axis=1, tail="raise"
     )
     return spectra[jnp.asarray(type_index, jnp.int32)]
 
 
 def load_planet_types():
-    """Load ExoVista planet types, clipping negative tabulated albedos to zero.
+    """Load ExoVista planet types with spectra from 301 through 1999 nm.
 
     Returns:
         The `PlanetTypes` table with its albedo spectra.
@@ -609,5 +608,5 @@ def load_planet_types():
         weight=column(5),
         earth_candidate=jnp.asarray([row[6] == "True" for row in rows]),
         wavelength_nm=jnp.asarray(spectra["wavelength_nm"]),
-        albedo=jnp.asarray(np.maximum(spectra["albedo"], 0.0)),
+        albedo=jnp.asarray(spectra["albedo"]),
     )

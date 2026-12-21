@@ -3,21 +3,22 @@
 Reads the albedo files named in ``albedo_list.csv`` from an ExoVista data
 directory and writes ``population/data/albedo_spectra.npz``. Each file holds
 wavelength in micron and geometric albedo, as two columns. The spectra are
-evaluated with a cubic spline that extrapolates, which is how the ExoVista
-scene writer reads them, so the table stores the same albedo at any wavelength
-between 300 and 2500 nm.
+linearly interpolated on the whole nanometers shared by all the sources.
+The source limits are 300.012 nm (Venus) and 1999.6 nm (Proterozoic Earth).
+A source that no longer covers the grid fails the build.
 
 Usage: python tools/build_albedo_table.py <exovista data dir>
 """
 
+import csv
 import sys
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
+from hwoutils.constants import um2nm
 from scipy.interpolate import interp1d
 
-GRID_NM = np.arange(300.0, 2501.0, 1.0)
+GRID_NM = np.arange(301.0, 2000.0)
 OUT = (
     Path(__file__).resolve().parents[1]
     / "src/skyscapes/population/data/albedo_spectra.npz"
@@ -36,21 +37,15 @@ def _read(path):
 def main(data_dir):
     """Write the albedo table from the ExoVista data directory `data_dir`."""
     data_dir = Path(data_dir)
-    table = pd.read_csv(data_dir / "albedo_list.csv", skipinitialspace=True)
-    names = [name.strip() for name in table["Files"]]
+    with (data_dir / "albedo_list.csv").open() as stream:
+        names = [row["Files"].strip() for row in csv.DictReader(stream)]
     albedo = np.zeros((len(names), GRID_NM.size))
     for k, name in enumerate(names):
         wavelength_um, value = _read(
             data_dir / "geometric_albedo_files" / f"{name}.txt"
         )
-        spline = interp1d(
-            wavelength_um,
-            value,
-            kind="cubic",
-            bounds_error=False,
-            fill_value="extrapolate",
-        )
-        albedo[k] = spline(GRID_NM / 1000.0)
+        interpolate = interp1d(wavelength_um, value, kind="linear", bounds_error=True)
+        albedo[k] = interpolate(GRID_NM / um2nm)
     np.savez_compressed(
         OUT, wavelength_nm=GRID_NM, albedo=albedo, names=np.array(names)
     )

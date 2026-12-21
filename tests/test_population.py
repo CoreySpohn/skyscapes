@@ -18,6 +18,7 @@ from skyscapes.population import (
     radius_to_mass,
     sky_elements,
 )
+from tools import build_albedo_table
 
 N_STARS = 8
 LUMINOSITY = jnp.linspace(0.3, 1.4, N_STARS)
@@ -186,13 +187,32 @@ def test_planet_types_cover_every_drawn_planet_and_albedo_is_tabulated(tables, w
     at 1000 nm is 0.108) or a planet falls outside every type range.
     """
     _, types = tables
-    assert np.all(np.asarray(types.albedo) >= 0.0)
+    with np.load(build_albedo_table.OUT) as table:
+        np.testing.assert_array_equal(table["wavelength_nm"], np.arange(301, 2000))
+        assert np.all((table["albedo"] >= 0) & (table["albedo"] <= 1))
+    for edge in (301.0, 1999.0):
+        assert 0 <= types.geometric_albedo(3, edge) <= 1
+    with pytest.raises(ValueError, match="outside knot range"):
+        types.geometric_albedo(3, 2500.0)
+    with pytest.raises(eqx.EquinoxRuntimeError, match="outside knot range"):
+        eqx.filter_jit(types.geometric_albedo)(3, jnp.asarray(300.0))
     index = np.asarray(world.type_index)[np.asarray(world.present)]
     assert index.min() >= 0 and index.max() < len(types.names)
     jupiter = types.names.index("Jupiter")
     assert float(types.geometric_albedo(jupiter, 1000.0)) == pytest.approx(
         0.1077, rel=1e-3
     )
+
+
+def test_albedo_build_refuses_short_source(tmp_path, monkeypatch):
+    """Fails if a shorter source is silently extrapolated into the shipped grid."""
+    (tmp_path / "albedo_list.csv").write_text("Files\nshort\n")
+    spectra = tmp_path / "geometric_albedo_files"
+    spectra.mkdir()
+    (spectra / "short.txt").write_text("0.3 0.1\n0.5 0.2\n1.0 0.1\n1.9 0.2\n")
+    monkeypatch.setattr(build_albedo_table, "OUT", tmp_path / "table.npz")
+    with pytest.raises(ValueError, match="above the interpolation range"):
+        build_albedo_table.main(tmp_path)
 
 
 def test_occurrence_grid_total_and_mass_radius_inverse(tables):
