@@ -3,6 +3,7 @@
 import dataclasses
 import re
 from dataclasses import replace
+from functools import partial
 from importlib.metadata import version
 from traceback import walk_tb
 
@@ -965,10 +966,16 @@ def test_population_draw_closure(reader, promotion, process):
     key = jax.random.key(0)
     hosts = _hosts()
     if reader == "sample":
-        fn, args = lambda p, k, h: p.sample(k, h, 1), (process, key, hosts)
+        fn, args = (
+            lambda p, k, h: p.sample(k, h, 1, dust_free=True),
+            (process, key, hosts),
+        )
     elif reader == "mark_sample":
         host = jax.tree.map(lambda x: x[:1] if jnp.ndim(x) else x, hosts)
-        fn, args = lambda p, k, h: p.mark_sample(k, 1, h), (process, key, host)
+        fn, args = (
+            lambda p, k, h: p.mark_sample(k, 1, h, dust_free=True),
+            (process, key, host),
+        )
     else:
         args = (
             key,
@@ -1066,13 +1073,13 @@ def test_population_evaluation_closure(promotion, reader, process):
         )
     elif reader in {"mark_read", "mark_build"}:
         host = jax.tree.map(lambda x: x[:1] if jnp.ndim(x) else x, hosts)
-        draw = process.mark_sample(key, 1, host)
+        draw = process.mark_sample(key, 1, host, dust_free=True)
         if reader == "mark_read":
             _check(type(process).mark_read, process, draw, n=64, promotion=promotion)
         else:
             marks = process.mark_read(draw)
             _check(
-                type(process).mark_build,
+                partial(type(process).mark_build, dust_free=True),
                 process,
                 host,
                 *marks,
@@ -1080,7 +1087,7 @@ def test_population_evaluation_closure(promotion, reader, process):
                 promotion=promotion,
             )
     else:
-        draw = process.sample(key, hosts, 1)
+        draw = process.sample(key, hosts, 1, dust_free=True)
         if reader == "type_albedo":
             _check(type(process).type_albedo, process, draw, wave)
         elif reader == "drawn_contrasts":

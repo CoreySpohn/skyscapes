@@ -151,6 +151,15 @@ def _relative_orbits(system):
     return relative(r), relative(v), mass
 
 
+def _require_dust_free(dust_free):
+    """Require explicit consent to an unplaced scene without dust."""
+    if dust_free is not True:
+        raise ValueError(
+            "Population scenes have no disk or local zodi. Pass dust_free=True "
+            "or build individual Scene objects with dust."
+        )
+
+
 class OccurrencePopulation(eqx.Module):
     """Poisson occurrence per host, with a shared sampler and mark density.
 
@@ -167,6 +176,10 @@ class OccurrencePopulation(eqx.Module):
     and stably retain the first member on a separation tie. The pruned
     process has different mark marginals: mark_log_density and log_intensity
     describe the pre-pruning process, not the joint density of sample.
+
+    The scenes are dust-free and unplaced. Keep HostStars alongside the
+    scenes to identify each host. For a disk or local zodiacal light, build
+    individual Scene objects with the desired sky coordinates and dust.
 
     epoch is static host metadata. Config integers and requested output
     shapes are static; use eqx.filter_jit for methods with integer arguments.
@@ -412,7 +425,7 @@ class OccurrencePopulation(eqx.Module):
             jnp.degrees(mid_pa),
         )
 
-    def sample(self, key, stars, n_worlds):
+    def sample(self, key, stars, n_worlds, *, dust_free: bool):
         """Draw batch (n_worlds,S) with capacity config.max_planets, inner first.
 
         The exact host key is fold_in(fold_in(key,w),star_id). Sequential maps
@@ -429,11 +442,14 @@ class OccurrencePopulation(eqx.Module):
             key: A JAX PRNG key.
             stars: ``HostStars`` of length S.
             n_worlds: Number of independent worlds, a static integer.
+            dust_free: Pass the static value True to accept scenes without a
+                disk, local zodi, sky coordinates or a stored host ID.
 
         Returns:
             Scenes with batch shape ``(n_worlds, S)`` and capacity
             ``config.max_planets``, planets sorted inner to outer.
         """
+        _require_dust_free(dust_free)
         rates = self._rates()
         total = rates.sum()
         # A zero-rate process is empty; the unused marks still need safe cells.
@@ -451,7 +467,7 @@ class OccurrencePopulation(eqx.Module):
 
         return jax.lax.map(world, jnp.arange(n_worlds))
 
-    def mark_sample(self, key, n, star):
+    def mark_sample(self, key, n, star, *, dust_free: bool):
         """Draw n one-planet Scenes, batch (n,), K=1, with no pruning.
 
         star must be a HostStars of length one. Each draw uses the exact
@@ -462,10 +478,13 @@ class OccurrencePopulation(eqx.Module):
             key: A JAX PRNG key.
             n: Number of draws, a static integer.
             star: ``HostStars`` of length one.
+            dust_free: Pass the static value True to accept scenes without a
+                disk, local zodi, sky coordinates or a stored host ID.
 
         Returns:
             Scenes with batch shape ``(n,)`` and one planet slot each.
         """
+        _require_dust_free(dust_free)
         if star.star_id.shape != (1,):
             raise ValueError("mark_sample requires HostStars of length one")
         cumulative = jnp.cumsum(self._rates().ravel())
@@ -523,7 +542,7 @@ class OccurrencePopulation(eqx.Module):
             read = jax.vmap(read)
         return read(system)
 
-    def mark_build(self, star, orbit, mass_Mearth, label):
+    def mark_build(self, star, orbit, mass_Mearth, label, *, dust_free: bool):
         """Build capacity-one scenes with batch B from star-relative marks.
 
         star is a HostStars of length one; orbit scalar leaves, mass_Mearth
@@ -536,10 +555,13 @@ class OccurrencePopulation(eqx.Module):
             orbit: Star-relative orbit with scalar leaves of batch shape B.
             mass_Mearth: Planet masses [Earth masses], shape B.
             label: Integer type index of each planet, shape B.
+            dust_free: Pass the static value True to accept scenes without a
+                disk, local zodi, sky coordinates or a stored host ID.
 
         Returns:
             Capacity-one scenes with batch shape B.
         """
+        _require_dust_free(dust_free)
         if star.star_id.shape != (1,):
             raise ValueError("mark_build requires HostStars of length one")
         mass_Mearth, label = jnp.asarray(mass_Mearth), jnp.asarray(label, jnp.int32)

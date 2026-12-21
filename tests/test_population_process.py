@@ -12,6 +12,7 @@ from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from hwoutils.precision import PrecisionError
 
+from skyscapes.disk import AYOExozodi
 from skyscapes.population import (
     HostStars,
     OccurrencePopulation,
@@ -81,7 +82,9 @@ def test_mark_density_gradient(process):
     A central difference at h=1e-5 permits 1e-7 relative roundoff/truncation.
     """
     host = jax.tree.map(lambda x: x[:1], _hosts())
-    scene = eqx.filter_jit(process.mark_sample)(jax.random.key(0), 8, host)
+    scene = eqx.filter_jit(process.mark_sample)(
+        jax.random.key(0), 8, host, dust_free=True
+    )
 
     def loss(ex):
         changed = eqx.tree_at(lambda s: s.dynamics.orbits.ex, scene, ex)
@@ -98,7 +101,9 @@ def test_mark_density_gradient(process):
 @pytest.fixture(scope="module")
 def marks(process):
     host = jax.tree.map(lambda x: x[:1], _hosts())
-    scene = eqx.filter_jit(process.mark_sample)(jax.random.key(0), 1536, host)
+    scene = eqx.filter_jit(process.mark_sample)(
+        jax.random.key(0), 1536, host, dust_free=True
+    )
     return host, scene
 
 
@@ -397,7 +402,9 @@ def test_type_photometry(process, marks):
 
 @pytest.fixture(scope="module")
 def worlds(process):
-    run = eqx.filter_jit(lambda p, key, stars: p.sample(key, stars, 1024))
+    run = eqx.filter_jit(
+        lambda p, key, stars: p.sample(key, stars, 1024, dust_free=True)
+    )
     unpruned = run(process, jax.random.key(0), _hosts())
     pruned_process = eqx.tree_at(lambda p: p.config.mutual_hill_min, process, 6.0)
     pruned = run(pruned_process, jax.random.key(0), _hosts())
@@ -458,19 +465,32 @@ def _equal(a, b, *, bits=False):
 
 
 def test_star_and_world_identity(process):
-    """Fails if array position or requested world count enters a host's key.
+    """Fails if a draw silently excludes dust or changes a reordered host's key.
 
     These are identical random draws: comparisons require bitwise equality.
     """
     run = eqx.filter_jit(process.sample)
     stars = _hosts()
-    three = run(jax.random.key(0), stars, 3)
-    five = run(jax.random.key(0), stars, 5)
+    with pytest.raises(TypeError, match="dust_free"):
+        process.sample(jax.random.key(0), stars, 3)
+    with pytest.raises(ValueError, match="dust_free=True"):
+        run(jax.random.key(0), stars, 3, dust_free=False)
+    three = run(jax.random.key(0), stars, 3, dust_free=True)
+    assert three.disk is None and three.local_zodi is None
+    assert three.ra_deg is None and three.dec_deg is None
+    assert three.photon_radiance_at(550.0, 0.0, 0.1, 0.0) == 0
+    with pytest.raises(ValueError, match="no disk"):
+        Scene(three.star, three.planets, three.dynamics, disk=AYOExozodi(3.0))
+    five = run(jax.random.key(0), stars, 5, dust_free=True)
     _equal(three, jax.tree.map(lambda x: x[:3], five), bits=True)
     selected = jnp.array([2, 0])
-    subset = run(jax.random.key(0), jax.tree.map(lambda x: x[selected], stars), 3)
+    subset = run(
+        jax.random.key(0), jax.tree.map(lambda x: x[selected], stars), 3, dust_free=True
+    )
     _equal(subset, jax.tree.map(lambda x: x[:, selected], three), bits=True)
-    reverse = run(jax.random.key(0), jax.tree.map(lambda x: x[::-1], stars), 3)
+    reverse = run(
+        jax.random.key(0), jax.tree.map(lambda x: x[::-1], stars), 3, dust_free=True
+    )
     _equal(reverse, jax.tree.map(lambda x: x[:, ::-1], three), bits=True)
 
 
@@ -496,7 +516,7 @@ def test_structure_padding_and_compile(process, packed_mark):
     from skyscapes.population import mass_to_radius
     from skyscapes.scene._system_batch import _PAD_ORBIT
 
-    run = jax.jit(lambda p, key, stars: p.sample(key, stars, 4))
+    run = jax.jit(lambda p, key, stars: p.sample(key, stars, 4, dust_free=True))
     stars = _hosts()
     scene = run(process, jax.random.key(0), stars)
     run(process, jax.random.fold_in(jax.random.key(0), 1), stars)
@@ -509,7 +529,7 @@ def test_structure_padding_and_compile(process, packed_mark):
     assert not run(empty, jax.random.key(0), stars).valid.any()
     host = jax.tree.map(lambda x: x[:1], stars)
     with pytest.raises(eqx.EquinoxRuntimeError, match="positive total rate"):
-        empty.mark_sample(jax.random.key(0), 1, host)
+        empty.mark_sample(jax.random.key(0), 1, host, dust_free=True)
     assert run._cache_size() == 1
     assert scene.batch_shape == (4, 3) and scene.capacity == 12
     valid = np.asarray(scene.valid)
@@ -637,7 +657,7 @@ def test_capacity_keeps_innermost(process):
     small = eqx.tree_at(
         lambda p: p.config, process, replace(process.config, max_planets=1)
     )
-    run = eqx.filter_jit(lambda p: p.sample(key, _hosts(), 24))
+    run = eqx.filter_jit(lambda p: p.sample(key, _hosts(), 24, dust_free=True))
     a, b = run(large), run(small)
     assert np.any(a.valid.sum(axis=-1) > 1)
     np.testing.assert_array_equal(b.valid[..., 0], a.valid[..., 0])
@@ -683,7 +703,7 @@ def mark_round_trip(process, marks, request):
 
     @eqx.filter_jit
     def rebuild(scene):
-        return process.mark_build(host, *process.mark_read(scene))
+        return process.mark_build(host, *process.mark_read(scene), dust_free=True)
 
     return host, scene, rebuild(scene)
 
@@ -776,7 +796,7 @@ def test_mark_density_equals_orbit_law(process):
     )
     one = OccurrencePopulation(table, types, process.config, Epoch())
     host = jax.tree.map(lambda x: x[:1], _hosts())
-    scene = eqx.filter_jit(one.mark_sample)(jax.random.key(3), 64, host)
+    scene = eqx.filter_jit(one.mark_sample)(jax.random.key(3), 64, host, dust_free=True)
     mass = np.asarray(scene.dynamics.planets.mass_Msun) * Msun2kg / Mearth2kg
     law = OrbitLaw(
         eccentricity=priorities.Uniform(0.1, 0.4),

@@ -154,6 +154,12 @@ batch shape `(n_worlds, n_stars)`, and `mark_log_density` returns the log
 density of every planet against the reference measure of orbix's classical
 orbit chart.
 
+The methods `sample`, `mark_sample` and `mark_build` require `dust_free=True`.
+A batch has no disk or local zodiacal light, so its rates exclude both.
+Keep the host IDs and sky coordinates alongside the batch. The scenes retain
+neither. For a dusty system, build an individual `Scene` with the desired
+coordinates, disk and local zodi. A batch cannot accept dust later.
+
 The density needs an eccentricity distribution, because circular
 orbits have no density over all six orbital elements. Sampling and reading
 marks work in either precision. For `mark_log_density` and `log_intensity`,
@@ -163,6 +169,8 @@ float32 working precision.
 
 ```{code-cell} ipython3
 import equinox as eqx
+import jax
+import jax.numpy as jnp
 from hwoutils.epoch import Epoch
 
 from skyscapes.population import HostStars, OccurrencePopulation
@@ -177,7 +185,7 @@ hosts = HostStars(
 )
 process = OccurrencePopulation(occurrence, types, config, Epoch())
 
-scenes = eqx.filter_jit(process.sample)(jax.random.key(0), hosts, 2)
+scenes = eqx.filter_jit(process.sample)(jax.random.key(0), hosts, 2, dust_free=True)
 log_density = process.mark_log_density(scenes, hosts)
 print("scene batch:", scenes.valid.shape[:-1], "slots:", scenes.valid.shape[-1])
 print("exoEarth candidates:", int(process.earth_like(scenes, hosts).sum()))
