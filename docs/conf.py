@@ -39,10 +39,6 @@ language = "en"
 autoapi_dirs = ["../src"]
 autoapi_ignore = ["**/*version.py"]
 autodoc_typehints = "description"
-# AutoAPI lists each re-exported class under the package and its defining module, so a
-# bare annotation such as SpectralRead resolves to two targets on the top-level page.
-# The duplicate is an artifact of the re-export.
-suppress_warnings = ["ref.python"]
 # AutoAPI already indexes fields; Napoleon should render their descriptions only.
 napoleon_use_ivar = True
 
