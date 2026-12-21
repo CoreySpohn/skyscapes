@@ -9,9 +9,12 @@ from hwoutils.testbudget import compiles
 
 import skyscapes.population._draw as draw_module
 from skyscapes.population import (
+    PlanetTypes,
+    PopulationConfig,
     draw_population,
     load_occurrence_table,
     load_planet_types,
+    occurrence_table_from_grid,
 )
 from skyscapes.population._draw import _first_in_bin
 
@@ -190,3 +193,33 @@ def test_second_eager_draw_compiles_nothing():
     before = compiles.compile_count() + compiles.cache_hit_count()
     jax.block_until_ready(draw_population(key, occurrence, types, scaled, mass))
     assert compiles.compile_count() + compiles.cache_hit_count() == before
+
+
+def test_type_is_independent_of_orbit_size():
+    """Fails if type and semimajor axis consume the same random key.
+
+    A log-uniform orbit on [1, 4] AU is equally likely on either side of
+    2 AU. Both types are eligible everywhere. Each joint cell has probability
+    1/4, so allow five binomial standard deviations in 256 independent worlds.
+    """
+    table = occurrence_table_from_grid([[1.0]], [1.0, 4.0], [1.0, 2.0], [[0]])
+    types = PlanetTypes(
+        names=("Mars", "other"),
+        radius_min_Rearth=jnp.zeros(2),
+        radius_max_Rearth=jnp.array([10.0, 10.0]),
+        a_min_AU=jnp.zeros(2),
+        a_max_AU=jnp.array([10.0, 10.0]),
+        weight=jnp.ones(2),
+        earth_candidate=jnp.zeros(2, bool),
+        wavelength_nm=jnp.array([500.0, 600.0]),
+        albedo=jnp.ones((2, 2)),
+    )
+    config = PopulationConfig(max_planets=1, inclination_rad=None)
+
+    def draw(key):
+        world = draw_population(key, table, types, jnp.ones(1), jnp.ones(1), config)
+        return 2 * (world.a_AU[0, 0] >= 2) + world.type_index[0, 0]
+
+    keys = jax.random.split(jax.random.key(0), 256)
+    counts = np.bincount(jax.jit(jax.vmap(draw))(keys), minlength=4)
+    np.testing.assert_allclose(counts, 64, atol=5 * np.sqrt(64 * 0.75), rtol=0)

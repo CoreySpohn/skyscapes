@@ -412,7 +412,7 @@ def _draw_population(key, occurrence, types, luminosity_Lsun, mass_Msun, config)
     a_edges = occurrence.a_edges_AU
     m_edges = occurrence.mass_edges_Mearth
 
-    key, k_pa, k_inc, k_flip, k_bin = jax.random.split(key, 5)
+    key, k_pa, k_inc, k_flip, k_bin, k_type = jax.random.split(key, 6)
     midplane_pa = jnp.degrees(_draw_angle(k_pa, (n_stars,), luminosity_Lsun))
     midplane_inc = jnp.degrees(_draw_inclination(k_inc, (n_stars,), luminosity_Lsun))
     midplane_inc = jnp.where(
@@ -566,7 +566,6 @@ def _draw_population(key, occurrence, types, luminosity_Lsun, mass_Msun, config)
     _, fields, present, _, _, _ = jax.lax.while_loop(not_done, refill, carry)
 
     # Planet types: those whose ranges contain the planet, by selection weight.
-    key, k_type = jax.random.split(key)
     a_scaled = fields["a_AU"] / sqrt_l[:, None]
     radius = fields["radius_Rearth"]
     type_index = _sample_types(k_type, types, config, a_scaled, radius, present)
