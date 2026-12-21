@@ -772,7 +772,9 @@ def _scene_observables(system, times, **kwargs):
         ),
         photon_flux=system.planet_flux_densities(waves[0], times, **kwargs),
         planet_flux_densities=system.planet_flux_densities(waves[0], times, **kwargs),
-        alpha_dMag=jnp.stack(system.alpha_dMag(times, **kwargs)),
+        separation_contrast=jnp.stack(
+            system.separation_contrast(times, wavelength_nm=600.0, **kwargs)
+        ),
     )
 
 
@@ -816,9 +818,7 @@ def _independent_observables(system, times, index=0):
         band_contrasts=jnp.stack([contrast, contrast]),
         photon_flux=flux,
         planet_flux_densities=flux,
-        alpha_dMag=jnp.stack(
-            [alpha, -2.5 * jnp.log10(contrast + jnp.finfo(contrast.dtype).tiny)]
-        ),
+        separation_contrast=jnp.stack([alpha, contrast, jnp.ones_like(contrast)]),
     )
 
 
@@ -892,7 +892,9 @@ def test_ephemeris_scene_order_and_reuse(batched, monkeypatch):
     reordered = _scene_observables(reverse, times, ephemeris=reversed_eph)
     for name, want in defaults.items():
         np.testing.assert_array_equal(shared[name], want, err_msg=name)
-        axis = 1 if name in ("positions", "alpha_dMag") or want.ndim == 3 else 0
+        axis = (
+            1 if name in ("positions", "separation_contrast") or want.ndim == 3 else 0
+        )
         want = want if name.startswith("star_") else jnp.flip(want, axis=axis)
         np.testing.assert_array_equal(reordered[name], want, err_msg=name)
 
@@ -935,7 +937,11 @@ def test_ephemeris_jacobi_balance_and_independent_limit(massless):
             if name.startswith("star_"):
                 want = sum(item[name] for item in independent)
             else:
-                axis = 1 if name in ("positions", "alpha_dMag") or got.ndim == 3 else 0
+                axis = (
+                    1
+                    if name in ("positions", "separation_contrast") or got.ndim == 3
+                    else 0
+                )
                 want = jnp.concatenate([item[name] for item in independent], axis=axis)
             absolute = (
                 0

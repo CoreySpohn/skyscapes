@@ -7,31 +7,17 @@ import interpax
 import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.kernels import not_a_knot_operator
 from hwoutils.leaves import as_bulk_leaf, as_float_leaf
 from hwoutils.map_coordinates import map_coordinates
 from hwoutils.precision import like
 from jaxtyping import Array
 from optixstuff.grids import PixelGrid
 from optixstuff.spectral import Knots, as_knots
-from scipy.interpolate import CubicSpline
 
 from .base import AbstractDisk, check_sky_grid
 
-
-@functools.lru_cache(maxsize=16)
-def _spline_operator(knots: Knots) -> np.ndarray:
-    """Cubic-spline coefficients as a linear operator of the knot values.
-
-    Returns shape (4, n - 1, n): the polynomial coefficients of each segment
-    (highest power first) are ``operator @ values``. The spline is linear in
-    the values for fixed knots, so applying the operator reproduces
-    ``interpax.CubicSpline(knots, values).c`` and stays differentiable in the
-    values, which interpax cannot offer under a trace.
-    """
-    n = knots.values.size
-    # Both splines use not-a-knot boundary conditions. Static host knots
-    # allow this build even when the first render is traced in float32.
-    return CubicSpline(knots.values, np.eye(n), axis=0).c
+_cached_operator = functools.lru_cache(maxsize=16)(not_a_knot_operator)
 
 
 class ExovistaDisk(AbstractDisk):
@@ -130,7 +116,7 @@ class ExovistaDisk(AbstractDisk):
         cube = self.contrast_cube
         dtype = jnp.result_type(jnp.asarray(wavelength_nm), cube, self.flux_scale)
         knots = self.knots.array(dtype)
-        operator = like(_spline_operator(self.knots), knots)
+        operator = like(_cached_operator(self.knots), knots)
 
         def at_wavelength(wave):
             index = jnp.clip(
@@ -139,7 +125,7 @@ class ExovistaDisk(AbstractDisk):
                 knots.size - 2,
             )
             segment = jax.lax.dynamic_slice_in_dim(knots, index, 2)
-            rows = operator[:, index]
+            rows = operator[index]
             # The spline weights are shared by every pixel. Combine the
             # knot planes once before the linear spatial interpolation.
             polynomial = interpax.PPoly.construct_fast(rows[:, None], segment, True)

@@ -134,7 +134,7 @@ Every model answers two questions, and the scene asks them for you.
 - The contrast: `contrast_at_time(phase_angle_rad, star_planet_distance_AU,
   wavelength_nm, Rp_Rearth, time_d=..., star=..., dist_pc=...)` returns the
   planet-to-star flux ratio $f_p / f_*$, shape `(K, T)`. `Scene.contrasts` and
-  `Scene.alpha_dMag` call it.
+  `Scene.separation_contrast` call it.
 
 The two are linked by the star's flux. The next cell asks the Lambert model
 for both at one geometry and divides.
@@ -170,6 +170,22 @@ store it. Planets with different model classes go in `Scene.planets` as one
 Integrals over a band are not the model's job: consumers integrate photon
 densities with `optixstuff.spectral.Quadrature` (see
 [band integrals](band_integrals.md)).
+
+## Separation and contrast at one wavelength
+
+`scene.separation_contrast(time_d, wavelength_nm=550.0)` returns separation
+in arcseconds, linear contrast and a validity mask. Each array has shape
+`(K, T)`. A valid planet can be dark. Padded slots also have zero contrast,
+so apply the mask before computing a magnitude. Only a scene of gray
+Lambertian reflectors can omit the wavelength when using the planets' own
+physical models.
+
+If the measured quantity is $A_g R_p^2$, pass it in square AU as
+`albedo_area_AU2`, one value per planet. This replaces the physical model
+and radius while preserving each planet's flux scale. For a bare orbix
+ephemeris, `skyscapes.scene.lambertian_from_area(ephemeris, albedo_area_AU2)`
+uses body order and treats every planet as valid. Evaluating the area
+directly gives a finite slope even at zero.
 
 ## The hierarchy
 

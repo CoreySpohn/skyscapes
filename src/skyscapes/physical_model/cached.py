@@ -32,7 +32,7 @@ from jaxtyping import Array
 from optixstuff.spectral import Knots
 
 from .._repr import indent
-from .._tables import as_host_grid, wavenumber_knots
+from .._tables import wavenumber_knots
 from .base import AbstractPhysicalModel
 from .lambertian import project_reflected
 
@@ -55,7 +55,7 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
     """
 
     reflectivity: Array = eqx.field(converter=as_float_leaf)
-    nu_grid: HostGrid = eqx.field(static=True, converter=as_host_grid)
+    nu_grid: HostGrid = eqx.field(static=True, converter=HostGrid)
     n_nu: int = eqx.field(static=True)
 
     # The spectrum is linear in wavenumber between grid points.

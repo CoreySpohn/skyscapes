@@ -6,21 +6,23 @@ from collections.abc import Callable
 from functools import wraps
 from inspect import signature
 from numbers import Integral
+from typing import NamedTuple
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import G, Msun2kg
-from hwoutils.conversions import contrast_to_delta_mag, days_to_years, mas_to_arcsec
+from hwoutils.conversions import days_to_years, mas_to_arcsec
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import as_float_leaf, is_concrete, is_traced
 from hwoutils.precision import host_build, like
 from hwoutils.provenance import DIGEST_WORDS
 from jaxtyping import Array, ArrayLike
-from optixstuff.spectral import Quadrature, Resolution, spectral_breaks
+from optixstuff.spectral import Quadrature, Resolution, SpectralTable, spectral_breaks
 from orbix.equations import state_vector_to_keplerian
 from orbix.kepler import Markley
+from orbix.observatory import AbstractObserver
 from orbix.system import Body, Ephemeris, SkyFrame
 from orbix.system import System as DynamicsSystem
 
@@ -28,6 +30,7 @@ from .._repr import indent
 from .._sample_time import SampledSystem, with_sample_origin
 from .._tables import ProductTable, is_table
 from ..disk import AbstractDisk
+from ..physical_model import LambertianPhysicalModel, lambert_phase
 from . import _system_batch
 from ._system_batch import _PAD_ORBIT
 from .field import FieldGalaxies, FieldSources
@@ -37,6 +40,18 @@ from .sources import Sources, _quadrature_stamps, _scene_words
 from .star import AbstractStar, _NodeStar
 
 _DEFAULT_EPOCH = Epoch()
+
+
+class SpectralRead(NamedTuple):
+    """A scene-relative owner path and the table reduced for that owner.
+
+    Attributes:
+        path: Path relative to the scene, in model-path syntax.
+        table: Spectrum or product whose knots determine the rule.
+    """
+
+    path: str
+    table: SpectralTable
 
 
 class _SceneEphemeris(Ephemeris):
@@ -51,6 +66,69 @@ class _SceneEphemeris(Ephemeris):
     """
 
     scene_planet_indices: Array
+
+
+def _time_axis(ephemeris: Ephemeris) -> Ephemeris:
+    """Keep a singleton observation axis for an ephemeris solved at a scalar."""
+    if ephemeris.dist_pc.ndim or ephemeris.position_AU.ndim not in (2, 3):
+        raise ValueError("expected one ephemeris with a single time axis")
+    if ephemeris.position_AU.ndim == 2:
+        return eqx.tree_at(
+            lambda e: (e.position_AU, e.velocity_AU_per_d),
+            ephemeris,
+            replace_fn=lambda state: state[:, None, :],
+        )
+    return ephemeris
+
+
+@eqx.filter_jit
+def _planet_geometry(ephemeris, indices):
+    """Read stellar distance and illumination angle in planet order."""
+    phase = ephemeris.phase_angle_rad(indices, 0)
+    # Vectorized atan2(0, negative) can miss pi by one float32 spacing, which
+    # leaves a planet at exact inferior conjunction faintly lit. Snap exact
+    # alignment on the near side to pi, so a new planet is dark. The phase
+    # angle belongs to orbix; this guard moves there when orbix gains it.
+    east, north = ephemeris.offset_arcsec(indices, 0)
+    new_phase = (east == 0) & (north == 0) & (phase > jnp.pi / 2)
+    return ephemeris.distance_AU(indices, 0), jnp.where(
+        new_phase, like(jnp.pi, phase), phase
+    )
+
+
+@jax.jit
+def lambertian_from_area(
+    ephemeris: Ephemeris, albedo_area_AU2: ArrayLike
+) -> tuple[Array, Array, Array]:
+    """Read reflected light directly from geometric albedo times radius squared.
+
+    Args:
+        ephemeris: Unbatched orbix states for T dates, with the star first.
+            A scene ephemeris selects the planets in scene order.
+        albedo_area_AU2: One area per planet in AU squared, shape (K,).
+            A single planet also accepts a scalar.
+
+    Returns:
+        Separation in arcseconds, linear contrast and an all-true validity
+        mask, each (K, T). A bare ephemeris has no padding metadata.
+    """
+    ephemeris = _time_axis(ephemeris)
+    count = ephemeris.position_AU.shape[0] - 1
+    area = jnp.atleast_1d(like(albedo_area_AU2, ephemeris.dist_pc))
+    if area.shape != (count,):
+        raise ValueError("albedo_area_AU2 must specify one area per planet")
+    indices = (
+        ephemeris.scene_planet_indices
+        if isinstance(ephemeris, _SceneEphemeris)
+        else jnp.arange(1, count + 1)
+    )
+    distance, phase = _planet_geometry(ephemeris, indices)
+    contrast = area[:, None] * lambert_phase(phase) / distance**2
+    return (
+        ephemeris.separation_arcsec(indices, 0),
+        contrast,
+        jnp.ones_like(contrast, dtype=bool),
+    )
 
 
 def _known_planet_mass(mass_Msun, *, xp=jnp):
@@ -317,6 +395,40 @@ class Scene(eqx.Module):
     def n_planets(self) -> int:
         """Total number of planets across all composed ``Planet`` modules."""
         return sum(p.n_planets for p in self.planets)
+
+    @property
+    def requires_observer(self) -> bool:
+        """Whether a field component needs an observer for differential parallax."""
+        return self.field_sources is not None or self.field_galaxies is not None
+
+    def check_epochs(
+        self, time_d: ArrayLike, observer: AbstractObserver | None = None
+    ) -> None:
+        """Check observer coverage on the scene clock before tracing.
+
+        Call once per observation before reading field offsets. Traced
+        times or trajectories defer the coverage check to the host caller.
+
+        Args:
+            time_d: Observation times in days from the scene epoch.
+            observer: Orbix observer for field points and galaxies. A scene
+                without either component ignores the observer.
+
+        Raises:
+            TypeError: The supplied trajectory is not an orbix observer.
+            ValueError: A required observer is missing or its trajectory
+                does not cover the concrete times.
+        """
+        if not self.requires_observer:
+            return
+        if observer is None:
+            raise ValueError("field sources and galaxies need an observer for parallax")
+        if not isinstance(observer, AbstractObserver):
+            raise TypeError("observer must be an AbstractObserver")
+        if is_concrete(time_d, observer):
+            observer.require_covers(
+                self.epoch, time_d, "the event time on the scene epoch"
+            )
 
     def field_light_components(self) -> tuple[str, ...]:
         """Names of the field components that carry light.
@@ -1017,7 +1129,7 @@ class Scene(eqx.Module):
         The observer's coverage is not checked here, so the read can run under
         ``jit``: a tabulated observer (``orbix.observatory.PrecomputedObserver``)
         gives NaN offsets at a time outside its table. Check concrete times on
-        the host first with ``observer.require_covers(self.epoch, time_d, ...)``.
+        the host first with ``scene.check_epochs(time_d, observer)``.
 
         Args:
             time_d: Observation times, days from the scene epoch, scalar or ``(T,)``.
@@ -1187,8 +1299,7 @@ class Scene(eqx.Module):
         scene epoch.
         """
         eph = self.ephemeris(time_d) if ephemeris is None else ephemeris
-        phase = eph.phase_angle_rad(eph.scene_planet_indices, 0)
-        distance = eph.distance_AU(eph.scene_planet_indices, 0)
+        distance, phase = _planet_geometry(eph, eph.scene_planet_indices)
         start = 0
         for planet in self.planets:
             stop = start + planet.n_planets
@@ -1226,7 +1337,7 @@ class Scene(eqx.Module):
 
         ``time_d`` is days from the scene epoch.
         """
-        if jnp.size(wavelength_nm) != 1:
+        if wavelength_nm is not None and jnp.size(wavelength_nm) != 1:
             raise ValueError("need one wavelength; use contrast_cube")
         values = []
         for model, geometry, scale in self._planet_groups(time_d, ephemeris):
@@ -1241,7 +1352,9 @@ class Scene(eqx.Module):
             if values
             else jnp.empty(
                 (0, jnp.size(time_d)),
-                dtype=jnp.result_type(jnp.asarray(wavelength_nm), self.dist_pc),
+                dtype=self.dist_pc.dtype
+                if wavelength_nm is None
+                else jnp.result_type(jnp.asarray(wavelength_nm), self.dist_pc),
             )
         )
         return (
@@ -1308,32 +1421,60 @@ class Scene(eqx.Module):
             models = (*models, self.field_galaxies.spectrum)
         return spectral_breaks(*models)
 
-    def spectral_tables(self) -> tuple:
-        """Return the tabulated sources a band rule needs operators for, on the host.
+    def spectral_reads(self) -> tuple[SpectralRead, ...]:
+        """Enumerate the static tables used to build the science rules.
 
-        Pass them to ``optixstuff.spectral.Resolution.build`` with the rule:
-        the star when it is a table, one product per planet group whose model
-        declares knots (its table times the star's, on the union of their knots), and
-        the local zodi when it is a table. Each digest is checked against its
-        concrete knots, so a knot grid replaced after construction is refused
-        here with the remedy.
+        A tabulated planet reads its product with the live star. A smooth
+        star supplies no cached values, so it contributes no read of its own.
 
         Returns:
-            The ``SpectralTable`` objects, in scene order.
+            Scene-relative paths and their tables, in scene order. Owners
+            sharing one grid retain distinct paths.
         """
-        tables = []
+        reads = []
         if is_table(self.star):
-            tables.append(self.star)
-        for planet in self.planets:
-            if planet.physical_model._tabulated:
-                tables.append(ProductTable(planet.physical_model, self.star))
-        if self.local_zodi is not None and is_table(self.local_zodi):
-            tables.append(self.local_zodi)
-        if self.field_sources is not None and is_table(self.field_sources.spectrum):
-            tables.append(self.field_sources.spectrum)
-        if self.field_galaxies is not None and is_table(self.field_galaxies.spectrum):
-            tables.append(self.field_galaxies.spectrum)
-        return tuple(tables)
+            reads.append(SpectralRead("star", self.star))
+        for i, planet in enumerate(self.planets):
+            model = planet.physical_model
+            if model._tabulated:
+                reads.append(
+                    SpectralRead(
+                        f"planets[{i}].physical_model", ProductTable(model, self.star)
+                    )
+                )
+        if is_table(self.local_zodi):
+            reads.append(SpectralRead("local_zodi", self.local_zodi))
+        for name in ("field_sources", "field_galaxies"):
+            field = getattr(self, name)
+            if field is not None and is_table(field.spectrum):
+                reads.append(SpectralRead(f"{name}.spectrum", field.spectrum))
+        return tuple(reads)
+
+    def spectral_tables(self) -> tuple[SpectralTable, ...]:  # noqa: DOC201, RUF100
+        """Return the tables from ``Scene.spectral_reads()``."""
+        return tuple(read.table for read in self.spectral_reads())
+
+    def resolution(self, science: Quadrature) -> Resolution:
+        """Build science and stellar calibration rules on the host.
+
+        Args:
+            science: Full science quadrature, including all bands.
+
+        Returns:
+            A resolution for every science table, with one additional
+            star-only quadrature per distinct disk calibration band when
+            the star is tabulated.
+        """
+        main = Resolution.build(science, *self.spectral_tables())
+        if not is_table(self.star):
+            return main
+        return Resolution.merge(
+            main,
+            *(
+                Resolution.build(Quadrature.build((band,)), self.star)
+                for band in self.calibration_bands()
+            ),
+        )
 
     def sources(
         self,
@@ -1349,9 +1490,9 @@ class Scene(eqx.Module):
         through their own node methods: summed with the rule's weights and a
         response at the nodes, each gives the band integral of the source
         times the response, exact in a tabulated spectrum and to the rule's
-        degree in the response. Build the rule and the resolution on the host,
-        ``Resolution.build(quadrature, *scene.spectral_tables())``; a tabulated
-        source without a rule raises at trace time. Times are days from the
+        degree in the response. Build the resolution on the host with
+        ``scene.resolution(quadrature)``. A tabulated source without a rule
+        raises at trace time. Times are days from the
         scene epoch. Batch axes B prefix the outputs; times are ``(T,)`` or
         ``B + (T,)``.
 
@@ -1467,10 +1608,8 @@ class Scene(eqx.Module):
         """Return the calibration band of each bolometric-rule disk, on the host.
 
         A disk under the default band rule does not read the star to calibrate
-        and contributes nothing. Build one quadrature per band
-        (``Quadrature.build((band,))``) and pass them to ``Resolution.build``
-        with the exposure's, so :meth:`sources` can reduce a tabulated star over
-        each; a smooth star needs none.
+        and contributes nothing. :meth:`resolution` builds a separate rule
+        for the tabulated star in each of these bands.
 
         Returns:
             Each distinct ``optixstuff.spectral.Band``, in scene order.
@@ -1522,9 +1661,8 @@ class Scene(eqx.Module):
     ) -> Array:
         """Ratio of integrated planet and star photons, shape ``(W, K_total, T)``.
 
-        Build the quadrature and the resolution on the host:
-        ``Resolution.build(quadrature, *scene.spectral_tables())``. The sources
-        are read once through :meth:`sources`, so a tabulated star or planet is
+        Build the resolution on the host with ``scene.resolution(quadrature)``.
+        The sources are read once, so a tabulated star or planet is
         integrated exactly without declaring its knots as breaks, and every
         band must lie inside every source table: ``Resolution.build`` refuses a
         band that leaves one, naming the table and its end. A scene with no
@@ -1541,7 +1679,7 @@ class Scene(eqx.Module):
                 weights.
             time_d: Observation times, days from the scene epoch, shape ``(T,)``.
             resolution: Operators for the scene's tables on ``quadrature``, from
-                ``Resolution.build(quadrature, *scene.spectral_tables())``.
+                ``scene.resolution(quadrature)``.
             transmission: Optional photon-counting response evaluated on the
                 ``(W, Q)`` node wavelengths [nm]; it must broadcast to that
                 shape.
@@ -1592,31 +1730,58 @@ class Scene(eqx.Module):
         return self._photometry(wavelength_nm, time_d, ephemeris, flux=True)
 
     @_batch_method
-    def alpha_dMag(
-        self, time_d: Array, *, wavelength_nm: float = 600.0, ephemeris=None
-    ) -> tuple[Array, Array]:
-        """Per-planet separation + dMag at wavelength_nm (default 600 nm).
-
-        ``time_d`` is days from the scene epoch.
-
-        Each result has shape ``(K_total, T)``; wavelength_nm is scalar.
+    def separation_contrast(
+        self,
+        time_d: Array,
+        *,
+        wavelength_nm: ArrayLike | None = None,
+        ephemeris=None,
+        albedo_area_AU2: ArrayLike | None = None,
+    ) -> tuple[Array, Array, Array]:
+        """Read projected separation and monochromatic contrast in scene order.
 
         Args:
-            time_d: Observation times, days from the scene epoch, shape ``(T,)``.
-            wavelength_nm: Wavelength at which the contrast is taken [nm].
-            ephemeris: Optional ephemeris from :meth:`ephemeris` solved at these
-                dates; None solves it here.
+            time_d: Observation times in days from the scene epoch, shape (T,).
+                A single date retains its time axis.
+            wavelength_nm: One wavelength in nm. Optional for gray Lambertian
+                reflectors or an explicit area.
+            ephemeris: Optional scene ephemeris solved at these times.
+            albedo_area_AU2: Optional Lambertian albedo times radius squared
+                in AU squared per planet, shape (K,). Replaces the physical
+                models and radii while retaining each planet's flux scale.
 
         Returns:
-            A tuple of the star-planet angular separation [arcsec] and the
-            planet-star magnitude difference dMag, each of shape ``(K_total, T)``.
+            Separation in arcseconds, linear planet-to-star flux ratio and
+            validity, each (K, T). A dark planet and a padded slot both have
+            zero contrast. Only the dark planet is valid.
         """
+        if (
+            wavelength_nm is None
+            and albedo_area_AU2 is None
+            and any(
+                not isinstance(p.physical_model, LambertianPhysicalModel)
+                for p in self.planets
+            )
+        ):
+            raise ValueError("supply wavelength_nm for a wavelength-dependent model")
         eph = self.ephemeris(time_d) if ephemeris is None else ephemeris
-        alpha = eph.separation_arcsec(eph.scene_planet_indices, 0)
-        contrast = self.contrasts(wavelength_nm, time_d, ephemeris=eph)
-        safe = jnp.where(self.valid[:, None], contrast, jnp.ones_like(contrast))
-        dMag = contrast_to_delta_mag(safe + jnp.finfo(contrast.dtype).tiny)
-        return alpha, dMag
+        if albedo_area_AU2 is None:
+            eph = _time_axis(eph)
+            separation = eph.separation_arcsec(eph.scene_planet_indices, 0)
+            contrast = self.contrasts(wavelength_nm, time_d, ephemeris=eph)
+        else:
+            separation, contrast, _ = lambertian_from_area(eph, albedo_area_AU2)
+            if self.planets:
+                scale = jnp.concatenate([p.flux_scale for p in self.planets])
+                contrast = (
+                    jnp.where(self.valid[:, None], contrast, jnp.zeros_like(contrast))
+                    * scale[:, None]
+                )
+        return (
+            separation,
+            contrast,
+            jnp.broadcast_to(self.valid[:, None], contrast.shape),
+        )
 
     def __repr__(self) -> str:
         """Tree-shaped summary: star + planets + disk + midplane geometry.

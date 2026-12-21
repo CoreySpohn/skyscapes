@@ -89,8 +89,8 @@ class SumPhysicalModel(AbstractPhysicalModel):
 
         Args:
             quadrature: Band rule from ``optixstuff.spectral.Quadrature.build``.
-            resolution: ``optixstuff.spectral.Resolution`` built for the rule
-                and ``Scene.spectral_tables()``.
+            resolution: ``optixstuff.spectral.Resolution`` from
+                ``scene.resolution(quadrature)``.
             time_d: Observation times in days from the scene epoch, shape ``(T,)``.
             phase_angle_rad: Phase angle [rad], shape ``(K, T)``.
             star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.

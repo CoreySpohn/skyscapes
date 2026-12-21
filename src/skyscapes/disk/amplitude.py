@@ -9,7 +9,7 @@ from hwoutils.constants import JOHNSON_V_VEGA_ZERO_POINT_JY, arcsec2rad, pc2AU
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2, mag_to_flux_jy
 from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import like
-from optixstuff.spectral import Band, same_wavelength
+from optixstuff.spectral import Band, gauss_legendre_cells, same_wavelength
 from zodi import AbstractDustAmplitude, DensityDust, SurfaceBrightnessDust
 
 from skyscapes.habitable_zone import eeid_AU
@@ -171,7 +171,7 @@ def _reference_response(
     """
     star = star if weight_star is None else weight_star
     breaks = profile.spectral_breaks_nm()
-    if band is None or breaks.size == 0:
+    if band is None or band.width_nm == 0 or breaks.size == 0:
         return profile._face_on_reference_integral(wave, radius)
     if not star.smooth_spectrum:
         knots = np.asarray(star.spectral_breaks_nm(), dtype=np.float64)
@@ -187,10 +187,9 @@ def _reference_response(
     # Eight points on every cell between the breaks inside the band.
     inner = np.unique(breaks[(breaks > band.low_nm) & (breaks < band.high_nm)])
     edges = np.concatenate([[band.low_nm], inner, [band.high_nm]])
-    x, w = np.polynomial.legendre.leggauss(_BAND_POINTS)
-    widths = np.diff(edges)[:, None]
-    nodes = like((edges[:-1, None] + widths * (x + 1) / 2).ravel(), wave)
-    weights = like((widths * w / 2).ravel(), wave)
+    nodes_nm, weights_nm = gauss_legendre_cells(edges, _BAND_POINTS)
+    nodes = like(nodes_nm, wave)
+    weights = like(weights_nm, wave)
     response = profile._face_on_reference_integral(nodes, radius)
     flux = star.photon_flux_density(nodes, time_d, dist_pc=dist_pc)
     weights = weights * flux.reshape(nodes.shape)

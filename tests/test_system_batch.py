@@ -190,7 +190,9 @@ def _read(system, times, ephemeris=None, resolution=None):
     return dict(
         positions=system.positions(times, **options),
         position_angles=system.position_angles(times, **options),
-        alpha_dMag=jnp.stack(system.alpha_dMag(times, **options), axis=-3),
+        separation_contrast=jnp.stack(
+            system.separation_contrast(times, wavelength_nm=600.0, **options), axis=-3
+        ),
         contrasts=system.contrasts(jnp.asarray(600.0), times, **options),
         band_contrasts=system.band_contrasts(
             jax.tree.map(lambda x: x.astype(times.dtype), _RULE),
@@ -250,6 +252,7 @@ def test_parity_and_padding(count):
         np.testing.assert_allclose(a[name], reused[name], rtol=1e-14, atol=1e-14)
     for name in ("contrasts", "band_contrasts", "planet_flux_densities"):
         np.testing.assert_array_equal(a[name][..., count:, :], 0.0)
+    np.testing.assert_array_equal(a["separation_contrast"][..., 1:, count:, :], 0.0)
     for x in jax.tree.leaves(a):
         assert np.all(np.isfinite(x))
     np.testing.assert_array_equal(small.planet_mass_Msun[..., count:], 0.0)
@@ -260,7 +263,7 @@ def test_masked_gradients():
     """Fails if padded mass/orbit/model leaves influence a masked sum.
 
     Zero derivatives follow exact mask algebra; finite real derivatives must
-    survive at circular, face-on padding, including geometry and dMag.
+    survive at circular, face-on padding, including geometry and contrast.
     """
     batch = Scene.from_scenes([_scene(1)], capacity=3)
     times = jnp.array([17.0, 230.0])

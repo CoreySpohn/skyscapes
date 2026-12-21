@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.constants import Mearth2kg, Msun2kg
+from hwoutils.conversions import contrast_to_delta_mag
 from hwoutils.epoch import Epoch
 from hwoutils.testing import ulps
 from hypothesis import given, settings
@@ -269,7 +270,9 @@ def test_system_contrast_and_magnitude_forward_physical_time():
         rtol=float(ulps(2, 1.0)),
         atol=0,
     )
-    _, magnitude = system.alpha_dMag(times, wavelength_nm=550.0)
+    _, contrast, valid = system.separation_contrast(times, wavelength_nm=550.0)
+    assert np.all(valid)
+    magnitude = contrast_to_delta_mag(contrast)
     np.testing.assert_allclose(
         magnitude, [[25.0, 20.0]], rtol=float(ulps(4, 1.0)), atol=0
     )

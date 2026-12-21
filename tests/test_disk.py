@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from hwoutils.constants import arcsec2rad, h
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
+from hwoutils.kernels import not_a_knot_operator
 from hwoutils.leaves import as_float_leaf
 from hwoutils.map_coordinates import map_coordinates
 from hwoutils.numerics import eps
@@ -632,12 +633,10 @@ def test_exovista_disk_spline_operator_is_the_interpax_spline():
     five-term dot product. Allow two operations per knot at the largest
     coefficient, including coefficients that cancel to zero.
     """
-    from skyscapes.disk.exovista import _spline_operator
-
     disk = _live_disk()
-    operator = _spline_operator(disk.knots)
+    operator = not_a_knot_operator(disk.knots)
     assert operator.shape == (4, 4, 5)
-    derived = jnp.einsum("kjm,myx->kjyx", operator, disk.contrast_cube)
+    derived = jnp.einsum("jkm,myx->kjyx", operator, disk.contrast_cube)
     stored = interpax.CubicSpline(disk.wavelengths_nm, disk.contrast_cube, axis=0).c
     np.testing.assert_allclose(
         derived,

@@ -1,22 +1,11 @@
 """Uniform cubic B-splines on static, evenly spaced breakpoints."""
 
+import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import HostGrid
+from hwoutils.kernels import cardinal_cubic_stencil
 from hwoutils.numerics import is_uniform
 from jaxtyping import Array
-
-
-def as_host_grid(values) -> HostGrid:
-    """Return a ``HostGrid`` unchanged, or build one from concrete values.
-
-    Args:
-        values: A ``HostGrid`` or a concrete 1-D array-like.
-
-    Returns:
-        The static host grid.
-    """
-    return values if isinstance(values, HostGrid) else HostGrid(values)
 
 
 def check_uniform_breakpoints(coordinates, what: str) -> None:
@@ -39,6 +28,7 @@ def check_uniform_breakpoints(coordinates, what: str) -> None:
         raise ValueError(f"{what} must be evenly spaced")
 
 
+@jax.jit
 def cardinal_cubic(s: Array, coefficients: Array) -> Array:
     """Sum of cardinal cubic B-splines at ``s``, in units of the breakpoint spacing.
 
@@ -46,9 +36,8 @@ def cardinal_cubic(s: Array, coefficients: Array) -> Array:
     coefficient ``k`` multiplies the cubic B-spline supported on
     ``[k - 3, k + 1]``: every basis function that is nonzero inside ``[0, M]``,
     which sum to one there. ``s`` is clipped to ``[0, M]``, so the spline is
-    continued as a constant outside its breakpoints; the interval index is
-    clipped too, so ``s`` that rounds onto the last breakpoint reads the last
-    interval.
+    continued as a constant outside its breakpoints. At the final
+    breakpoint only the three rightmost coefficients contribute.
 
     Args:
         s: Spline coordinate in breakpoint spacings from the first breakpoint,
@@ -59,19 +48,12 @@ def cardinal_cubic(s: Array, coefficients: Array) -> Array:
         Spline values, the shape of ``s``.
     """
     intervals = coefficients.shape[-1] - 3
-    zero = jnp.zeros_like(s)
-    s = jnp.clip(s, zero, zero + intervals)
-    index = jnp.clip(jnp.floor(s), zero, zero + (intervals - 1))
-    t = s - index
-    index = index.astype(np.int32)
-    u = 1.0 - t
-    basis = (
-        u * u * u / 6.0,
-        (3.0 * t * t * t - 6.0 * t * t + 4.0) / 6.0,
-        (-3.0 * t * t * t + 3.0 * t * t + 3.0 * t + 1.0) / 6.0,
-        t * t * t / 6.0,
-    )
-    return sum(coefficients[index + k] * basis[k] for k in range(4))
+    coordinate = jnp.clip(s, 0, intervals)
+    index, weights = cardinal_cubic_stencil(coordinate)
+    # At the right endpoint the first three taps shift by one and the
+    # outer tap vanishes. Keep the gather inside the coefficient array.
+    taps = index[..., None] + jnp.arange(4, dtype=jnp.int32)
+    return jnp.sum(weights * coefficients[jnp.minimum(taps, intervals + 2)], axis=-1)
 
 
 def cardinal_cubic_values(s: float, n_coefficients: int) -> np.ndarray:
@@ -86,16 +68,10 @@ def cardinal_cubic_values(s: float, n_coefficients: int) -> np.ndarray:
         Float64 array of the basis values, shape ``(n_coefficients,)``.
     """
     intervals = n_coefficients - 3
-    s = min(max(float(s), 0.0), float(intervals))
-    index = min(int(np.floor(s)), intervals - 1)
-    t = s - index
+    index, weights = cardinal_cubic_stencil(np.clip(float(s), 0, intervals), xp=np)
     values = np.zeros(n_coefficients)
-    values[index : index + 4] = (
-        (1.0 - t) ** 3 / 6.0,
-        (3.0 * t**3 - 6.0 * t**2 + 4.0) / 6.0,
-        (-3.0 * t**3 + 3.0 * t**2 + 3.0 * t + 1.0) / 6.0,
-        t**3 / 6.0,
-    )
+    count = min(4, n_coefficients - index)
+    values[index : index + count] = weights[:count]
     return values
 
 

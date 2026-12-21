@@ -27,7 +27,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 from hwoutils.constants import Mearth2kg, Msun2kg, Rsun2m
-from optixstuff.spectral import Band, Quadrature, Resolution
+from optixstuff.spectral import Band, Quadrature
 
 from skyscapes import Scene
 from skyscapes.io import from_phoenix
@@ -157,7 +157,7 @@ scene = Scene.from_classical(
 
 rule = Quadrature.build([Band(500.0, 600.0)])  # four nodes, no star knots
 print(rule)
-resolution = Resolution.build(rule, *scene.spectral_tables())
+resolution = scene.resolution(rule)
 sources = scene.sources(rule, resolution, jnp.zeros(1))
 star_band = rule.integrate(sources.star)  # (bands, times), exact in the table
 planet_band = rule.integrate(sources.planets)  # (bands, planets, times)
@@ -181,10 +181,12 @@ traced program find the operator built for them.
 
 ### What each source reduces
 
-`Scene.spectral_tables()` lists the sources that need an operator: the star
-when it is a `Star`, each planet group whose physical model declares knots, and
-a `PrecomputedZodi`. `Resolution.build` builds one operator per pair of a band
-rule and a knot grid; stars that share a grid (all PHOENIX models) share it.
+`Scene.spectral_reads()` pairs each table with its path in the scene.
+The list includes the tabulated star, each planet group with a tabulated
+physical model, and any tabulated local zodi, field source or galaxy spectra.
+A smooth star contributes no cached values, even when a planet has a table.
+`Scene.resolution(rule)` builds one operator per grid on the science rule.
+Only a tabulated star gets extra operators for disk calibration bands.
 Each source then has its own node method:
 
 - `Star`, through `node_flux_density`: the table reduced by its operator. A smooth

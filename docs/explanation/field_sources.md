@@ -150,7 +150,10 @@ the equation that adds them. The observer is an argument, never part of the scen
 because the scene describes the sky and where it is seen from belongs to the
 observatory. It is any `orbix.observatory.AbstractObserver`:
 `L2HaloObserver.from_default()` for a telescope at L2, `GeocentricObserver()` for data
-taken from the Earth.
+taken from the Earth. A scene with field points or galaxies declares
+`scene.requires_observer`. Call `scene.check_epochs(times, observer)` with
+concrete dates before tracing the field tracks. It checks coverage relative
+to the scene epoch.
 
 ```{code-cell} ipython3
 observer = L2HaloObserver.from_default()
@@ -198,6 +201,7 @@ def one_source_scene(pm_mas_per_yr, parallax_mas, *, planet_mass=0.0, a_AU=1.0):
 
 def displacement_mas(scene, times):
     """Track of the first source, relative to its first position, in mas."""
+    scene.check_epochs(times, observer)
     offsets = scene.field_offsets(times, observer)[:, 0]
     return (offsets - offsets[:, :1]) * 1e3
 
@@ -298,6 +302,7 @@ above, with two background stars and a galaxy, over two years.
 
 ```{code-cell} ipython3
 times = jnp.linspace(0.0, 2 * 365.25, 60)
+scene.check_epochs(times, observer)
 star_offsets = scene.field_offsets(times, observer)
 galaxy_offsets = scene.field_galaxy_offsets(times, observer)
 print(star_offsets.shape, galaxy_offsets.shape)

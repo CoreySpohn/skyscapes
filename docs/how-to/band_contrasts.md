@@ -21,7 +21,7 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
-from optixstuff.spectral import Band, Quadrature, Resolution, Transmission
+from optixstuff.spectral import Band, Quadrature, Transmission
 
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import Planet, Scene, Star
@@ -91,7 +91,7 @@ the rule. It is built once on the host from the scene's spectral tables, and the
 used inside traced code.
 
 ```{code-cell} ipython3
-resolution = Resolution.build(rule, *scene.spectral_tables())
+resolution = scene.resolution(rule)
 times = jnp.linspace(0.0, 60.0, 4)
 band = scene.band_contrasts(rule, times, resolution=resolution, transmission=response)
 print(band.shape)
@@ -155,7 +155,7 @@ tilted = Scene.from_classical(
     w_rad=0.0,
     M0_rad=0.3,
 )
-tilted_resolution = Resolution.build(rule, *tilted.spectral_tables())
+tilted_resolution = tilted.resolution(rule)
 tilted_band = tilted.band_contrasts(rule, dense, resolution=tilted_resolution, transmission=response)
 
 fig, ax = plt.subplots(figsize=(6.4, 3.2), layout="constrained")

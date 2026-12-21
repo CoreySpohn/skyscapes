@@ -19,7 +19,6 @@ from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 
 from ._bspline import (
-    as_host_grid,
     cardinal_cubic,
     cardinal_cubic_values,
     check_uniform_breakpoints,
@@ -109,7 +108,7 @@ class LogSplinePhase(AbstractPhaseFunction):
         contrasts: Coefficient contrasts, shape ``(len(mu_knots) + 1,)``.
     """
 
-    mu_knots: HostGrid = eqx.field(static=True, converter=as_host_grid)
+    mu_knots: HostGrid = eqx.field(static=True, converter=HostGrid)
     contrasts: Array = eqx.field(converter=as_float_leaf)
 
     def __check_init__(self):

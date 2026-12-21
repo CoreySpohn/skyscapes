@@ -7,21 +7,23 @@ program (``optixstuff.spectral.Resolution``) and no fit can move a knot. A
 planet whose spectrum is tabulated is integrated as the product of its own
 table and the host star's, on the union of the two sets of knots;
 :class:`ProductTable` names that product to ``Resolution.build``, and
-:func:`product_rule` finds its operator again from the two static digests.
+``Resolution.product_rule`` finds its operator again from the two static digests.
 """
 
 from __future__ import annotations
 
 import functools
 
+import equinox as eqx
 import numpy as np
 from hwoutils.conversions import wavenumber_cm_to_nm
 from hwoutils.leaves import HostGrid
+from hwoutils.provenance import stamp_tree
 from optixstuff.spectral import (
     Knots,
     ProductEdges,
+    ProductKey,
     SpectralTable,
-    digest_knots,
     same_wavelength,
 )
 
@@ -33,18 +35,6 @@ between knots. A smooth factor (a Planck spectrum, a phase-free gray albedo) is
 not a polynomial; counting it as a cubic puts enough points on cells as narrow
 as a tabulated grid's for its error to sit at round-off.
 """
-
-
-def as_host_grid(values) -> HostGrid:
-    """Return a ``HostGrid`` unchanged, or build one from concrete values.
-
-    Args:
-        values: A ``HostGrid`` or a concrete 1-D array-like.
-
-    Returns:
-        The ``HostGrid``.
-    """
-    return values if isinstance(values, HostGrid) else HostGrid(values)
 
 
 # Keyed by the grid's digest; an entry is one knot array, about 14 MB per grid at
@@ -93,36 +83,45 @@ def is_table(source) -> bool:
     )
 
 
-def _star_part(star) -> tuple[str, int]:
-    """Digest and degree that name the star's factor in a product."""
-    if not is_table(star):
-        return "smooth", SMOOTH_DEGREE
-    return star.knot_digest, star.spectral_degree
-
-
-def product_method(model_digest: str, star_digest: str, degree: int) -> str:
-    """Name a planet table times its host star as an interpolation method.
-
-    The name holds both static digests, so it fixes the cell edges without
-    them, and a rule built for the product can be found under a trace.
+def product_key(model, star) -> ProductKey:
+    """Identify the two live spectral factors without merging their grids.
 
     Args:
-        model_digest: Knot digest of the planet's physical model.
-        star_digest: Knot digest of the star, or ``"smooth"``.
-        degree: Declared polynomial degree of the product between knots.
+        model: A tabulated planetary physical model.
+        star: Its host star.
 
     Returns:
-        A method name without a colon, for ``digest_knots``.
+        The factor digests and the combined degree between knots.
     """
-    model = model_digest.replace(":", "=")
-    star = star_digest.replace(":", "=")
-    return f"product {model} {star} degree {degree}"
+    if is_table(star):
+        digest, degree = star.knot_digest, star.spectral_degree
+    else:
+        digest, degree = "smooth", SMOOTH_DEGREE
+    return ProductKey(model.knot_digest, digest, model.spectral_degree + degree)
 
 
-class ProductTable:
+@functools.lru_cache(maxsize=32)
+def _product_grid(key: ProductKey, model: Knots, star: Knots | None):
+    """Cache only static grid facts, including for manually merged resolutions."""
+    edges = model.nm
+    if star is not None:
+        low = max(edges[0], star.nm[0])
+        high = min(edges[-1], star.nm[-1])
+        if low >= high or same_wavelength(low, high):
+            raise ValueError("the planet and star tables share no wavelengths")
+        merged = np.union1d(edges, star.nm)
+        keep = ((merged >= low) | same_wavelength(merged, low)) & (
+            (merged <= high) | same_wavelength(merged, high)
+        )
+        edges = merged[keep]
+    knots = ProductEdges(edges)
+    return knots, stamp_tree((key, knots), coverage="full")
+
+
+class ProductTable(eqx.Module):
     """A tabulated planet spectrum times its host star, on the union of knots.
 
-    Host only: built by ``Scene.spectral_tables`` and read by
+    Host only: built by ``Scene.spectral_reads`` and read by
     ``Resolution.build``. Its cell edges are the raw union of the planet's and
     the star's knots, restricted to the wavelengths both tables cover, with no
     tolerance merge: a star knot within the wavelength tolerance of a planet
@@ -137,14 +136,18 @@ class ProductTable:
     Attributes:
         knots: The cell edges, static ``ProductEdges`` (not ``Knots``: edges
             closer than the tolerance are allowed).
-        knot_digest: Digest of the component tables under
-            :func:`product_method`, which names both component digests.
-        spectral_degree: Declared degree of the product between knots.
+        knot_digest: Digest of the two factors and the exact merged grid.
+        product_key: Static lookup key for the two factors.
     """
 
-    knots: ProductEdges
-    knot_digest: str
-    spectral_degree: int
+    knots: ProductEdges = eqx.field(static=True)
+    knot_digest: str = eqx.field(static=True)
+    product_key: ProductKey = eqx.field(static=True)
+
+    @property
+    def spectral_degree(self) -> int:
+        """Combined polynomial degree between two consecutive knots."""
+        return self.product_key.degree
 
     def __init__(self, model, star):
         """Take the union of the knots of a tabulated model and its host star.
@@ -153,25 +156,10 @@ class ProductTable:
             model: A physical model that declares knots.
             star: The host star.
         """
-        star_digest, star_degree = _star_part(star)
-        edges = model.knots.nm
-        if is_table(star):
-            low = max(edges[0], star.knots.nm[0])
-            high = min(edges[-1], star.knots.nm[-1])
-            if low >= high or same_wavelength(low, high):
-                raise ValueError(
-                    f"the tables of {type(model).__name__} and "
-                    f"{type(star).__name__} share no wavelengths"
-                )
-            merged = np.unique(np.concatenate([edges, star.knots.nm]))
-            keep = ((merged >= low) | same_wavelength(merged, low)) & (
-                (merged <= high) | same_wavelength(merged, high)
-            )
-            edges = merged[keep]
-        self.spectral_degree = model.spectral_degree + star_degree
-        self.knots = ProductEdges(edges)
-        method = product_method(model.knot_digest, star_digest, self.spectral_degree)
-        self.knot_digest = digest_knots(self.knots, method)
+        self.product_key = product_key(model, star)
+        self.knots, self.knot_digest = _product_grid(
+            self.product_key, model.knots, star.knots if is_table(star) else None
+        )
 
     def spectral_breaks_nm(self) -> np.ndarray:
         """Return the cell edges [nm].
@@ -180,42 +168,3 @@ class ProductTable:
             Strictly increasing wavelengths in nm.
         """
         return self.knots.values
-
-
-def product_rule(resolution, quadrature, model, star):
-    """Return the operator of a planet table times its star, under a trace.
-
-    Found from the two static digests: the rule whose knot digest carries
-    :func:`product_method` of them, on this quadrature's layout.
-
-    Args:
-        resolution: The ``Resolution`` built for the scene's tables.
-        quadrature: The band rule whose nodes the values are wanted on.
-        model: A physical model that declares knots.
-        star: The host star.
-
-    Returns:
-        The ``Reduction`` built for the product on this quadrature.
-    """
-    name = type(model).__name__
-    layout = quadrature.layout_digest
-    if layout is None:
-        raise LookupError(
-            "a hand-made quadrature has no piece layout and no rule; build it "
-            "with Quadrature.build"
-        )
-    star_digest, star_degree = _star_part(star)
-    method = product_method(
-        model.knot_digest, star_digest, model.spectral_degree + star_degree
-    )
-    for (rule_layout, digest), rule in zip(
-        resolution.keys, resolution.rules, strict=True
-    ):
-        if rule_layout == layout and digest.rpartition(":")[0] == method:
-            return rule
-    raise LookupError(
-        f"no rule for {name} under {type(star).__name__} on this quadrature: "
-        "build it with Resolution.build(quadrature, *scene.spectral_tables()). "
-        "A band slice has no rule of its own; carry the rows of the full rule's "
-        "values"
-    )

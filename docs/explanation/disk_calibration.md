@@ -210,9 +210,9 @@ spectral line would put the line into the level. The star is averaged instead, w
 
 - A smooth star uses an eight-point Gauss rule.
 - A tabulated `Star` refuses, because its lines are narrower than any affordable
-  rule. The mean comes from `Scene.sources`: build one quadrature per band of
-  `Scene.calibration_bands()` with `Quadrature.build((band,))`, and pass them with the
-  exposure's to `Resolution.build((quadrature, *calibration), *scene.spectral_tables())`.
+  rule. Build the resolution with `scene.resolution(quadrature)`. It gives
+  the star its own rule for each distinct calibration band. A planet table
+  only has to cover the science bands.
 - `Sources.node_star()` then carries the band means, and
   `density_level(..., star=sources.node_star())` reads them.
 

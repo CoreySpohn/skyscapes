@@ -18,6 +18,7 @@ from optixstuff.spectral import Band, Quadrature, Resolution
 from orbix.observatory import (
     GeocentricObserver,
     L2HaloObserver,
+    PrecomputedObserver,
     parallax_factor_AU,
 )
 from orbix.testing import FixedObserver
@@ -25,6 +26,7 @@ from orbix.testing import FixedObserver
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import (
     BlackbodyStar,
+    FieldGalaxies,
     FieldSources,
     FlatStar,
     Planet,
@@ -226,6 +228,14 @@ def test_the_star_reflex_is_subtracted():
 
 def test_field_offsets_refuse_what_they_cannot_place():
     """Fails if a missing proper motion or sky position is silently zero."""
+    scene = _scene(field=_field(), epoch=Epoch(2451546.0))
+    assert scene.requires_observer
+    with pytest.raises(ValueError, match="observer"):
+        scene.check_epochs([0.0])
+    observer = PrecomputedObserver(np.arange(4.0), np.zeros((4, 3)), epoch=J2000)
+    scene.check_epochs([-1.0, 2.0], observer)
+    with pytest.raises(ValueError, match="outside"):
+        scene.check_epochs([0.0, 3.0], observer)
     with pytest.raises(ValueError, match="proper motion"):
         _scene(field=_field(), pm=None).field_offsets(jnp.zeros(1), GEO)
     unplaced = Scene.from_classical(
@@ -279,6 +289,8 @@ def test_the_scene_without_field_sources_has_no_field_values():
     sources = scene.sources(
         rule, Resolution.build(rule, *scene.spectral_tables()), jnp.zeros(1)
     )
+    assert not scene.requires_observer
+    scene.check_epochs([0.0])
     assert scene.field_sources is None and sources.field_sources is None
     with_field = _scene(field=_field())
     assert len(jax.tree.leaves(with_field)) > len(jax.tree.leaves(scene))
@@ -315,7 +327,19 @@ def test_stacked_spectra_match_each_source_read_alone(kind):
     )
     scene = _scene(field=field, star=spectra[0] if kind == "table" else FlatStar(1e6))
     rule = Quadrature.build([Band(450.0, 650.0)])
-    resolution = Resolution.build(rule, *scene.spectral_tables())
+    if kind == "table":
+        shared = _scene(
+            field=field, star=spectra[0], field_galaxies=_galaxies(spectra[1])
+        )
+        assert [read.path for read in shared.spectral_reads()] == [
+            "star",
+            "planets[0].physical_model",
+            "field_sources.spectrum",
+            "field_galaxies.spectrum",
+        ]
+        # The star, field stars and galaxy all use the same grid.
+        assert len(shared.resolution(rule).rules) == 2
+    resolution = scene.resolution(rule)
     times = jnp.zeros(1)
     sources = scene.sources(rule, resolution, times)
     assert sources.field_sources.shape == (*rule.nodes_nm.shape, 4, 1)
@@ -375,9 +399,7 @@ def test_epoch_is_the_scene_epoch_not_the_default():
     )
 
 
-def _galaxies():
-    from skyscapes.scene import FieldGalaxies
-
+def _galaxies(spectrum=None):
     return FieldGalaxies.from_galaxies(
         east_arcsec=[0.5],
         north_arcsec=[0.2],
@@ -386,7 +408,7 @@ def _galaxies():
         sersic_index=1.0,
         axis_ratio=1.0,
         position_angle_deg=0.0,
-        spectra=[FlatStar(1.0)],
+        spectra=[FlatStar(1.0) if spectrum is None else spectrum],
     )
 
 

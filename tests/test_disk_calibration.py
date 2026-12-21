@@ -21,9 +21,18 @@ from hwoutils.constants import c, h, k_B, pc2m
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 from hwoutils.leaves import as_float_leaf
 from hwoutils.numerics import eps
+from hwoutils.testing import ulps
 from numpy.polynomial.legendre import leggauss
 from optixstuff.grids import PixelGrid, SkyOrientation
-from optixstuff.spectral import Band, Quadrature, Resolution
+from optixstuff.spectral import (
+    Band,
+    ProductEdges,
+    ProductKey,
+    Quadrature,
+    Reduction,
+    Resolution,
+    digest_knots,
+)
 from scipy.integrate import quad
 from zodi import DensityDust, Passband, SurfaceBrightnessDust
 
@@ -34,7 +43,7 @@ from skyscapes.disk import (
 )
 from skyscapes.scene import BlackbodyStar, FlatStar, Star
 from tests.test_disk import profile
-from tests.test_scene_sources import DIST_PC, TIMES, _phoenix, _scene
+from tests.test_scene_sources import DIST_PC, TIMES, _phoenix, _scene, _table_planet
 
 V_BAND = Band(506.0, 594.0)
 WIDE_BAND = Band(450.0, 650.0)
@@ -68,8 +77,7 @@ def _scene_with(star, disk):
 def _resolved(scene):
     """The exposure rule beside one calibration rule per calibration band."""
     main = Quadrature.build(MAIN_BANDS, breaks_nm=(520.0,))
-    cals = tuple(Quadrature.build([band]) for band in scene.calibration_bands())
-    return main, Resolution.build((main, *cals), *scene.spectral_tables())
+    return main, scene.resolution(main)
 
 
 def _table_mean(star, band):
@@ -380,3 +388,84 @@ def test_sources_calibration_is_one_traced_program():
     # The mean is linear in the table, so its gradient sums to the band mean
     # over the table's own scale: one unit of every value moves it by one.
     np.testing.assert_allclose(jnp.sum(grad), 1.0, rtol=1e-12)
+
+
+@vv.regression
+def test_parity_scene_resolution():
+    """Fails if calibration reads the planet or a cached string key survives.
+
+    Test-only copy of the old science-plus-star merge and product spelling.
+    The same inputs must give identical reduction arrays and rule order.
+    """
+    star = _phoenix()
+    model = _table_planet(
+        np.array([600.0, 650.0, 700.0]), np.array([1.0, 2.0, 1.0]) * 1e-10
+    )
+    disk = profile("augereau", _dust("bolometric"))
+    scene = _scene(star, (model,), disk=disk)
+    science = Quadrature.build((Band(610.0, 690.0),))
+    calibration = Quadrature.build((V_BAND,))
+    reads = scene.spectral_reads()
+    assert tuple(r.path for r in reads) == ("star", "planets[0].physical_model")
+    product = reads[1].table
+    assert product.product_key == ProductKey(model.knot_digest, star.knot_digest, 2)
+    actual = scene.resolution(science)
+    method = (
+        f"product {model.knot_digest.replace(':', '=')} "
+        f"{star.knot_digest.replace(':', '=')} degree 2"
+    )
+    union = np.union1d(star.knots.nm, model.knots.nm)
+    edges = ProductEdges(union[(union >= 600.0) & (union <= 700.0)])
+    np.testing.assert_array_equal(product.knots.values, edges.values)
+    digest = digest_knots(edges, method)
+    main = Resolution.build(science, star)
+    extra = Resolution.build(calibration, star)
+    old = Resolution(
+        (science, calibration),
+        (main.keys[0], (science.layout_digest, digest), *extra.keys),
+        (
+            main.rules[0],
+            Reduction.build(science, edges, degree=2, knot_digest=digest),
+            *extra.rules,
+        ),
+    )
+    assert [q.digest for q in actual.quadratures] == [q.digest for q in old.quadratures]
+    assert actual.product_rule(science, product.product_key) is actual.rules[1]
+    with pytest.raises(LookupError):
+        actual.product_rule(calibration, product.product_key)
+    for current, previous in zip(actual.rules, old.rules, strict=True):
+        assert current.kind == previous.kind
+        assert current.slots == previous.slots
+        for x, y in zip(
+            jax.tree.leaves(current), jax.tree.leaves(previous), strict=True
+        ):
+            np.testing.assert_array_equal(x, y)
+    with pytest.raises(LookupError, match="no rule for TimeSeriesPhysicalModel"):
+        eqx.filter_eval_shape(scene.sources, science, old, TIMES)
+    smooth = _scene(_LuminousFlat(1.0), (model,), disk=disk)
+    (read,) = smooth.spectral_reads()
+    assert read.path == "planets[0].physical_model"
+    assert read.table.product_key == ProductKey(model.knot_digest, "smooth", 4)
+    assert len(smooth.resolution(science).quadratures) == 1
+    empty = _scene_with(_LuminousFlat(1.0), disk)
+    assert not empty.spectral_reads()
+    assert not empty.resolution(science).keys
+
+
+@vv.regression
+def test_parity_smooth_calibration(precision):
+    """Fails if the smooth calibration integrates instead of taking a mean.
+
+    Test-only copy of the centered eight-point rule. Allow 16 roundings
+    for node conversion, Planck evaluation and summation at the flux scale.
+    """
+    star = _LuminousBlackbody(5000.0, 6.957e8, luminosity_Lsun=0.6)
+    band = Band(451.2, 653.8)
+    x, w = leggauss(8)
+    nodes = precision.type(band.center_nm) + precision.type(
+        band.width_nm / 2
+    ) * x.astype(precision)
+    flux = star.photon_flux_density(jnp.asarray(nodes), 0.0, dist_pc=DIST_PC)
+    expected = np.sum(np.asarray(flux) * (w / 2).astype(precision))
+    actual = star.calibration_flux_density(band, 0.0, dist_pc=DIST_PC)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=float(ulps(16, expected)))

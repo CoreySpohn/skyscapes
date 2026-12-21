@@ -10,14 +10,14 @@ from jaxtyping import Array
 from optixstuff.spectral import Knots
 
 from .._sample_time import SampleOrigin
-from .._tables import as_host_grid, knots_of
+from .._tables import knots_of
 from .base import AbstractPhysicalModel
 
 
 def _wavelength_grid(values) -> HostGrid:
     """The static wavelength grid, refusals naming the field."""
     try:
-        return as_host_grid(values)
+        return HostGrid(values)
     except ValueError as error:
         raise ValueError(f"wavelengths_nm: {error}") from None
 

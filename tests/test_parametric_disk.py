@@ -51,7 +51,9 @@ from skyscapes.disk import (
     thin_disk_scattering_cosine_range,
     zero_magnitude_photon_flux_density,
 )
+from skyscapes.disk._bspline import cardinal_cubic, cardinal_cubic_values
 from skyscapes.disk._los import TAIL_TOLERANCE
+from skyscapes.disk.amplitude import _reference_response
 from skyscapes.scene import FlatStar, Scene, Star
 from skyscapes.scene.star import _NodeStar
 from skyscapes.viz._geometry import disk_axes_sky
@@ -885,6 +887,42 @@ def test_thin_disk_scattering_cosines_span_plus_minus_sin_i(inclination):
     np.testing.assert_allclose([low, high], [mu.min(), mu.max()], atol=tolerance)
 
 
+@vv.regression
+def test_parity_clamped_spline(precision):
+    """Fails if either disk reader shifts a tap or extends the wrong interval.
+
+    Test-only copy of the previous clamped polynomials. Allow 16 roundings
+    at the coefficient scale for reordered cubics and the four-term sum.
+    """
+    coefficients = np.array([0.2, 1.0, -0.7, 2.0, 0.1], dtype=precision)
+    points = np.array([-0.1, 0, 0.1, 0.5, 0.9, 1, 1.7, 2, 2.2], dtype=precision)
+    expected = []
+    for point in points:
+        s = np.clip(float(point), 0.0, 2.0)
+        i = min(int(s), 1)
+        t = s - i
+        basis = np.zeros(5)
+        basis[i : i + 4] = (
+            np.array(
+                [
+                    (1 - t) ** 3,
+                    3 * t**3 - 6 * t**2 + 4,
+                    -3 * t**3 + 3 * t**2 + 3 * t + 1,
+                    t**3,
+                ]
+            )
+            / 6
+        )
+        np.testing.assert_array_max_ulp(
+            cardinal_cubic_values(point, 5), basis, maxulp=16
+        )
+        expected.append(basis @ coefficients)
+    actual = cardinal_cubic(jnp.asarray(points), jnp.asarray(coefficients))
+    np.testing.assert_allclose(
+        actual, expected, rtol=0, atol=float(ulps(16, coefficients.max()))
+    )
+
+
 def test_spline_difference_matrix_annihilates_low_order_weights():
     """Fails if the smoothness penalty misses or adds a polynomial null space.
 
@@ -1007,6 +1045,42 @@ def _band_rule(edges, n_points):
     nodes = (edges[:-1, None] + widths * (x + 1) / 2).ravel()
     weights = (widths * w / 2).ravel() / (edges[-1] - edges[0])
     return nodes, weights
+
+
+@vv.regression
+def test_parity_disk_reference_response():
+    """Fails if the disk loses a stellar break or ignores the stellar weights.
+
+    Test-only copy of the former eight-point cells and weighted response.
+    Allow 16 roundings at the response scale for the two reductions.
+    """
+    star = _kinked_star()
+    disk = _disk(phase=LogPolynomialPhase(jnp.zeros(1)), spectrum=_CHROMATIC)
+    band = Band(506.0, 594.0)
+    nodes, weights = _band_rule(np.array([506.0, 530.0, 550.0, 575.0, 594.0]), 8)
+
+    @eqx.filter_jit
+    def responses(profile, host, wave, widths):
+        radius = jnp.ones_like(wave, shape=())
+        flux = host.photon_flux_density(wave, 0.0, dist_pc=_DIST_PC)
+        weighted = widths * flux.reshape(wave.shape)
+        response = profile._face_on_reference_integral(wave, radius)
+        old = jnp.sum(weighted * response) / jnp.sum(weighted)
+        current = _reference_response(
+            profile,
+            band,
+            jnp.asarray(band.center_nm, dtype=wave.dtype),
+            radius,
+            star=host,
+            dist_pc=_DIST_PC,
+            time_d=0.0,
+        )
+        return old, current
+
+    old, current = responses(
+        disk, star, jnp.asarray(nodes), jnp.asarray(weights * band.width_nm)
+    )
+    np.testing.assert_allclose(current, old, rtol=0, atol=float(ulps(16, old)))
 
 
 @vv.case("disk-brightness", "code-verification")

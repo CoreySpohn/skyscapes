@@ -230,9 +230,11 @@ def test_a_galaxy_centre_moves_exactly_like_a_field_point_source():
         np.asarray(both.field_galaxy_offsets(times, GEO)),
         np.asarray(both.field_offsets(times, GEO)),
     )
-    rest = _scene(
-        galaxies=_galaxies(parallax_mas=[PARALLAX_MAS]), pm=pm
-    ).field_galaxy_offsets(jnp.array([0.0, 365.25]), GEO)
+    host = _scene(galaxies=_galaxies(parallax_mas=[PARALLAX_MAS]), pm=pm)
+    assert host.requires_observer
+    with pytest.raises(ValueError, match="observer"):
+        host.check_epochs(times)
+    rest = host.field_galaxy_offsets(jnp.array([0.0, 365.25]), GEO)
     moved = np.asarray(rest[:, 0, 1] - rest[:, 0, 0])
     np.testing.assert_allclose(
         moved,

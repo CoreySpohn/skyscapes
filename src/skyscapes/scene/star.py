@@ -36,7 +36,7 @@ from hwoutils.leaves import as_float_leaf
 from hwoutils.planck import planck_photon_radiance
 from hwoutils.precision import like
 from jaxtyping import Array
-from optixstuff.spectral import Knots, digest_knots
+from optixstuff.spectral import Knots, digest_knots, gauss_legendre_cells
 
 from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
@@ -257,10 +257,16 @@ class AbstractStar(eqx.Module):
         Returns:
             The band-mean photon flux density, a scalar.
         """
-        x, w = np.polynomial.legendre.leggauss(_CALIBRATION_POINTS)
-        nodes = band.center_nm + 0.5 * band.width_nm * like(x, self.flux_scale)
+        if band.width_nm == 0:
+            nodes_nm, weights = (band.center_nm,), (1.0,)
+        else:
+            nodes_nm, weights_nm = gauss_legendre_cells(
+                (band.low_nm, band.high_nm), _CALIBRATION_POINTS
+            )
+            weights = weights_nm / band.width_nm
+        nodes = like(nodes_nm, self.flux_scale)
         values = self._photon_flux_density(nodes, jnp.asarray(time_d), dist_pc=dist_pc)
-        return jnp.sum(like(w / 2, values) * values)
+        return jnp.sum(like(weights, values) * values)
 
     @abstractmethod
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
@@ -666,8 +672,7 @@ class Star(AbstractStar):
         raise LookupError(
             "a tabulated Star has no point-rule band mean: its lines are "
             "narrower than any affordable rule. Compute the calibration through "
-            "Scene.sources (build the Resolution with the calibration band's "
-            "quadrature from Scene.calibration_bands) and render the disk with "
+            "Scene.sources with scene.resolution(quadrature) and render the disk with "
             "Sources.node_star"
         )
 

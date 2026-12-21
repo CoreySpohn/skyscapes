@@ -161,7 +161,7 @@ def test_star_node_values_integrate_a_phoenix_table_exactly(rule, method):
     """
     star = _phoenix(method, flux_scale=1.7)
     scene = _scene(star, ())
-    resolution = Resolution.build(rule, *scene.spectral_tables())
+    resolution = scene.resolution(rule)
     sources = scene.sources(rule, resolution, TIMES)
     knots = np.asarray(star.wavelengths_nm)
     star_nodes = np.asarray(sources.star)[..., 0]
@@ -218,7 +218,7 @@ def test_tabulated_planet_flux_is_reduced_with_the_star(rule):
         M0_rad=0.3,
     )
     times = jnp.array([0.0, 30.0])
-    resolution = Resolution.build(rule, *scene.spectral_tables())
+    resolution = scene.resolution(rule)
     sources = scene.sources(rule, resolution, times)
     contrasts = scene.band_contrasts(
         rule, times, transmission=_responses, resolution=resolution
@@ -272,7 +272,7 @@ def test_thermal_planet_node_flux_ignores_the_star(rule):
         brighter,
         2 * brighter.star._flux_density_phot,
     )
-    resolution = Resolution.build(rule, *scene.spectral_tables())
+    resolution = scene.resolution(rule)
     flux = np.asarray(scene.sources(rule, resolution, TIMES).planets)[:, :, 0, 0]
     again = np.asarray(brighter.sources(rule, resolution, TIMES).planets)[:, :, 0, 0]
     np.testing.assert_array_equal(flux, again)
@@ -316,7 +316,12 @@ def test_tabulated_source_without_a_rule_is_refused(rule):
             scene.sources(rule, partial, TIMES)
         with pytest.raises(LookupError, match=f"no rule for {missing}"):
             jax.jit(lambda s, r=partial: s.sources(rule, r, TIMES).star)(scene)
-    resolution = Resolution.build(rule, *scene.spectral_tables())
+    resolution = scene.resolution(rule)
+    assert tuple(r.path for r in scene.spectral_reads()) == (
+        "star",
+        "planets[0].physical_model",
+        "local_zodi",
+    )
     radiance = np.asarray(scene.sources(rule, resolution, TIMES).local_zodi)[..., 0]
     for band in range(len(BANDS)):
         x, wx = _cells(band, zodi_nm)
@@ -346,7 +351,7 @@ def test_knots_are_static_and_a_new_grid_has_no_rule(rule):
     """
     star = _phoenix()
     scene = _scene(star, (_table_planet(ALBEDO_NM, ALBEDO * 1e-9),))
-    resolution = Resolution.build(rule, *scene.spectral_tables())
+    resolution = scene.resolution(rule)
 
     def traced_star(wavelengths_nm, flux_density_jy):
         return Star(
@@ -401,7 +406,7 @@ def test_sources_are_one_program_with_table_gradients(rule):
         interpolation_method="linear",
     )
     scene = _scene(star, (_table_planet(ALBEDO_NM, ALBEDO * 1e-9),))
-    resolution = Resolution.build(rule, *scene.spectral_tables())
+    resolution = scene.resolution(rule)
     response = _responses(rule.nodes_nm)
     traces = []
 

@@ -262,7 +262,7 @@ def _scene(star, planet=None, **kwargs):
             "contrasts",
             "contrast_cube",
             "planet_flux_densities",
-            "alpha_dMag",
+            "separation_contrast",
             "sources",
             "band_contrasts",
             "monochrome_band_contrasts",
@@ -343,10 +343,7 @@ def test_scene_forward_closure(promotion, method):
         )
     elif method in {"sources", "band_contrasts", "empty_sources", "calibrated_sources"}:
         rule = Quadrature.build((Band(520.0, 580.0),), order=2)
-        calibration = tuple(
-            Quadrature.build((band,)) for band in scene.calibration_bands()
-        )
-        resolution = Resolution.build((rule, *calibration), *scene.spectral_tables())
+        resolution = scene.resolution(rule)
         if method == "band_contrasts":
             _check(
                 lambda s, t, q, r, e: s.band_contrasts(q, t, resolution=r, ephemeris=e),
@@ -367,6 +364,20 @@ def test_scene_forward_closure(promotion, method):
                 resolution,
                 eph,
             )
+    elif method == "separation_contrast":
+        _assert_closed(
+            lambda s, t, e, a: s.separation_contrast(t, ephemeris=e, albedo_area_AU2=a),
+            (scene, times, eph, jnp.asarray([1e-10])),
+            promotion,
+        )
+        _check(
+            lambda s, w, t, e: s.separation_contrast(t, wavelength_nm=w, ephemeris=e),
+            scene,
+            wave,
+            times,
+            eph,
+            promotion=promotion,
+        )
     elif method in {
         "contrasts",
         "empty_contrasts",

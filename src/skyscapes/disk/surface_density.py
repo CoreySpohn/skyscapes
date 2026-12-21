@@ -19,7 +19,6 @@ from jax.tree_util import GetAttrKey, SequenceKey
 from jaxtyping import Array
 
 from ._bspline import (
-    as_host_grid,
     cardinal_cubic,
     check_uniform_breakpoints,
     difference_matrix,
@@ -139,7 +138,7 @@ class SplineRadialProfile(AbstractSurfaceDensity):
             density in units of the unit profile; they carry its scale.
     """
 
-    knots_AU: HostGrid = eqx.field(static=True, converter=as_host_grid)
+    knots_AU: HostGrid = eqx.field(static=True, converter=HostGrid)
     weights: Array = eqx.field(converter=as_float_leaf)
 
     def __check_init__(self):

@@ -33,7 +33,7 @@ import numpy as np
 from jaxtyping import Array
 from optixstuff.spectral import digest_knots
 
-from .._tables import product_rule
+from .._tables import ProductTable, product_key
 
 
 class AbstractPhysicalModel(eqx.Module):
@@ -153,8 +153,8 @@ class AbstractPhysicalModel(eqx.Module):
 
         Args:
             quadrature: Band rule from ``optixstuff.spectral.Quadrature.build``.
-            resolution: ``optixstuff.spectral.Resolution`` built for the rule
-                and ``Scene.spectral_tables()``.
+            resolution: ``optixstuff.spectral.Resolution`` from
+                ``scene.resolution(quadrature)``.
             time_d: Observation times in days from the scene epoch, shape ``(T,)``.
             phase_angle_rad: Star-planet-observer phase angle [rad], shape ``(K, T)``.
             star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
@@ -175,7 +175,18 @@ class AbstractPhysicalModel(eqx.Module):
             dist_pc=dist_pc,
         )
         if self._tabulated:
-            rule = product_rule(resolution, quadrature, self, star)
+            try:
+                if resolution.product_slots:
+                    rule = resolution.product_rule(quadrature, product_key(self, star))
+                else:
+                    # A manual merge of quadratures, keys and rules loses the
+                    # slot links. Require the full current grid and factor stamp.
+                    rule = resolution.rule(quadrature, ProductTable(self, star))
+            except LookupError as error:
+                raise LookupError(
+                    f"no rule for {type(self).__name__} under {type(star).__name__}: "
+                    f"{error}. Rebuild with scene.resolution(quadrature)"
+                ) from error
             points = quadrature.nodes_nm if rule.kind == "identity" else rule.fine_nm
             return rule.apply(self._flux_at(points, time_d, **geometry))
         nodes = quadrature.nodes_nm
