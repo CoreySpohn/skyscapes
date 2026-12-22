@@ -99,7 +99,7 @@ def test_ayo_exozodi_solar_twin_reduces_to_the_flat_ab_law():
         times_d=jnp.array([0.0]),
         flux_density_jy=jnp.full((3, 1), AB_ZERO_JY * 10 ** (-0.4 * MV_SUN)),
         luminosity_Lsun=1.0,
-        interpolation_method="linear",
+        held="linear",
     )
     zero_ph = AB_ZERO_JY * 1e-26 / (H_PLANCK * np.asarray(waves))
     expected = zero_ph * 3 * 10 ** (-0.4 * 22) / ARCSEC2RAD**2

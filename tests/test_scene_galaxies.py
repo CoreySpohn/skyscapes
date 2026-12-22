@@ -66,6 +66,7 @@ def _scene(*, galaxies=None, field=None, pm=(0.0, 0.0), star=None, epoch=None):
         jnp.array([400.0, 700.0]),
         jnp.array([0.0, 180.0]),
         jnp.full((1, 2, 2), 1e-10),
+        held="linear",
     )
     return Scene.from_classical(
         FlatStar(1e6) if star is None else star,

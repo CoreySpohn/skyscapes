@@ -273,9 +273,11 @@ closed-form sanity checks. Most-used variant in early-stage work.
 
 ### `GridPhysicalModel`
 
-Wraps an externally computed contrast cube as a 2-D `interpax` spline
-over `(wavelength, phase_angle)` per planet. Differentiable through
-the interpolation. `from_exovista` uses this model for legacy files
+Wraps an externally computed contrast cube over `(wavelength, phase_angle)`
+per planet. `held` says what the cube holds along wavelength: `"linear"` for
+points of a curve, `"bins"` for means over bins, with `knots` their edges and one
+row fewer (see [Bring a spectrum](source_models.md#bring-a-spectrum)). Phase is read with
+straight lines. Differentiable through the read. `from_exovista` uses this model for legacy files
 under `planet_spectra="auto"`, or for any supported layout when
 `planet_spectra="phase"` is explicitly selected.
 
@@ -288,6 +290,7 @@ model = GridPhysicalModel(
     knots=np.linspace(400, 1000, 60),  # (n_wl,), static host knots
     phase_angle_deg=jnp.linspace(0, 180, 19),  # (n_phase,)
     contrast_grid=...,  # (K, n_wl, n_phase)
+    held="linear",  # or "bins", with n_wl + 1 edges as knots
 )
 ```
 
@@ -310,6 +313,7 @@ table = GridPhysicalModel(
     knots=np.linspace(400.0, 1000.0, 13),
     phase_angle_deg=jnp.rad2deg(phase_nodes),
     contrast_grid=jnp.tile(nodes[0][None, None, :], (1, 13, 1)),
+    held="linear",
 )
 print(table)
 query = jnp.deg2rad(jnp.array([[37.0, 100.0]]))
@@ -355,6 +359,7 @@ coarse_table = GridPhysicalModel(
     knots=np.linspace(400.0, 1000.0, 13),
     phase_angle_deg=jnp.rad2deg(coarse_nodes),
     contrast_grid=jnp.tile(coarse_values[0][None, None, :], (1, 13, 1)),
+    held="linear",
 )
 coarse_tabulated = coarse_table.contrast_at_time(
     phase_angle_rad=fine[None, :], wavelength_nm=550.0, **fine_args
@@ -391,8 +396,9 @@ the pipeline.
 ### `TimeSeriesPhysicalModel`
 
 Preserves an externally computed contrast history on a
-`(wavelength, days from the scene epoch)` grid for each planet. Linear interpolation
-uses the recorded physical times, including unevenly spaced epochs.
+`(wavelength, days from the scene epoch)` grid for each planet. `held` says what
+the table holds along wavelength, as for `GridPhysicalModel`. Linear interpolation
+in time uses the recorded physical times, including unevenly spaced epochs.
 Two epochs with the same orbital phase can retain different contrasts.
 Phase angle, distance, and radius are accepted for interface
 compatibility but are ignored: their effects are already encoded in
@@ -413,6 +419,7 @@ model = TimeSeriesPhysicalModel(
     times_d=jnp.array([0.0, 1.0]),
     contrast_grid=jnp.array([[[1e-10, 2e-10], [3e-10, 4e-10]]]),
     # contrast_grid shape: (K=1, W=2, T=2)
+    held="linear",
 )
 contrast = model.contrast_at_time(
     phase_angle_rad=jnp.array([[0.4, 0.4]]),

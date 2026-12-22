@@ -130,17 +130,21 @@ def test_from_exovista_positions_runnable(fits_fixture):
         (
             "time",
             [
-                [2.356564187987321e-10, 2.56341309788488e-10, 1.8167898333894579e-10],
-                [5.670880637443406e-12, 1.5466097976366512e-10, 1.3689403177376184e-10],
-                [5.45207491898194e-10, 3.7782533688573034e-10, 2.0653046850982173e-10],
+                [2.3611149146951504e-10, 2.568363299815246e-10, 1.8202982177140115e-10],
+                [5.676157894402012e-12, 1.5480490500596744e-10, 1.3702142198646072e-10],
+                [5.456823326532856e-10, 3.781543966852041e-10, 2.0671034328678672e-10],
             ],
             [
-                [0.00018996762923968123, 0.00020664215787096466, 0.0001464552755384602],
-                [4.571416963254523e-06, 0.00012467549074775237, 0.0001103531777563576],
+                [0.0001899479806119999, 0.00020662078717200715, 0.00014644012809983934],
                 [
-                    0.00043950330403718193,
-                    0.00030457300454933436,
-                    0.00016648858396715383,
+                    4.5663797342779034e-06,
+                    0.00012453811083783074,
+                    0.00011023157850101212,
+                ],
+                [
+                    0.0004389928524784227,
+                    0.0003042192633778597,
+                    0.00016629521940912355,
                 ],
             ],
         ),
@@ -152,7 +156,8 @@ def test_exovista_flux_preserved_with_standard_phase(
     """Preserve imported spectra while exposing the standard phase angle.
 
     The 600 nm contrasts and photon fluxes are recorded outputs for demo
-    planets 0, 2, 4 at FITS epochs 0, 10, 25. Time-indexed spectra must be
+    planets 0, 2, 4 at FITS epochs 0, 10, 25: the values of the file channel
+    that holds 600 nm, since the spectra are means over channels. Time-indexed spectra must be
     unchanged by corrections to the imported orbit. The tolerance allows
     float32 solver tables on any backend.
 

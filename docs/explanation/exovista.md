@@ -46,6 +46,17 @@ records `RSTAR` and `DIST`; a stellar header without a finite positive `RSTAR` a
 finite positive `DIST` is rejected rather than read from `ANGDIAM` at a
 possibly halved size.
 
+### What the numbers are
+
+Each stellar flux and planet contrast of a file is a mean over a spectral channel
+(`generate_scene.py`), weighted by frequency, whose edges are the geometric means of
+neighboring wavelengths. The importer therefore builds the `Star` and the planet tables
+with `held="bins"` and those edges, so their wavelength range reaches half a channel
+beyond the first and last wavelength of the file. A contrast is the ratio of the two
+means, so contrast times star is the mean planet flux in each channel. The disk cube is
+computed at its own wavelengths and is read as points. A file needs at least two
+wavelengths.
+
 ### The stellar spectrum and its units
 
 ExoVista documents the stellar spectral columns as observer flux density in Jy, but the

@@ -28,6 +28,7 @@ def _model(dtype=None):
         wavelengths_nm=jnp.array([500.0, 700.0], dtype=dtype),
         times_d=jnp.array([0.0, 1.0, 4.0], dtype=dtype),
         contrast_grid=jnp.stack([values, 4.0 * values]) * 1e-10,
+        held="linear",
     )
 
 
@@ -80,6 +81,7 @@ def test_subday_offsets_remain_distinct():
         wavelengths_nm=jnp.array([550.0], dtype=jnp.float32),
         times_d=times,
         contrast_grid=jnp.array([[[1e-10, 3e-10]]], dtype=jnp.float32),
+        held="linear",
     )
     result = _evaluate(model, times, 550.0)
     np.testing.assert_allclose(result, [[1e-10, 3e-10]], rtol=2e-7, atol=0)
@@ -92,6 +94,7 @@ def test_single_epoch_is_constant_and_spectral_interpolation_remains_bounded():
         wavelengths_nm=[500.0, 700.0],
         times_d=[0.0],
         contrast_grid=[[[1e-10], [3e-10]]],
+        held="linear",
     )
     result = eqx.filter_jit(_evaluate)(model, jnp.array([-1545.0, 8455.0]), 600.0)
     np.testing.assert_allclose(
@@ -117,6 +120,7 @@ def test_single_wavelength_is_supported_only_at_its_tabulated_wavelength(
         wavelengths_nm=[550.0],
         times_d=times_d,
         contrast_grid=np.full((1, 1, len(times_d)), 1e-10),
+        held="linear",
     )
     np.testing.assert_allclose(
         _evaluate(model, jnp.array(times_d), 550.0),
@@ -158,7 +162,9 @@ def test_default_time_hook_preserves_existing_model_behavior(kind, request):
         model = physical_model.LambertianPhysicalModel(Ag=jnp.array([0.3, 0.5]))
     elif kind == "grid":
         wave, phase, grid = _flat_grid()
-        model = physical_model.GridPhysicalModel(wave, phase, jnp.stack([grid, grid]))
+        model = physical_model.GridPhysicalModel(
+            wave, phase, jnp.stack([grid, grid]), held="linear"
+        )
     elif kind in ("precomputed", "exojax"):
         model = make_physical_model(K=2, n_nu=10, n_layers=2)
         if kind == "precomputed":
@@ -237,6 +243,7 @@ def test_linear_interpolation_preserves_nonnegative_contrast(step):
         wavelengths_nm=[500.0, 700.0],
         times_d=[0.0, 1.0],
         contrast_grid=[[[0.0, 4e-10], [2e-10, 6e-10]]],
+        held="linear",
     )
     value = _evaluate(model, jnp.array([fraction]), 500.0 + 200.0 * fraction)
     np.testing.assert_allclose(
@@ -265,6 +272,7 @@ def test_system_contrast_and_magnitude_forward_physical_time():
         wavelengths_nm=[550.0],
         times_d=[0.0, 1.0],
         contrast_grid=[[[1e-10, 1e-8]]],
+        held="linear",
     )
     planet = Planet(jnp.ones(1), model)
     star = FlatStar(flux_phot_per_nm_m2=1e9)
@@ -322,7 +330,7 @@ def test_invalid_tables_fail_at_construction(field, value, message):
     }
     args[field] = value
     with pytest.raises(ValueError, match=message):
-        physical_model.TimeSeriesPhysicalModel(**args)
+        physical_model.TimeSeriesPhysicalModel(**args, held="linear")
 
 
 def test_phase_only_sum_requires_context():

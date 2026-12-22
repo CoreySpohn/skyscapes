@@ -62,7 +62,8 @@ def test_radiance_contract(kind):
         expected = power / (const.h * const.c / (np.asarray(wave) * 1e-9)) * 1e-3
     else:
         assert kind is PrecomputedZodi
-        model = kind(jnp.array([500.0, 550.0, 600.0, 700.0]), jnp.full(4, fixed_v))
+        wave_nm = jnp.array([500.0, 550.0, 600.0, 700.0])
+        model = kind(wave_nm, jnp.full(4, fixed_v), held="linear")
         expected = np.full(wave.shape, fixed_v)
     actual = model.photon_radiance(wave, FRAME, TIME_D)
     breaks = model.spectral_breaks_nm()
@@ -142,7 +143,7 @@ def test_models_share_table19_colour_at_the_reference_sightline():
         rtol=32 * eps(radiance),
         atol=0,
     )
-    cached = PrecomputedZodi(wave, radiance)
+    cached = PrecomputedZodi(wave, radiance, held="linear")
     np.testing.assert_allclose(
         cached.photon_radiance(wave, FRAME, TIME_D),
         radiance,
@@ -159,7 +160,9 @@ def test_leinert_refuses_an_unplaced_frame_and_the_others_do_not():
     with pytest.raises(ValueError, match="no sky position"):
         eqx.filter_jit(LeinertZodi().photon_radiance)(wave, UNPLACED, TIME_D)
     assert np.all(np.isfinite(AYOZodi().photon_radiance(wave, UNPLACED, TIME_D)))
-    table = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.array([1.0, 2.0]))
+    table = PrecomputedZodi(
+        jnp.array([500.0, 600.0]), jnp.array([1.0, 2.0]), held="linear"
+    )
     assert np.all(np.isfinite(table.photon_radiance(wave, UNPLACED, TIME_D)))
 
 
@@ -192,7 +195,7 @@ def test_radiance_jax(kind):
     allow another 40 operations for that pointing calculation.
     """
     model = (
-        kind(jnp.array([500.0, 700.0]), jnp.array([2e10, 5e10]))
+        kind(jnp.array([500.0, 700.0]), jnp.array([2e10, 5e10]), held="linear")
         if kind is PrecomputedZodi
         else kind()
     )
@@ -228,7 +231,9 @@ def test_precomputed_interpolation_and_support():
     Tolerance basis: exact-algebra for a linear spectrum, y = 2*x - 100.
     Unsupported queries must be NaN, including under JIT.
     """
-    model = PrecomputedZodi(jnp.array([400.0, 600.0]), jnp.array([700.0, 1100.0]))
+    model = PrecomputedZodi(
+        jnp.array([400.0, 600.0]), jnp.array([700.0, 1100.0]), held="linear"
+    )
     wave = jnp.array([[399.0, 400.0, 450.0], [600.0, 601.0, jnp.nan]])
     expected = np.array([[np.nan, 700.0, 800.0], [1100.0, np.nan, np.nan]])
     actual = eqx.filter_jit(model.photon_radiance)(wave, FRAME, TIME_D)
@@ -239,7 +244,10 @@ def test_precomputed_interpolation_and_support():
 def _zodi(kind, flux_scale=1.0):
     if kind is PrecomputedZodi:
         return kind(
-            jnp.array([500.0, 700.0]), jnp.array([1e-3, 2e-3]), flux_scale=flux_scale
+            jnp.array([500.0, 700.0]),
+            jnp.array([1e-3, 2e-3]),
+            flux_scale=flux_scale,
+            held="linear",
         )
     return kind(flux_scale=flux_scale)
 

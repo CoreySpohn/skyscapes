@@ -9,6 +9,12 @@ flux in ``FLAM`` (erg/cm^2/s/Angstrom), the emergent flux at the stellar
 surface. The loader converts both through the header unit strings, so a file
 in other units fails loudly instead of being misread.
 
+What the numbers are. The history cards of the STScI PHOENIX files say that the
+native spectra were resampled with pysynphot onto a log grid so as to conserve
+flux, so each tabulated flux is the mean over a bin around its wavelength. The
+reader builds the ``Star`` with ``held="bins"`` and takes the edges halfway
+between neighboring wavelengths.
+
 Interpolation. Between Teff nodes and between ``logg`` nodes the loader
 interpolates the logarithm of the flux linearly (bilinear in Teff and
 ``logg``). The flux falls exponentially with wavelength on the Wien side and
@@ -28,6 +34,7 @@ from astropy.io import fits
 from hwoutils.constants import Jy, Rsun2m, c, nm2m, pc2m
 from hwoutils.conversions import angular_diameter_arcsec
 
+from .._tables import bin_middles, midpoint_edges
 from ..datasets import PHOENIX_TEFF_K, fetch_phoenix
 from ..scene.star import Star
 
@@ -172,9 +179,8 @@ def from_phoenix(
 
     The surface flux is diluted by ``(radius_m / distance)**2``, the same
     geometric normalization as ``BlackbodyStar``, converted to Jy and handed
-    to ``Star`` with linear wavelength interpolation (cubic splines overshoot
-    across molecular band edges). The angular diameter is ``2 R / d`` and the
-    luminosity is ``4 pi R^2 sigma Teff^4`` in solar units.
+    to ``Star`` as means over bins (module docstring). The angular diameter is
+    ``2 R / d`` and the luminosity is ``4 pi R^2 sigma Teff^4`` in solar units.
 
     Args:
         teff_K: Effective temperature in kelvin.
@@ -183,7 +189,8 @@ def from_phoenix(
         radius_m: Stellar radius in meters.
         mh: Metallicity [M/H] in dex. Only 0.0 is registered.
         wavelength_range_nm: Crop of the model grid in nm, or ``None`` for the
-            full 1.3 nm to 77.6 micron range.
+            full 1.3 nm to 77.6 micron range. The bins whose centres lie in the
+            range are kept, whole.
         fetch: Callable mapping a node Teff in kelvin to a local FITS path.
 
     Returns:
@@ -200,6 +207,7 @@ def from_phoenix(
         dist_pc=dist_pc,
         radius_m=radius_m,
         wavelength_range_nm=wavelength_range_nm,
+        held="bins",
     )
 
 
@@ -213,22 +221,37 @@ def _from_surface_flux(
     dist_pc,
     radius_m,
     wavelength_range_nm,
+    held,
 ):
-    """Dilute an atmosphere surface spectrum and construct its linear Star."""
+    """Dilute an atmosphere surface spectrum and construct its Star.
+
+    ``wavelength_nm`` are the wavelengths of the file: the points of the
+    spectrum, or with ``held="bins"`` the centres of its bins.
+    """
+    keep = np.ones(wavelength_nm.shape, dtype=bool)
     if wavelength_range_nm is not None:
         keep = (wavelength_nm >= wavelength_range_nm[0]) & (
             wavelength_nm <= wavelength_range_nm[1]
         )
-        wavelength_nm, surface_flux = wavelength_nm[keep], surface_flux[keep]
+    knots_nm = np.asarray(wavelength_nm, dtype=np.float64)[keep]
+    surface_flux = surface_flux[keep]
+    wavelength_nm_of_rows = knots_nm
+    if held == "bins":
+        # Edges from the whole grid, so that a crop keeps whole bins.
+        first = int(np.argmax(keep))
+        knots_nm = midpoint_edges(wavelength_nm)[first : first + keep.sum() + 1]
+        wavelength_nm_of_rows = bin_middles(knots_nm)
 
     dilution = (radius_m / (dist_pc * pc2m)) ** 2
     # F_nu = F_lambda lambda^2 / c, with F_lambda converted from per nm to per m.
-    flux_jy = surface_flux / nm2m * (wavelength_nm * nm2m) ** 2 / c * dilution / Jy
+    flux_jy = (
+        surface_flux / nm2m * (wavelength_nm_of_rows * nm2m) ** 2 / c * dilution / Jy
+    )
     return Star(
-        wavelengths_nm=np.asarray(wavelength_nm, dtype=np.float64),
+        wavelengths_nm=knots_nm,
         times_d=jnp.zeros(1),
         flux_density_jy=jnp.asarray(flux_jy)[:, None],
         fixed_diameter_arcsec=angular_diameter_arcsec(radius_m, dist_pc),
         luminosity_Lsun=(radius_m / Rsun2m) ** 2 * (teff_K / _TEFF_SUN_K) ** 4,
-        interpolation_method="linear",
+        held=held,
     )

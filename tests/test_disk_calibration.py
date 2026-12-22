@@ -218,6 +218,7 @@ def test_band_rule_level_does_not_read_the_star():
         times_d=jnp.zeros(1),
         flux_density_jy=1.07 * base.flux_density_jy,
         luminosity_Lsun=base.luminosity_Lsun,
+        held=base.held,
     )
     disk = profile("augereau", _dust("band"))
     unscaled_level = _level(disk, base)
@@ -227,6 +228,7 @@ def test_band_rule_level_does_not_read_the_star():
         times_d=jnp.zeros(1),
         flux_density_jy=jnp.zeros((2, 1)),
         luminosity_Lsun=1.0,
+        held="linear",
     )
     assert _level(disk, zero) == unscaled_level
     # The band rule on a PHOENIX scene needs no calibration quadrature.
@@ -405,11 +407,13 @@ def test_parity_scene_resolution():
     reads = scene.spectral_reads()
     assert tuple(r.path for r in reads) == ("star", "planets[0].physical_model")
     product = reads[1].table
-    assert product.product_key == ProductKey(model.knot_digest, star.knot_digest, 2)
+    # The loader's star holds bins (degree 0); the planet's table holds points.
+    assert (star.spectral_degree, model.spectral_degree) == (0, 1)
+    assert product.product_key == ProductKey(model.knot_digest, star.knot_digest, 1)
     actual = scene.resolution(science)
     method = (
         f"product {model.knot_digest.replace(':', '=')} "
-        f"{star.knot_digest.replace(':', '=')} degree 2"
+        f"{star.knot_digest.replace(':', '=')} degree 1"
     )
     union = np.union1d(star.knots.nm, model.knots.nm)
     edges = ProductEdges(union[(union >= 600.0) & (union <= 700.0)])
@@ -422,7 +426,7 @@ def test_parity_scene_resolution():
         (main.keys[0], (science.layout_digest, digest), *extra.keys),
         (
             main.rules[0],
-            Reduction.build(science, edges, degree=2, knot_digest=digest),
+            Reduction.build(science, edges, degree=1, knot_digest=digest),
             *extra.rules,
         ),
     )

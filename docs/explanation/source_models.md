@@ -116,8 +116,7 @@ scene can swap one for another with `eqx.tree_at`.
 - `BlackbodyStar`: a Planck spectrum from an effective temperature, a stellar radius
   and the distance. A static physical approximation for converting planet contrast to
   flux.
-- `Star`: a tabulated spectral flux, interpolated over wavelength and time with
-  `interpax`. A single epoch is a static spectrum. ExoVista-loaded systems and PHOENIX
+- `Star`: a tabulated spectral flux over wavelength and time. A single epoch is a static spectrum. ExoVista-loaded systems and PHOENIX
   stars (`skyscapes.io.from_phoenix`, see [the PHOENIX how-to](../how-to/phoenix_star.md))
   use this.
 
@@ -181,16 +180,14 @@ plt.show()
 ### The table behind a `Star`
 
 `flux_density_jy` is the observer's disk-integrated spectral flux density, shape
-`(n_wl, n_time)`. `Star` converts this table once to photon density at construction,
-and `photon_flux_density` interpolates that photon table and returns
-photons/s/m$^2$/nm. Direct construction uses cubic interpolation by default; stars
-imported with `from_exovista` use linear interpolation
-(`interpolation_method="linear"`) to avoid overshooting nonnegative samples.
-Multi-epoch tables return NaN outside their time range, while a single-epoch table is
-static at any time and its wavelength range remains bounded. `Star.wavelengths_nm`
-and `Star.wavelength_range_nm` expose the grid. `spectral_breaks_nm()` exposes the table
-breakpoints for every interpolation method, which the
-[band integrals](band_integrals.md) page uses.
+`(n_rows, n_time)`. `Star` converts this table once to photon density at construction,
+and `photon_flux_density` reads that photon table and returns photons/s/m$^2$/nm.
+`held` says what the numbers of the table are and has no default: see
+[Bring a spectrum](#bring-a-spectrum). Multi-epoch tables return NaN outside their time
+range, while a single-epoch table is static at any time and its wavelength range remains
+bounded. `Star.wavelengths_nm` and `Star.wavelength_range_nm` expose the grid, which
+for a table of bins is their edges. `spectral_breaks_nm()` exposes the same grid, which
+the [band integrals](band_integrals.md) page uses.
 
 ```{code-cell} ipython3
 print(phoenix.wavelength_range_nm)
@@ -429,7 +426,8 @@ ph/s/m$^2$/nm/sr (the public method applies `flux_scale` to the private
   brightness varies with ecliptic latitude and solar longitude, which it derives from
   the frame's position and the time. It raises when the scene has no sky position.
 - `PrecomputedZodi`: wraps an externally computed photon-radiance array in
-  per-steradian units (for example from EXOSIMS) for fast lookup. The frame and time
+  per-steradian units (for example from EXOSIMS) for fast lookup. It takes `held`, as
+  in [Bring a spectrum](#bring-a-spectrum). The frame and time
   are accepted but ignored.
 
 ### How much the choice matters
@@ -499,3 +497,75 @@ common `(K, T)` flux and contrast interfaces. Scenes can carry leading batch axe
 
 The next page, [physical models](physical_models.md), describes how a planet's light is
 computed.
+
+(bring-a-spectrum)=
+## Bring a spectrum
+
+A table of a spectrum holds one of two things: points of a curve, or means over
+bins. Radiative transfer codes that give a planet at a resolving power of 70 or
+140 usually give means. The three tables of a spectrum, `Star`,
+`GridPhysicalModel` (the contrast of a planet) and `PrecomputedZodi`, and the
+`TimeSeriesPhysicalModel`, take the word `held`, without a default:
+
+| `held` | A number is | The wavelengths are | Between them |
+| --- | --- | --- | --- |
+| `"linear"` | the value at a wavelength | one for each number | a straight line |
+| `"bins"` | the mean over wavelength of the quantity, in the unit of the table, over one bin | the edges, one more than the numbers | the number, across the bin |
+
+The quantity is the flux density in Jy for `Star`, the contrast for a planet and
+the photon radiance for the local zodi. A star turns a mean in Jy into photons at
+the middle of its bin, so the curve it holds has that mean over wavelength in Jy.
+For a spectrum that goes as `wavelength**n` this differs in photons by about
+`n (width / wavelength)**2 / 12`: 2e-5 for `n = 4` at a resolving power of 140,
+and 10 percent for one bin from 500 to 1000 nm.
+
+Three bins of one width that hold 1, 0.4 and 1 show the difference. A channel on
+the middle bin reads 0.4. The same three numbers taken as points at the middles
+of the bins read 0.55, which is 0.4 plus a quarter of the step of 0.6:
+
+```{code-cell} ipython3
+from optixstuff.spectral import Band, Quadrature, Resolution
+
+from skyscapes.scene import PrecomputedZodi
+
+edges = [700.0, 710.0, 720.0, 730.0]
+channel = Quadrature.build([Band(710.0, 720.0)])
+for name, table in [
+    ("bins", PrecomputedZodi(edges, jnp.array([1.0, 0.4, 1.0]), held="bins")),
+    ("points", PrecomputedZodi([705.0, 715.0, 725.0], jnp.array([1.0, 0.4, 1.0]), held="linear")),
+]:
+    nodes = table.node_radiance(channel, Resolution.build(channel, table), None, 0.0)
+    print(name, float(jnp.sum(channel.weights_nm * nodes) / 10.0))
+```
+
+The mistake hides well. Take an oxygen band made of 60 lines, whose deepest
+channel at a resolving power of 140 is 0.67 deep, read by channels of 140. The
+depth of that channel over the true one, for channels that lie on the bins of the
+table and for channels moved by half a channel:
+
+| The table holds | Table at 140 | at 280 | at 420 |
+| --- | --- | --- | --- |
+| Means, read as points | 0.84, 0.80 | 0.96, 0.94 | 0.99, 1.00 |
+| Means, read as bins | 1.00, 0.80 | 1.00, 1.00 | 1.00, 1.00 |
+| A spectrum smoothed to that resolving power | 0.89, 0.86 | 0.99, 0.97 | 1.00, 0.99 |
+| Points of the line spectrum itself, never averaged | 0.41 to 1.48 | 0.50 to 1.49 | |
+
+The light summed over all channels is right in every case, so nothing looks
+wrong.
+
+1. Say `"bins"` if the numbers are means, and give the edges.
+2. The table needs twice the resolving power of what reads it if it holds bins,
+   and three times if it holds points or was smoothed. Bins that are the channels
+   need no more than that.
+3. Points of a line spectrum that lie farther apart than its lines are wide are no
+   spectrum. Average them first.
+
+A contrast in bins times a star in bins is the product of two means. It is not the
+mean of the product where both have lines inside one bin. Then tabulate the
+planet's light and not its contrast.
+
+The readers say what their files hold. `from_exovista` builds bins: ExoVista
+averages each stellar flux and planet contrast over a channel around the
+wavelength it writes. `from_phoenix` builds bins: the STScI files were resampled
+so as to conserve flux. The Castelli and Kurucz files do not say, so
+`from_castelli_kurucz` takes `held` from you.
