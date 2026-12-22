@@ -362,7 +362,7 @@ class OccurrencePopulation(eqx.Module):
         mean = self.occurrence.total_rate
         capacity = math.ceil(mean + 12 * math.sqrt(mean) + 64)
         count_key, mark_key, plane_key, tilt_key = jax.random.split(key, 4)
-        count = jax.random.poisson(count_key, total)
+        count = jax.random.poisson(count_key, total, method="approximate")
         count = eqx.error_if(
             count,
             count > capacity,
