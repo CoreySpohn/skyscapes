@@ -330,3 +330,11 @@ def test_invalid_tables_fail_at_construction(field, value, message):
     args[field] = value
     with pytest.raises(ValueError, match=message):
         physical_model.TimeSeriesPhysicalModel(**args)
+
+
+def test_phase_only_sum_requires_context():
+    """A phase-only sum still requires the host and epoch adapter."""
+    term = physical_model.LambertianPhysicalModel(jnp.array([0.3]))
+    total = physical_model.SumPhysicalModel((term, term))
+    with pytest.raises(ValueError, match="Use contrast_at_time"):
+        total.contrast(jnp.ones((1, 1)), jnp.ones((1, 1)), 900.0, jnp.ones(1))

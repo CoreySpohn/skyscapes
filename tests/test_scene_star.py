@@ -18,7 +18,13 @@ from hwoutils.conversions import (
 from hwoutils.numerics import roundoff
 from optixstuff.spectral import Band, Knots, Quadrature
 
-from skyscapes.scene import AbstractStar, BlackbodyStar, FlatStar, Star
+from skyscapes.scene import (
+    AbstractStar,
+    BlackbodyStar,
+    FlatStar,
+    PrecomputedZodi,
+    Star,
+)
 
 # Every public star model. The private node star of Scene.sources holds values
 # at band-rule nodes, not a spectrum, and is tested there.
@@ -470,3 +476,36 @@ def test_every_star_declares_whether_its_spectrum_is_apparent():
 
     with pytest.raises(TypeError, match="apparent_spectrum"):
         _Undeclared()
+
+
+@pytest.mark.parametrize("source", ["star", "zodi"])
+def test_integer_tables_interpolate_in_floating_point(source):
+    """Fails if an integer table or wavelength is interpolated in integers.
+
+    Truth: 1 + 2 * (501 - 500.4) / 2 = 1.6. Four roundings at 501 nm cover the
+    interpolation.
+    """
+    knots, values = [500.4, 502.4], jnp.array([1, 3], dtype=jnp.int32)
+    table = (
+        PrecomputedZodi(knots, values)
+        if source == "zodi"
+        else Star(
+            wavelengths_nm=knots,
+            times_d=[0.0],
+            flux_density_jy=values[:, None],
+            interpolation_method="linear",
+        )
+    )
+    read = table.spectral_interpolant()
+    for fn in (read, eqx.filter_jit(read)):
+        actual = fn(values, jnp.int32(501))
+        assert jnp.issubdtype(actual.dtype, jnp.floating)
+        np.testing.assert_allclose(
+            actual, 1.6, rtol=0, atol=float(roundoff(501.0, n_ops=4))
+        )
+
+
+@pytest.mark.parametrize("wavelength_nm", [560.0, 560])
+def test_flat_star_reads_a_python_wavelength(wavelength_nm):
+    """Fails if a plain Python wavelength changes the constant flux density."""
+    assert FlatStar(4.25).photon_flux_density(wavelength_nm, 0.75, dist_pc=10.0) == 4.25

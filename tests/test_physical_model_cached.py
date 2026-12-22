@@ -6,14 +6,19 @@ is deterministic without triggering real ExoJAX downloads.
 
 from __future__ import annotations
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
+from hwoutils.conversions import nm_to_wavenumber_cm, wavenumber_cm_to_nm
+from hwoutils.testing import ulps
 
 from skyscapes.physical_model import (
     AbstractPhysicalModel,
     PrecomputedPhysicalModel,
 )
+from skyscapes.physical_model.lambertian import reflected_contrast
 
 from .test_physical_model_exojax import make_physical_model
 
@@ -305,3 +310,46 @@ def test_project_reflected_lambert_sphere_anchor():
     expected = (6.3781e6 / 1.495978707e11) ** 2 / jnp.pi
     assert out.shape == (1, 1, 1)
     assert jnp.allclose(out[0, 0, 0], expected, rtol=1.0e-5)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("repeated", [False, True])
+def test_a_read_between_close_knots_follows_the_line(repeated, jit):
+    """Fails if knots 6e-7 apart in relative terms are merged or misplaced.
+
+    Truth: linear interpolation by hand halfway between the two close knots, or
+    the shared value at a repeated knot. Eight roundings cover the
+    interpolation and the contrast scaling.
+    """
+    phase, distance, radius = jnp.array([[0.7]]), jnp.array([[1.2]]), jnp.array([1.0])
+    values = np.array([0.2, 0.5, 0.8])
+    if repeated:
+        knots = np.array([17000.0001, 17000.0001, 18000.0002])
+        wave, albedo = 600.00001, values[1]
+    else:
+        knots = np.array([17857.142, 17857.152, 18868.0])
+        wave = float(wavenumber_cm_to_nm((knots[0] + knots[1]) / 2))
+        share = (nm_to_wavenumber_cm(wave) - knots[0]) / (knots[1] - knots[0])
+        albedo = values[0] + share * (values[1] - values[0])
+    model = PrecomputedPhysicalModel(jnp.asarray(values)[None], knots, len(knots))
+    read = eqx.filter_jit(type(model).contrast) if jit else type(model).contrast
+    expected = reflected_contrast(phase, distance, float(albedo) * 2 / 3, radius)
+    np.testing.assert_allclose(
+        read(model, phase, distance, wave, radius),
+        expected,
+        rtol=float(ulps(8, 1.0)),
+        atol=0,
+    )
+
+
+def test_a_scalar_read_accepts_one_wavelength_only():
+    """Accept a singleton array and refuse a multi-wavelength scalar read."""
+    phase, distance = jnp.array([[0.7, 1.3]]), jnp.array([[1.1, 1.2]])
+    wave, radius = jnp.asarray(900.0), jnp.array([1.1])
+    model = PrecomputedPhysicalModel(jnp.array([[0.2, 0.5]]), [8000.0, 14000.0], 2)
+    np.testing.assert_array_equal(
+        model.contrast(phase, distance, wave.reshape(1, 1), radius),
+        model.contrast(phase, distance, wave, radius),
+    )
+    with pytest.raises(TypeError, match="single wavelength"):
+        model.contrast(phase, distance, jnp.stack((wave, wave)), radius)

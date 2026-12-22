@@ -38,6 +38,8 @@ from skyscapes.disk import (
 from skyscapes.scene import FlatStar, Star
 from skyscapes.scene.star import AbstractStar
 
+from .conftest import sky_grid
+
 # Face-on, major axis north; a stored cube or the analytic exozodi ignores it.
 FACE_ON = {"inclination_deg": 0.0, "position_angle_deg": 0.0}
 
@@ -729,3 +731,30 @@ def test_exovista_disk_cube_is_a_live_leaf_with_exact_gradient():
         "interp" in name or name == "wavelengths_nm"
         for name in (f.name for f in dataclasses.fields(disk))
     )
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_a_grid_centre_beside_a_sample_keeps_its_offset(jit):
+    """Fails if a sub-pixel offset of 1.5e-8 pixels is lost before the read.
+
+    Truth: the point read at the offset itself, east and north of the star by
+    2**-26 of a pixel. Thirty-two roundings cover the color and the inverse
+    square law.
+    """
+    centre = 1 + 2**-26
+    grid = replace(sky_grid(2, 2, 0.12), center_x=centre, center_y=centre)
+    offset = (1 - centre) * grid.step
+    disk = AYOExozodi()
+    read = dict(
+        star=FlatStar(4.0), dist_pc=10.0, inclination_deg=10.0, position_angle_deg=10.0
+    )
+
+    def image(disk):
+        return disk.photon_radiance(jnp.asarray(560.0), 10.0, grid=grid, **read).data
+
+    actual = (eqx.filter_jit(image) if jit else image)(disk)[1, 1]
+    expected = disk.photon_radiance_at(
+        jnp.asarray(560.0), 10.0, jnp.asarray(offset), jnp.asarray(offset), **read
+    )
+    assert np.isfinite(actual)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=float(ulps(32, expected)))
