@@ -191,12 +191,16 @@ def test_dust_and_pointing(process):
     reason="reduce stellar and foreground tables and compile all three reads"
 )
 def test_tabulated_light():
-    """A narrow line between nodes must survive a piecewise linear response.
+    """Fails if tabulated lines lose light across breaks or on coarser rules.
 
     Simpson integration per knot interval is exact for the quadratic product.
+    Allow 32 ULPs for the change of basis and the two weighted sums.
     """
-    knots = np.array([495.0, 510.0, 511.0, 512.0, 550.0, 605.0])
-    values = jnp.array([1.0, 1.0, 10.0, 1.0, 2.0, 1.0])
+    knots = np.array(
+        [495, 510, 511, 512, 543, 544, 545, 550, 571, 572, 573, 594, 595, 596, 605],
+        dtype=float,
+    )
+    values = jnp.array([1.0, 1, 10, 1, 2, 8, 2, 2, 1, 16, 1, 1, 5, 1, 1])
     star = Star(
         wavelengths_nm=knots,
         times_d=jnp.zeros(1),
@@ -206,7 +210,7 @@ def test_tabulated_light():
     disk = AYOExozodi(inner_radius_AU=0.1)
     base = place(orbit([True], 0.8), 120.0, -20.0, disk, PrecomputedZodi(knots, values))
     sky = eqx.tree_at(lambda s: s.star, base, star)
-    rule = BandRule.from_band(RULE.band, order=2, breaks_nm=(550.0,))
+    rule = BandRule.from_band(RULE.band, order=2, breaks_nm=(520.0, 550.0, 580.0))
     grid = PixelGrid.regular((1, 1), 0.04, "arcsec")
 
     def read(scene, rule):
@@ -228,12 +232,24 @@ def test_tabulated_light():
     foreground = (weights * response(x)) @ np.interp(x, knots, values)
     smooth, cells, _ = read(base, rule)
     w = rule.weights_nm * response(rule.nodes_nm)
-    for flux, dust, zodi in (
-        read(sky, rule),
-        eqx.filter_jit(lambda s: read(s, rule))(sky),
-    ):
+    full = read(sky, rule)
+    for flux, dust, zodi in (full, eqx.filter_jit(lambda s: read(s, rule))(sky)):
         np.testing.assert_allclose(flux @ w, truth * smooth[:, 0] / 1e6, rtol=1e-12)
         np.testing.assert_allclose(dust @ w, truth * cells[0] / 1e6, rtol=1e-12)
         np.testing.assert_allclose(zodi @ w, foreground, rtol=1e-12)
     with pytest.raises(ValueError, match="fixed BandRule"):
         eqx.filter_jit(read)(sky, rule)
+
+    # Even identical nodes and weights cannot stand in for a declared layout.
+    bare = BandRule(rule.nodes_nm, rule.weights_nm, rule.band)
+    np.testing.assert_array_equal(sources(base, bare, 0.0, 0.0).flux, smooth)
+    coarse, subset = rule.coarse(4), rule.subset(4)
+    for reduced in (bare, coarse, subset):
+        with pytest.raises(ValueError, match=r"rule\.coarse\(n\).*condense"):
+            sources(sky, reduced, 0.0, 0.0)
+    flux = full[0]
+    for reduced in (coarse, subset):
+        condensed = reduced.condense(flux, axis=1)
+        np.testing.assert_array_max_ulp(
+            condensed @ reduced.weights_nm, flux @ rule.weights_nm, maxulp=32
+        )
