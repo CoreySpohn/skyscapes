@@ -1319,20 +1319,17 @@ class Scene(eqx.Module):
                 star=self.star,
                 dist_pc=self.dynamics.frame.dist_pc,
             )
-            model = jax.tree_util.tree_map_with_path(
-                lambda path, x, mask=mask, planet=planet: (
-                    jnp.where(
-                        mask.reshape((mask.size,) + (1,) * (jnp.ndim(x) - 1)),
-                        x,
-                        jax.lax.stop_gradient(x),
-                    )
-                    if _system_batch._per_planet(path, x, planet.n_planets)
-                    else x
-                ),
-                planet.physical_model,
-            )
-            # The planet's own scale, applied once by the caller, beside the radius.
-            yield model, geometry, planet.flux_scale
+
+            def fill(path, x, mask=mask):
+                # A mask on the output cannot undo NaNs in a host derivative.
+                if not mask.size or not _system_batch._per_planet(path, x, mask.size):
+                    return x
+                present = mask.reshape((mask.size,) + (1,) * (x.ndim - 1))
+                idle = jnp.where(mask.any(), x[jnp.argmax(mask)], jnp.ones_like(x))
+                return jnp.where(present, x, jax.lax.stop_gradient(idle))
+
+            model = jax.tree_util.tree_map_with_path(fill, planet.physical_model)
+            yield model, geometry, jnp.where(mask, planet.flux_scale, 0)
             start = stop
 
     def _photometry(self, wavelength_nm, time_d, ephemeris, *, flux=False):
