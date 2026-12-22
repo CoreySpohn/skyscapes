@@ -510,7 +510,7 @@ synthetic absorption), `"column"` over the solve with angles is:
 | Phase angle [deg] | 30 | 60 | 75 | 90 | 105 | 120 | 135 |
 |---|---|---|---|---|---|---|---|
 | Brightness at 550 nm | 1.18 | 1.18 | 1.13 | 1.03 | 0.87 | 0.67 | 0.44 |
-| Brightness at 850 nm | 1.24 | 1.18 | 1.11 | 1.00 | 0.85 | 0.64 | 0.40 |
+| Brightness at 850 nm | 1.24 | 1.18 | 1.11 | 1.00 | 0.84 | 0.64 | 0.40 |
 
 The solve with angles gives these, where `"column"` has the value in brackets at
 every phase:
@@ -518,7 +518,7 @@ every phase:
 | Phase angle [deg] | 30 | 60 | 75 | 90 | 105 | 120 | 135 |
 |---|---|---|---|---|---|---|---|
 | Color, 450 over 850 nm (1.18) | 1.29 | 1.20 | 1.16 | 1.13 | 1.10 | 1.06 | 0.94 |
-| Depth of oxygen in 5.4 nm (0.700) | 0.657 | 0.675 | 0.689 | 0.706 | 0.728 | 0.756 | 0.795 |
+| Depth of oxygen in 5.4 nm (0.700) | 0.657 | 0.675 | 0.689 | 0.706 | 0.728 | 0.756 | 0.794 |
 | Depth of water at 940 nm (0.534) | 0.622 | 0.601 | 0.578 | 0.545 | 0.501 | 0.447 | 0.389 |
 
 Use `"column"` for searches and first fits, where it is about a thousand times
