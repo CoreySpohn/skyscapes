@@ -155,7 +155,7 @@ def test_round_trip_and_old_float_layout_tables():
     int32 layout and no leaf-rule violation. A table written before the layout
     became an integer array holds it as floats; casting is exact for integral
     values; a non-integral, non-finite or out-of-range value (below the -1
-    sentinel or beyond int32) is refused in both precision lanes.
+    sentinel or beyond int32) is refused.
     """
     scenes = [canonical(_scene(k)) for k in (1, 3)]
     batch = Scene.from_scenes(scenes)

@@ -64,7 +64,6 @@ def test_empty_cia_is_bitwise_identical(tmp_path):
         pytest.param((), id="continuum"),
         pytest.param(
             ("O2",),
-            marks=pytest.mark.float64_only(reason="PreMODIT line opacity"),
             id="with-lines",
         ),
     ],
@@ -90,7 +89,7 @@ def test_missing_cia_names_expected_path(tmp_path, molecules):
     assert "https://hitran.org/cia/" in str(exc.value)
 
 
-def test_cia_variable_grids_temperatures_and_spectral_gaps(tmp_path, precision):
+def test_cia_variable_grids_temperatures_and_spectral_gaps(tmp_path):
     """Disjoint bands stay zero and the float64 coefficient survives narrowing.
 
     Floating-point bound: one conversion, two linear interpolations (four
@@ -109,13 +108,12 @@ def test_cia_variable_grids_temperatures_and_spectral_gaps(tmp_path, precision):
     temperatures = jnp.array([250.0])
     actual = cia.coefficient_matrix_nm5(temperatures)[0]
     rtol = float(ulps(10, 1.0))
-    if precision == np.float64:
-        precision_pair(
-            lambda table, t: table.coefficient_matrix_nm5(t),
-            (cia, temperatures),
-            bound=float(ulps(10, np.float32(1.0))),
-            scale=0.0,
-        )
+    precision_pair(
+        lambda table, t: table.coefficient_matrix_nm5(t),
+        (cia, temperatures),
+        bound=float(ulps(10, np.float32(1.0))),
+        scale=0.0,
+    )
     np.testing.assert_allclose(
         actual, [0, 1.5e-9, 3e-9, 4.5e-9, 0, 8e-9, 0], rtol=rtol, atol=0
     )
@@ -200,7 +198,6 @@ def test_missing_partner_is_explicit(constant_engines):
 
 @pytest.mark.parametrize("pair", FILES)
 @pytest.mark.slow
-@pytest.mark.float64_only(reason="float64 HITRAN coefficient reference")
 def test_cached_cia_matches_tabulated_point(pair):
     """A direct file sample is reproduced at its temperature and frequency."""
     path = CACHE / FILES[pair]
@@ -263,7 +260,6 @@ def test_cia_profiles_follow_planet_and_layer(constant_engines):
     )
 
 
-@pytest.mark.float64_only(reason="finite-difference derivative")
 def test_cia_constructs_under_jit_and_temperature_gradient(constant_engines):
     """Temperature interpolation remains live during traced construction."""
 

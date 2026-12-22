@@ -15,7 +15,7 @@ $T(P) = \sum_i a_i (\log_{10} P[\mathrm{bar}])^i$ of
 coefficients below describe a cloud-free Earth twin (Alei et al. 2024).
 
 Building HITRAN line-opacity engines requires float64 and locally configured
-line lists. Continuum-only models (`molecules=()`) support either precision.
+line lists.
 `from_engines` accepts prebuilt opacity implementations and uses their
 `xsmatrix` methods directly. External engines retain their own precision
 requirements.
@@ -76,7 +76,7 @@ raise an error. The mean molecular weight [u] is constant across layers and
 planets and defaults to dry air; set it for a different bulk composition.
 
 HITRAN supplies coefficients in cm^5 molecule^-2. The loader converts them
-on the host to nm^5 molecule^-2 before building the table. In either precision,
+on the host to nm^5 molecule^-2 before building the table.
 `coefficient_matrix_nm5` returns these nanometer-based coefficients. CIA uses
 `k_CIA * n_a * n_b * dz`, with densities in molecules per nm^3 and
 hydrostatic layer thickness in nm. Identical partners contribute once.

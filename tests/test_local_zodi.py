@@ -25,7 +25,6 @@ def _pointing():
 
 
 @pytest.mark.parametrize("kind", AbstractLocalZodi.__subclasses__())
-@pytest.mark.float64_only(reason="float64 zodiacal radiance reference")
 def test_radiance_contract(kind):
     """Fails on a per-arcsec^2 or per-micron output or dropped wavelength axes.
 

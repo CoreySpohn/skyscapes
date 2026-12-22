@@ -249,7 +249,6 @@ def test_occurrence_grid_total_and_mass_radius_inverse(tables):
     )
 
 
-@pytest.mark.float64_only(reason="finite-difference mass-radius derivatives")
 def test_mass_radius_traces_and_branch_derivatives():
     """Fails if tracing enters NumPy or an inactive Jovian power poisons AD.
 
@@ -279,11 +278,10 @@ def test_mass_radius_traces_and_branch_derivatives():
         )
 
 
-@pytest.mark.float32_only(reason="float32 mass-radius trace and round-trip coverage")
-def test_mass_radius_float32_round_trip():
-    """Fails if float32 round trips widen, drift beyond 16 eps, or lose gradients."""
-    values = jnp.array([0.1, 2.04, 10.0, 131.6], dtype=jnp.float32)
+def test_compiled_mass_radius_round_trip_at_breaks():
+    """Fails if the compiled round trip at regime breaks loses bits or gradients."""
+    values = jnp.array([0.1, 2.04, 10.0, 131.6], dtype=jnp.float64)
     result = jax.jit(jax.vmap(lambda x: radius_to_mass(mass_to_radius(x))))(values)
-    assert result.dtype == jnp.float32
+    assert result.dtype == jnp.float64
     assert np.isfinite(jax.jit(jax.vmap(jax.grad(radius_to_mass)))(values)).all()
-    np.testing.assert_allclose(result, values, rtol=16 * np.finfo(np.float32).eps)
+    np.testing.assert_allclose(result, values, rtol=16 * np.finfo(np.float64).eps)

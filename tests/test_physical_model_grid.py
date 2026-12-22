@@ -78,11 +78,10 @@ def test_grid_multiple_planets_independent():
     assert jnp.allclose(result[1], 0.2, rtol=1e-6)
 
 
-@pytest.mark.float64_only(reason="float64 query against a float32 contrast table")
 def test_grid_handles_x64_query_against_float32_cube():
     """Regression: GridPhysicalModel tolerates float64 query under x64.
 
-    The loaded ExoVista contrast cube is float32. In the float64 lane the
+    The loaded ExoVista contrast cube is float32. The
     orbit propagator returns float64 phase angles. ``interpax.interp2d``
     requires matching output types in its switch branches, so ``contrast``
     promotes all interpolation inputs to a common dtype.

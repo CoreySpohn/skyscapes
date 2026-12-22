@@ -71,8 +71,6 @@ from .test_disk import profile, solar_star
 from .test_population_process import _hosts
 from .test_population_process import process as process
 
-pytestmark = pytest.mark.float64_only(reason="trace float32 inputs with x64 enabled")
-
 
 class _KnownPromotion(AssertionError):
     """An exact upstream source has widened a float32 trace."""
@@ -142,10 +140,9 @@ def _check(fn, *args, n=64, promotion=None):
 def _source_values(sources, scene, rule):
     """The value leaves of a Sources record, after its own pair check.
 
-    The record is built inside each lane from that lane's scene and rule, so it
-    is stamp-consistent there and the check must pass. The stamps are bitwise
-    digests of the owners at their own precision and so differ between the
-    lanes; they are provenance, not numbers, and the pair compares the values.
+    Each record must match the scene and rule used to build it. The stamps
+    digest the original values at their own precision, so the comparison
+    covers numerical values and excludes the stamps.
     """
     check_sources(sources, scene, rule)
     skip = {"scene_digests", "built_at", "calibration_bands"}

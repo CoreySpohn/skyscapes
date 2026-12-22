@@ -6,7 +6,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.testing import ulps
 
 from skyscapes import AYOZodi, Scene
 from skyscapes.disk import AYOExozodi
@@ -79,7 +78,6 @@ def _read(disk, star, wave, east, north, dist_pc):
     )
 
 
-@pytest.mark.float64_only(reason="float64 photometry reference")
 def test_ayo_exozodi_solar_twin_reduces_to_the_flat_ab_law():
     """Regression pin: a flat-AB star of M = 4.83 gives the magnitude-zero AB law.
 
@@ -110,7 +108,6 @@ def test_ayo_exozodi_solar_twin_reduces_to_the_flat_ab_law():
     np.testing.assert_allclose(got, expected * 2 * 10 ** (-0.4), rtol=1e-12, atol=0)
 
 
-@pytest.mark.float64_only(reason="float64 photometry reference")
 def test_ayo_exozodi_matches_stark_2014_eq_c4_for_a_non_solar_star():
     """Eq. C4 at the EEID, written from primitives, for a 25 pc star of M_V = 2.
 
@@ -144,7 +141,6 @@ def test_ayo_exozodi_matches_stark_2014_eq_c4_for_a_non_solar_star():
     np.testing.assert_allclose(got, c4, rtol=1e-12, atol=0)
 
 
-@pytest.mark.float64_only(reason="float64 photometry reference")
 def test_ayo_exozodi_follows_the_host_colour_and_flux_scale():
     """The radiance ratio between two wavelengths is the star's, not 1/lambda.
 
@@ -169,8 +165,7 @@ def test_ayo_exozodi_follows_the_host_colour_and_flux_scale():
 def test_ayo_exozodi_projected_separation_law():
     """Check r^-2 with physical separation = distance_pc * angle_arcsec.
 
-    Exact powers of two set the ratios; 1e-12 allows JIT rounding at float64
-    and float32 gets 32 ulps.
+    Exact powers of two set the ratios; 1e-12 allows JIT rounding in float64.
     """
     disk = AYOExozodi()
     distances = jnp.array([10.0, 20.0, 10.0, 20.0])
@@ -185,7 +180,7 @@ def test_ayo_exozodi_projected_separation_law():
 
     base = 1e9 * 10 ** (0.4 * MV_SUN) * 3 * 10 ** (-0.4 * 22) / ARCSEC2RAD**2
     expected = jnp.array([1.0, 0.25, 0.25, 1.0]) * base
-    rtol = max(1e-12, float(ulps(32, expected.dtype.type(1))))
+    rtol = 1e-12
     np.testing.assert_allclose(
         jax.vmap(read)(distances, separations), expected, rtol=rtol, atol=0
     )

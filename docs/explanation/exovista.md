@@ -245,7 +245,7 @@ rotated again. The astronomical angles are defined on the
 
 ## Time
 
-The importer supports float32 and float64. It subtracts the stellar position
+The importer subtracts the stellar position
 and velocity in NumPy float64 before converting the relative states to the
 scene precision.
 

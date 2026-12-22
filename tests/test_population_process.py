@@ -79,7 +79,6 @@ def process():
     )
 
 
-@pytest.mark.float64_only(reason="finite-difference derivative")
 def test_mark_density_gradient(process):
     """Fails if density is disconnected from orbit leaves or uses the wrong measure.
 
@@ -111,22 +110,6 @@ def marks(process):
     return host, scene
 
 
-@pytest.mark.float32_only(reason="population inference requires float64")
-@pytest.mark.parametrize("method", ["mark_log_density", "log_intensity"])
-def test_density_requires_x64(process, marks, method):
-    """Fails if density evaluation starts before refusing float32, eager or traced."""
-    host, scenes = marks
-    scene = jax.tree.map(lambda x: x[0], scenes)
-    circular = eqx.tree_at(lambda p: p.config, process, PopulationConfig())
-    evaluate = getattr(circular, method)
-    for run in (evaluate, eqx.filter_jit(evaluate)):
-        with pytest.raises(
-            PrecisionError, match=rf"{method} requires float64.*enable_x64"
-        ):
-            run(scene, host)
-
-
-@pytest.mark.float64_only(reason="float32 density inputs in an x64 process")
 @pytest.mark.parametrize("method", ["mark_log_density", "log_intensity"])
 def test_density_requires_float64_inputs(process, marks, method):
     """Fails if a narrow density input silently participates in x64 inference."""
@@ -206,7 +189,6 @@ def test_mark_marginals(process, marks):
         assert abs(np.sum(labels == index) - expected) < 4 * sigma
 
 
-@pytest.mark.float64_only(reason="population inference requires float64")
 def test_mark_density_normalization(process, marks):
     """Fails if the mass Jacobian or mark density normalization drifts.
 
@@ -279,7 +261,6 @@ def test_mark_density_normalization(process, marks):
     assert np.isfinite(eqx.filter_jit(process.mark_log_density)(scene, host)).all()
 
 
-@pytest.mark.float64_only(reason="float64 log-density reference")
 def test_chart_change_of_variables(process, marks):
     """Fails if a chart Jacobian changes the reference density.
 
@@ -340,7 +321,6 @@ def test_chart_change_of_variables(process, marks):
     np.testing.assert_allclose(joint, separate[:, 0], rtol=0, atol=2e-12)
 
 
-@pytest.mark.float64_only(reason="population inference requires float64")
 def test_mark_density_support(process, marks):
     """Fails if support, padding or degeneracy is ignored.
 
@@ -629,7 +609,6 @@ def test_structure_padding_and_compile(process, packed_mark):
     )
 
 
-@pytest.mark.float64_only(reason="population inference requires float64")
 def test_packed_mark_density(process, packed_mark):
     """Fails if padding or packing changes a live planet's log density.
 
@@ -773,7 +752,6 @@ def test_mark_coordinate_round_trip(process, mark_round_trip):
     assert read[2].dtype == jnp.int32
 
 
-@pytest.mark.float64_only(reason="population inference requires float64")
 def test_mark_coordinate_density_round_trip(process, mark_round_trip):
     """Fails if rebuilding a mark changes its log density.
 
@@ -814,7 +792,6 @@ def test_earth_like_flags(process, worlds):
     assert (valid & ~flag).any()
 
 
-@pytest.mark.float64_only(reason="float64 log-density reference")
 def test_mark_density_equals_orbit_law(process):
     """Fails if the orientation measure of the mark density drifts from orbix.
 

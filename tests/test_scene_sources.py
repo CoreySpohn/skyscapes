@@ -152,7 +152,6 @@ def _star_at(star, x):
 
 @vv.case("stellar-photometry", "code-verification")
 @pytest.mark.parametrize("method", ["linear", "cubic"])
-@pytest.mark.float64_only(reason="float64 spectral quadrature reference")
 def test_star_node_values_integrate_a_phoenix_table_exactly(rule, method):
     """Fails if the star's node values are point samples or misplaced on the nodes.
 
@@ -192,7 +191,6 @@ def test_star_node_values_integrate_a_phoenix_table_exactly(rule, method):
 
 
 @vv.case("planet-phase", "code-verification")
-@pytest.mark.float64_only(reason="float64 spectral quadrature reference")
 def test_tabulated_planet_flux_is_reduced_with_the_star(rule):
     """Fails if a tabulated planet is its node albedo times the reduced star.
 
@@ -258,7 +256,6 @@ def test_tabulated_planet_flux_is_reduced_with_the_star(rule):
 
 
 @vv.case("planet-thermal-emission", "code-verification")
-@pytest.mark.float64_only(reason="float64 spectral quadrature reference")
 def test_thermal_planet_node_flux_ignores_the_star(rule):
     """Fails if a thermal planet's node flux is scaled by the star's reduction.
 
@@ -389,7 +386,6 @@ def test_knots_are_static_and_a_new_grid_has_no_rule(rule):
 
 
 @vv.case("stellar-photometry", "code-verification")
-@pytest.mark.float64_only(reason="finite-difference derivative")
 def test_sources_are_one_program_with_table_gradients(rule):
     """Fails if a new table value retraces or a table gradient is lost.
 
@@ -926,15 +922,12 @@ def test_product_knots_keep_distinct_host_wavelengths(aligned):
 
 
 @pytest.mark.parametrize("aligned", [False, True], ids=["near", "aligned"])
-@pytest.mark.float64_only(
-    reason="V&V exact cell-integral reference resolves sub-float32-ULP knot shifts"
-)
 def test_product_integrates_near_but_distinct_knots_exactly(aligned):
     """The independent Simpson integral is exact for each quadratic product.
 
     Merging distinct knots biases the integral by about 1e-6 on this fixture.
     The 1e-12 relative float64 reference resolves that signal above rounding
-    across 15,000 cells. The raw knot union is tested exactly in both lanes.
+    across 15,000 cells. The raw knot union is tested exactly.
     """
     offsets = np.zeros(13) if aligned else np.linspace(0.1, 0.9, 13)
     system, planet, star_grid, contrast = _product_scene(offsets)

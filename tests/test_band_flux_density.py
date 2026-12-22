@@ -298,8 +298,8 @@ def test_narrow_line_signed_node_coefficients_match_dense_integral(precision):
     order 4), the node-effective quadrature is exact for the numerator and
     accurate below float64 roundoff for the smooth 1/lambda reference
     denominator. A narrow emission line near the left band edge makes at
-    least one node-effective value negative. Tolerance: relative 1e-4 in
-    float32 and 1e-10 in float64; the table is piecewise linear, so a dense
+    least one node-effective value negative. Tolerance: relative 1e-10 in
+    float64; the table is piecewise linear, so a dense
     independent numpy integral with the knots included (50x refinement per
     knot interval) is exact up to roundoff and O((h/50)^2) trapezoid error.
     """
@@ -345,7 +345,7 @@ def test_narrow_line_signed_node_coefficients_match_dense_integral(precision):
         den_expected += float(np.trapezoid(f0_sub * tau_sub, lam_sub))
     expected_jy = num_expected / den_expected
 
-    rtol = 1e-10 if precision == np.dtype(np.float64) else 1e-4
+    rtol = 1e-10
     np.testing.assert_allclose(
         np.asarray(actual), np.full((1, times.size), expected_jy), rtol=rtol, atol=0.0
     )

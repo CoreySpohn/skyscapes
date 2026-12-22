@@ -158,7 +158,6 @@ def test_blackbody_star_repr(blackbody_star):
         jnp.float32,
         pytest.param(
             jnp.float64,
-            marks=pytest.mark.float64_only(reason="explicit float64 wavelength input"),
         ),
     ],
 )
@@ -317,7 +316,6 @@ def test_flat_fnu_quadrature_anchor(method):
         )
 
 
-@pytest.mark.float64_only(reason="finite-difference derivative")
 def test_photon_jax_and_stellar_gradient(blackbody_star):
     """Fails if tracing or batching changes photons or temperature derivatives detach.
 
@@ -397,7 +395,6 @@ def test_flux_scale_is_checked_finite_not_positive(index):
 
 @pytest.mark.parametrize("method", ["linear", "cubic"])
 @pytest.mark.parametrize("n_epochs", [1, 3])
-@pytest.mark.float64_only(reason="finite-difference derivative")
 def test_star_table_is_the_live_leaf_and_the_interpolant_is_derived(method, n_epochs):
     """Fails if the photon table is dead beside a stored interpolant.
 

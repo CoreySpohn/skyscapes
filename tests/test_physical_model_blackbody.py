@@ -67,14 +67,11 @@ def test_star_flux_scale_divides_thermal_contrast_for_any_star(kind):
 @pytest.mark.parametrize(
     "temperature, wavelength", [(1560.0, 4400.0), (150.0, 10000.0), (100.0, 1650.0)]
 )
-def test_contrast_matches_planck_ratio(temperature, wavelength, precision):
-    """Fails if photon units change or float32 Wien-tail flux overflows to zero.
+def test_contrast_matches_planck_ratio(temperature, wavelength):
+    """Fails if photon units change or Wien-tail flux underflows to zero.
 
-    At 100 K, the exponent is 87: float32 exponent rounding allows 2e-5
-    relative flux error. Other float32 cases allow 1e-5, float64 1e-12.
+    Allow 1e-12 relative error for exponent rounding up to x = 87 at 100 K.
     """
-    is_float64 = precision == np.float64
-    # Built in the precision under test: the scale leaf carries the dtype.
     star = BlackbodyStar(STAR.teff_K, STAR.radius_m)
     dist_pc = 107.5
     if temperature == 100.0:
@@ -97,9 +94,7 @@ def test_contrast_matches_planck_ratio(temperature, wavelength, precision):
     area = (15.7 * 6.3781e6 / star.radius_m) ** 2
     expected = area * np.expm1(x / star.teff_K) / np.expm1(x / temperature)
     assert got.shape == (1, 2)
-    rtol = 1e-12 if is_float64 else 1e-5
-    if not is_float64 and temperature == 100.0:
-        rtol = 2e-5
+    rtol = 1e-12
     assert jnp.allclose(got, expected, rtol=rtol, atol=0.0)
     assert jnp.allclose(got, generic, rtol=rtol, atol=0.0)
     flux = model._photon_flux_density(
@@ -222,7 +217,6 @@ def test_system_contrast_cube_reflected_light():
     assert jnp.array_equal(cube[0], cube[1])
 
 
-@pytest.mark.float64_only(reason="finite-difference temperature derivative")
 def test_temperature_gradient_matches_finite_difference():
     """d ln(contrast) / dT through the system against a central difference."""
     wl = jnp.asarray(4400.0)
@@ -244,16 +238,11 @@ def test_temperature_gradient_matches_finite_difference():
 @pytest.mark.parametrize(
     "quantity", ["log_contrast", "log_contrast_star", "planet_flux", "star_flux"]
 )
-@pytest.mark.float32_only(
-    reason="float32 forward derivatives against a float64 reference"
-)
-def test_temperature_gradient_is_finite_in_single_precision(
-    temperature, wavelength, quantity
-):
-    """Check both temperature derivatives and curvature against SI primitives.
+def test_temperature_derivatives_match_planck_law(temperature, wavelength, quantity):
+    """Check the value, gradient and curvature against the SI Planck law.
 
-    Float64 arithmetic supplies the reference; float32 rounding permits
-    1e-5 relative value, 1e-4 gradient, and 1e-3 curvature error.
+    Allow 1e-12 relative error for exponentials and their first two
+    derivatives, including cancellation in the log contrast curvature.
     """
 
     def reference(teff):
@@ -278,17 +267,16 @@ def test_temperature_gradient_is_finite_in_single_precision(
     variable_temperature = (
         STAR.teff_K if quantity == "log_contrast_star" else temperature
     )
-    with jax.enable_x64(True):
-        t64 = jnp.array([variable_temperature], jnp.float64)
-        expected_value = reference(t64)
-        expected_grad, expected_hvp = jax.jvp(
-            jax.grad(reference), (t64,), (jnp.ones_like(t64),)
-        )
+    t64 = jnp.array([variable_temperature], jnp.float64)
+    expected_value = reference(t64)
+    expected_grad, expected_hvp = jax.jvp(
+        jax.grad(reference), (t64,), (jnp.ones_like(t64),)
+    )
 
-    wl = jnp.asarray(wavelength, jnp.float32)
-    args = (jnp.zeros((1, 2), jnp.float32), jnp.ones((1, 2), jnp.float32))
-    time_d = jnp.array([0.0, 1.0], jnp.float32)
-    rp = jnp.array([15.7], jnp.float32)
+    wl = jnp.asarray(wavelength, jnp.float64)
+    args = (jnp.zeros((1, 2), jnp.float64), jnp.ones((1, 2), jnp.float64))
+    time_d = jnp.array([0.0, 1.0], jnp.float64)
+    rp = jnp.array([15.7], jnp.float64)
 
     def observable(teff):
         model = BlackbodyPhysicalModel(
@@ -313,10 +301,10 @@ def test_temperature_gradient_is_finite_in_single_precision(
         grad, hvp = jax.jvp(jax.grad(observable), (teff,), (jnp.ones_like(teff),))
         return observable(teff), grad, hvp
 
-    t0 = jnp.array([variable_temperature], jnp.float32)
+    t0 = jnp.array([variable_temperature], jnp.float64)
     for evaluate in (derivatives, jax.jit(derivatives)):
         value, auto, curvature = evaluate(t0)
-        assert auto.dtype == curvature.dtype == jnp.float32
-        np.testing.assert_allclose(value, expected_value, rtol=1e-5, atol=0.0)
-        np.testing.assert_allclose(auto, expected_grad, rtol=1e-4, atol=0.0)
-        np.testing.assert_allclose(curvature, expected_hvp, rtol=1e-3, atol=0.0)
+        assert value.dtype == auto.dtype == curvature.dtype == jnp.float64
+        np.testing.assert_allclose(value, expected_value, rtol=1e-12, atol=0.0)
+        np.testing.assert_allclose(auto, expected_grad, rtol=1e-12, atol=0.0)
+        np.testing.assert_allclose(curvature, expected_hvp, rtol=1e-12, atol=0.0)

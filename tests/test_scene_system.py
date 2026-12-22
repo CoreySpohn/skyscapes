@@ -127,7 +127,7 @@ def test_system_contrasts_stacks_planets():
 
 
 def test_system_spec_flux_density_per_planet():
-    """Pin flux dispatch to recorded Jacobi/Markley values in both lanes.
+    """Pin flux dispatch to recorded Jacobi/Markley values.
 
     Truth is the circular classical chain with current masses and elements;
     32 relative roundings cover propagation, basis rotation, Lambert phase
@@ -321,7 +321,6 @@ def test_band_contrasts_resolves_planetary_break():
     assert np.isnan(opaque).all()
 
 
-@pytest.mark.float64_only(reason="finite-difference derivative")
 def test_sum_flux_preserves_components_bins_and_gradients():
     """Fails if summing drops a component, its gradient, or stellar bin knots.
 
@@ -617,7 +616,6 @@ def test_band_contrast_tophat_and_narrow_limits(tabulated):
     )
 
 
-@pytest.mark.float64_only(reason="finite-difference derivative")
 def test_band_contrast_triangle_and_temperature_gradient():
     """Fails if a band leaving a table, response breaks or weighting go wrong.
 
@@ -965,7 +963,6 @@ def test_ephemeris_jacobi_balance_and_independent_limit(massless):
 
 
 @pytest.mark.parametrize("field", ["star_mass", "planet_mass", "distance", "a"])
-@pytest.mark.float64_only(reason="finite-difference derivative")
 def test_ephemeris_shared_jit_gradient(field):
     """Catch host conversion, stale elements, or missing shared-state derivatives.
 
@@ -1106,7 +1103,7 @@ def test_empty_scene_and_reference_epoch():
     "epoch", [Epoch(2451545.0, 0.25), Epoch(2460000.0, 0.75, "tt")]
 )
 def test_scene_epoch_offsets_match_zero_epoch(epoch):
-    """A host absolute-date reference resolves a sub-ULP time step in either lane.
+    """A host absolute-date reference resolves a sub-ULP time step.
 
     Sixteen phase and projection roundings at the angular orbital radius,
     scaled by elapsed orbital radians, bound propagation over ten years.
@@ -1137,69 +1134,6 @@ def test_scene_epoch_offsets_match_zero_epoch(epoch):
     np.testing.assert_array_less(
         np.abs(actual - reference.position_arcsec), np.broadcast_to(slack, actual.shape)
     )
-
-
-@pytest.mark.parametrize("inclination", [0.0, 0.7])
-@pytest.mark.float32_only(reason="absolute-date narrowing negative control")
-def test_scene_epoch_float32_resolution(inclination):
-    """Fails if short time steps are lost to absolute-date float32 rounding.
-
-    A 10 day orbit is observed 30 Julian years after its anomaly reference.
-    Measured maximum position errors (face-on / inclined), in arcsec:
-    offsets: 4.02812733828e-6 / 4.02885493404e-6;
-    absolute dates: 5.70444520780e-4 / 5.70443030665e-4.
-    The tolerance is 1e-5 arcsec (0.01 mas) at 10 pc.
-    """
-    from hwoutils.constants import G
-
-    elapsed_d = 30.0 * 365.25
-    epoch = Epoch(2451545.0 + elapsed_d)
-    axis = (G * Msun2kg * (10.0 / (2 * np.pi)) ** 2) ** (1.0 / 3.0)
-    scene = Scene.from_classical(
-        FlatStar(1.0),
-        (_make_planet(0.3, 1.0),),
-        star_mass_Msun=1.0,
-        planet_mass_Msun=0.0,
-        dist_pc=10.0,
-        a_AU=axis,
-        e=0.0,
-        i_rad=inclination,
-        W_rad=0.0,
-        w_rad=0.0,
-        M0_rad=0.0,
-        epoch_d=-elapsed_d,
-        epoch=epoch,
-    )
-    times_d = np.arange(11, dtype=np.float64) * 0.01
-    truth = two_body_reference(
-        times_d,
-        a_AU=axis,
-        e=0.0,
-        W_rad=0.0,
-        i_rad=inclination,
-        w_rad=0.0,
-        M0_rad=0.0,
-        epoch_d=-elapsed_d,
-        star_mass_kg=Msun2kg,
-        dist_pc=10.0,
-    ).position_arcsec
-    zero = eqx.tree_at(
-        lambda s: (s.dynamics.orbits.epoch_d, s.dynamics.frame),
-        scene,
-        (
-            scene.dynamics.orbits.epoch_d + epoch.days_between(Epoch()),
-            type(scene.dynamics.frame)(scene.dist_pc, Epoch()),
-        ),
-    )
-    actual = eqx.filter_jit(Scene.positions)(scene, time_d=jnp.asarray(times_d))
-    negative = eqx.filter_jit(Scene.positions)(
-        zero, time_d=jnp.asarray(epoch.jd(times_d))
-    )
-    error = float(np.max(np.abs(np.asarray(actual) - truth)))
-    negative_error = float(np.max(np.abs(np.asarray(negative) - truth)))
-    assert actual.dtype == jnp.float32
-    assert error < 1e-5
-    assert negative_error > 1e-5
 
 
 @pytest.mark.parametrize(("version", "start_year"), [(2.33, 0.0), (2.6, 30.123456789)])

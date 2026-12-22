@@ -1,8 +1,8 @@
 """Stored bits of the Chen and Kipping mass-radius relation and the occurrence grid.
 
 The stored arrays are the CPU output of the host NumPy functions, the traced JAX
-functions (in the running precision lane, so float32 and float64) and the grid
-built by ``_build_grid``, one set per lane. The values were stored on one
+functions and the grid built by ``_build_grid``, all in float64.
+The values were stored on one
 platform and pass through libm, scipy and FITPACK code, whose last bit can differ
 on another platform, so each key family has a bound of a few roundings (more
 for the spline-built occurrence grid), set at four times the maximum seen on
@@ -10,7 +10,7 @@ Linux; integer keys compare exactly. The inputs span every
 branch: below, at and above each regime break, the Jovian branch above the
 host inverse's top radius, the clamp of the traced forward map at 131.6 Earth
 masses and the 0.589 extrapolation of the traced inverse above its range. Set
-SKYSCAPES_REGEN_GOLDEN=1 and run this file in each lane to rewrite the lane's
+SKYSCAPES_REGEN_GOLDEN=1 and run this file to rewrite the stored
 entries after an intended numerical change.
 """
 
@@ -107,7 +107,7 @@ def _values():
 def test_mass_radius_and_grid_match_stored_bits(precision):
     """Fails if any branch of either direction or any grid entry moves.
 
-    The values are stored from the pre-restructure code in each precision lane.
+    The values are stored from the pre-restructure code in float64.
     """
     assert _tables._M_BREAK_2 == _BREAK_HIGH
     stored_reference(
