@@ -1,10 +1,12 @@
 """Occurrence-rate grid and planet-type table behind the planet population draw.
 
 The grid is built from the Dulz et al. (2020) nominal occurrence-rate tables
-(mass and radius versions) the way the ExoVista planet generator builds it:
+(mass and radius versions) with the cells of the ExoVista planet generator:
 the radius table covers planets smaller than 10 Earth radii, the mass table
-the giants, and each table is convolved with the Chen and Kipping (2017)
-mass-radius scatter to fill the other's regime. The result is a grid of
+the giants, and each table counts on its own side only. ExoVista also carries
+each table over the border with the Chen and Kipping (2017) mass-radius scatter
+and adds that to what is there already, so its planets of 72 to 150 Earth masses
+come out 1.7 times too often. The result is a grid of
 expected planets per star in cells of (scaled semi-major axis, mass), where
 the scaled semi-major axis is ``a / sqrt(L)`` in AU for a host of ``L`` solar
 luminosities. Cell edges are refined at the radius and stellar-flux bin edges of
@@ -23,7 +25,6 @@ import jax.numpy as jnp
 import numpy as np
 from hwoutils.interpolation import interp_linear
 from scipy.interpolate import RectBivariateSpline
-from scipy.stats import norm
 
 _R_SPLIT = 10.0  # Earth radii: the radius table below, the mass table above
 _M_SPLIT = (_R_SPLIT / (1.008 * 2.04**0.279)) ** (1 / 0.589) * 2.04
@@ -174,8 +175,7 @@ def _build_grid():
     )
     occ_m, occ_r = table_m["Occ"], table_r["Occ"]
     a_mid = table_m["a_mid"]
-    m_min, m_mid, m_max = (table_m[k] for k in ("M_min", "M_mid", "M_max"))
-    r_min, r_mid, r_max = (table_r[k] for k in ("R_min", "R_mid", "R_max"))
+    m_mid, r_mid = table_m["M_mid"], table_r["R_mid"]
 
     m_vec, r_vec, a_vec = np.unique(m_mid), np.unique(r_mid), np.unique(a_mid)
     dlnm, dlnr, dlna = (
@@ -220,75 +220,16 @@ def _build_grid():
     r_mid_out = np.concatenate((r_mid_t[:r_split_i], r_mid_alt[m_split_i:]))
     r_size, m_size = r_edge[1:] / r_edge[:-1], m_edge[1:] / m_edge[:-1]
 
-    pad = 10
-    occ_r_pad = np.zeros((a_vec.size, r_vec.size + 2 * pad))
-    occ_m_pad = np.zeros((a_vec.size, m_vec.size + 2 * pad))
-    ia = np.searchsorted(a_vec, a_mid)
-    im = np.searchsorted(m_vec, m_mid)
-    ir = np.searchsorted(r_vec, r_mid)
-    occ_r_pad[ia, ir + pad] = occ_r
-    occ_m_pad[ia, im + pad] = occ_m
-    occ_r_pad[:, :pad] = occ_r_pad[:, [pad]]
-    occ_r_pad[:, -pad:] = occ_r_pad[:, [-pad - 1]]
-    occ_m_pad[:, :pad] = occ_m_pad[:, [pad]]
-    occ_m_pad[:, -pad:] = occ_m_pad[:, [-pad - 1]]
-
-    def padded(vec, step):
-        out = np.zeros(vec.size + 2 * pad)
-        out[pad:-pad] = vec
-        for i in range(pad):
-            out[pad - 1 - i] = out[pad - i] / np.exp(step)
-            out[-pad + i] = out[-pad - 1 + i] * np.exp(step)
-        return out
-
-    r_vec_p, r_min_p, r_max_p = (
-        padded(np.unique(r), dlnr) for r in (r_mid, r_min, r_max)
-    )
-    m_vec_p, m_min_p, m_max_p = (
-        padded(np.unique(m), dlnm) for m in (m_mid, m_min, m_max)
-    )
-
     cv_r = np.zeros((a_vec.size, r_vec.size))
     cv_m = np.zeros((a_vec.size, m_vec.size))
-    for i in range(r_vec.size):
-        if r_vec[i] < _R_SPLIT:
-            cv_r[:, i] = occ_r_pad[:, i + pad]
-        if m_vec[i] > _M_SPLIT:
-            cv_m[:, i] = occ_m_pad[:, i + pad]
-
-    new_r_pad = np.log(_host_mass_to_radius(m_vec_p))
-    new_m_pad = np.log(_host_radius_to_mass(r_vec_p))
-    sig_r = np.where(
-        m_vec_p <= np.log(2.04),
-        np.log(1.0403),
-        np.where(m_vec_p <= np.log(131.6), np.log(1.1460), np.log(1.0737)),
-    )
-    # Fill the radius grid at 10 Earth radii and above from the mass table.
-    r_lo, r_hi = np.log(r_min_p), np.log(r_max_p)
-    for i in range(m_vec_p.size):
-        if np.exp(new_r_pad[i]) < _R_SPLIT:
-            continue
-        w = np.abs(
-            norm.cdf(r_hi, new_r_pad[i], sig_r[i])
-            - norm.cdf(r_lo, new_r_pad[i], sig_r[i])
-        )
-        cv_r += occ_m_pad[:, [i]] * w[None, pad:-pad]
-    sig_m = np.where(
-        new_m_pad <= np.log(2.04),
-        np.log(1.0403) / 0.279,
-        np.where(
-            new_m_pad <= np.log(131.6), np.log(1.1460) / 0.589, np.log(1.0737) / 0.044
-        ),
-    )
-    m_lo, m_hi = np.log(m_min_p), np.log(m_max_p)
-    for i in range(r_vec_p.size):
-        if np.exp(new_m_pad[i]) > _M_SPLIT:
-            continue
-        w = np.abs(
-            norm.cdf(m_hi, new_m_pad[i], sig_m[i])
-            - norm.cdf(m_lo, new_m_pad[i], sig_m[i])
-        )
-        cv_m += occ_r_pad[:, [i]] * w[None, pad:-pad]
+    ia = np.searchsorted(a_vec, a_mid)
+    cv_r[ia, np.searchsorted(r_vec, r_mid)] = occ_r
+    cv_m[ia, np.searchsorted(m_vec, m_mid)] = occ_m
+    # Each table counts the planets on its own side of the border only. Beyond it the
+    # table goes on with its last value, so interpolating up to there stays its own.
+    beyond_r, beyond_m = r_vec >= _R_SPLIT, m_vec <= _M_SPLIT
+    cv_r[:, beyond_r] = cv_r[:, ~beyond_r][:, [-1]]
+    cv_m[:, beyond_m] = cv_m[:, ~beyond_m][:, [0]]
 
     cv_r /= dlnr * dlna
     cv_m /= dlnm * dlna

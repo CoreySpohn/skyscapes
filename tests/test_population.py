@@ -18,6 +18,7 @@ from skyscapes.population import (
     radius_to_mass,
     sky_elements,
 )
+from skyscapes.population._tables import _read_gz_csv
 
 N_STARS = 8
 LUMINOSITY = jnp.linspace(0.3, 1.4, N_STARS)
@@ -195,16 +196,45 @@ def test_planet_types_cover_every_drawn_planet_and_albedo_is_tabulated(tables, w
     )
 
 
-def test_occurrence_grid_total_and_mass_radius_inverse(tables):
-    """The grid holds 11.0 planets per star in 25 bins; the radius law inverts.
+def _between(count, low, high, start, stop):
+    """Planets per star between two sizes, each bin even in the logarithm."""
+    low, high = np.log(low), np.log(high)
+    shared = np.minimum(high, np.log(stop)) - np.maximum(low, np.log(start))
+    return np.sum(count * np.clip(shared, 0.0, None) / (high - low))
 
-    Fails if the table build changes the integrated rate or the radius edges drift.
+
+def test_grid_holds_the_planets_of_the_published_tables(tables):
+    """Small planets are as common as in the radius table, giants as in the mass table.
+
+    Fails if planets near 10 Earth radii are counted from both tables: that makes 0.164
+    per star from 75 to 150 Earth masses, where the mass table has 0.084.
+    """
+    occurrence, _ = tables
+    edge = np.asarray(occurrence.mass_edges_Mearth, dtype=float)
+    rate = np.asarray(occurrence.rate, dtype=float).sum(axis=0)
+    radius, mass = (_read_gz_csv(f"NominalOcc_{k}.csv.gz") for k in ("Radius", "Mass"))
+    small = radius["Occ"], radius["R_min"], radius["R_max"]
+    giant = mass["Occ"], mass["M_min"], mass["M_max"]
+    border = float(radius_to_mass(10.0))
+    for start, stop in ((75.0, 150.0), (150.0, 1000.0), (1000.0, edge[-1])):
+        grid = _between(rate, edge[:-1], edge[1:], start, stop)
+        assert grid == pytest.approx(_between(*giant, start, stop), rel=2e-3)
+    for start, stop in ((2.0, 4.0), (4.0, 8.0), (8.0, 9.8)):
+        grid = _between(rate, edge[:-1], edge[1:], *radius_to_mass([start, stop]))
+        assert grid == pytest.approx(_between(*small, start, stop), rel=2e-3)
+    total = _between(*small, 0.1, 10.0) + _between(*giant, border, edge[-1])
+    assert occurrence.total_rate == pytest.approx(total, rel=1e-3)
+
+
+def test_occurrence_grid_bins_and_mass_radius_inverse(tables):
+    """The grid has 25 planet bins; the radius law inverts.
+
+    Fails if the table build loses a planet bin or the radius edges drift.
 
     Twelve relative roundings cover the two power-law evaluations, their
     scale factors and the inverse exponent (at most 1/0.279).
     """
     occurrence, _ = tables
-    assert occurrence.total_rate == pytest.approx(11.0002, abs=1e-3)
     assert occurrence.n_bins == 25
     radius = np.linspace(0.5, 9.0, 30)
     radius_jax = jnp.asarray(radius)
