@@ -15,10 +15,12 @@ from __future__ import annotations
 import functools
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.conversions import wavenumber_cm_to_nm
 from hwoutils.leaves import HostGrid
+from hwoutils.precision import like
 from hwoutils.provenance import stamp_tree
 from optixstuff.spectral import (
     Knots,
@@ -41,19 +43,30 @@ as a tabulated grid's for its error to sit at round-off.
 def checked_wavelength(wave, knots: Knots, source: str):
     """Reject a query outside the static wavelength grid, including under jit.
 
+    A query within the wavelength tolerance of an end is at that end, as a band
+    edge is in ``Reduction.build``, and is moved onto it.
+
     Args:
         wave: Query wavelengths in nm.
         knots: Static wavelength grid of the table.
         source: Name of the tabulated model.
 
     Returns:
-        Query wavelengths in nm, checked before use.
+        Query wavelengths in nm, inside the grid.
     """
+    wave = jnp.asarray(wave)
+    wave = wave.astype(jnp.result_type(wave, 1.0))
     low, high = float(knots.nm[0]), float(knots.nm[-1])
-    return eqx.error_if(
+    below = (wave < low) & ~same_wavelength(wave, low, xp=jnp)
+    above = (wave > high) & ~same_wavelength(wave, high, xp=jnp)
+    wave = eqx.error_if(
         wave,
-        jnp.any((wave < low) | (wave > high)),
+        jnp.any(below | above),
         f"{source} cannot extrapolate. Use wavelengths from {low:g} to {high:g} nm.",
+    )
+    # The move onto an end is a constant, so the table's slope there is kept.
+    return wave + jax.lax.stop_gradient(
+        jnp.clip(wave, like(low, wave), like(high, wave)) - wave
     )
 
 

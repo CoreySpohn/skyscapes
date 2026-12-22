@@ -674,6 +674,10 @@ def test_exovista_disk_render_equals_the_stored_spline_render():
         eqx.EquinoxRuntimeError, match="ExovistaDisk cannot extrapolate"
     ):
         eqx.filter_jit(read)(jnp.array([760.0, 780.0]))
+    # A band edge within the shared wavelength tolerance is the table end.
+    np.testing.assert_array_equal(
+        read(jnp.array([449.9999, 760.0001])), read(jnp.array([450.0, 760.0]))
+    )
     actual = read(wave)
     grid = disk.native_grid
     pixels = grid.unit_to_pixel(*grid.orientation.sky_to_detector(east, north))

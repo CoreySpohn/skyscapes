@@ -26,6 +26,8 @@ from optixstuff.spectral import Knots, as_knots
 from scipy.interpolate import RectBivariateSpline
 from scipy.stats import norm
 
+from .._tables import checked_wavelength
+
 # Chen and Kipping (2017) mean mass-radius relation, in Earth units:
 # R = _CK_COEFFICIENT * M**_CK_TERRAN below _M_BREAK_1, the continuous
 # _CK_NEPTUNIAN power law up to _M_BREAK_2 and the continuous _CK_JOVIAN power
@@ -576,9 +578,8 @@ class PlanetTypes(eqx.Module):
 
 def _type_albedo(type_index, wavelength_nm, wavelengths_nm, spectrum):
     """Shared indexed spectrum interpolation for tables and scene reflectors."""
-    spectra = interp_linear(
-        wavelength_nm, wavelengths_nm.nm, spectrum, axis=1, tail="raise"
-    )
+    wave = checked_wavelength(wavelength_nm, wavelengths_nm, "PlanetTypes")
+    spectra = interp_linear(wave, wavelengths_nm.nm, spectrum, axis=1, tail="clamp")
     return spectra[jnp.asarray(type_index, jnp.int32)]
 
 

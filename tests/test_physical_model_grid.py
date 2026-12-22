@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import pytest
+from hwoutils.testing import ulps
 
 from skyscapes.physical_model import (
     AbstractPhysicalModel,
@@ -106,17 +108,40 @@ def test_grid_handles_x64_query_against_float32_cube():
 
 
 def test_grid_refuses_extrapolation():
-    """Fails if a falling contrast grid can produce negative light on either axis."""
+    """Fails if a grid read leaves the table or refuses its own rounded edges.
+
+    The table falls by 2 across each axis, so a read past either end can go
+    negative. Neither 30 nor 105 degrees survives the round trip through
+    radians, and a wavelength within the shared tolerance of an end is that end.
+    Those reads return the corner values exactly and keep the table's slopes,
+    -0.02 per nm and -2/75 per degree. A wavelength just inside the end keeps
+    its linear value. Values and slopes allow eight roundings.
+    """
     model = GridPhysicalModel(
-        [500.0, 600.0], [0.0, 90.0], jnp.array([[[5.0, 3.0], [3.0, 1.0]]])
+        [500.0, 600.0], [30.0, 105.0], jnp.array([[[5.0, 3.0], [3.0, 1.0]]])
     )
 
-    def read(wave, phase):
-        return model.contrast(phase, jnp.ones_like(phase), wave, jnp.ones(1))
+    def read(wave, phase_deg):
+        phase = jnp.deg2rad(jnp.array([[phase_deg]]))
+        return model.contrast(phase, jnp.ones((1, 1)), wave, jnp.ones(1))[0, 0]
 
-    compiled = eqx.filter_jit(read)
-    assert compiled(jnp.asarray(600.0), jnp.array([[jnp.pi / 2]]))[0, 0] == 1.0
-    with pytest.raises(eqx.EquinoxRuntimeError, match="Use wavelengths"):
-        compiled(jnp.asarray(700.0), jnp.array([[jnp.pi / 2]]))
-    with pytest.raises(eqx.EquinoxRuntimeError, match="Use phases"):
-        compiled(jnp.asarray(600.0), jnp.array([[jnp.pi]]))
+    for fn in (read, eqx.filter_jit(read)):
+        for wave, phase, corner in (
+            (500.0, 30.0, 5.0),
+            (500.0, 105.0, 3.0),
+            (499.9999, 30.0, 5.0),
+            (600.0001, 105.0, 1.0),
+        ):
+            assert fn(jnp.asarray(wave), jnp.asarray(phase)) == corner
+        inside = fn(jnp.asarray(500.00005), jnp.asarray(30.0))
+        assert jnp.abs(inside - (5.0 - 1e-6)) <= ulps(8, inside)
+        for wave, phase in ((499.9999, 60.0), (500.0, 30.0), (500.0, 105.0)):
+            slopes = jax.grad(fn, argnums=(0, 1))(jnp.asarray(wave), jnp.asarray(phase))
+            for slope, truth in zip(slopes, (-0.02, -2 / 75), strict=True):
+                assert jnp.abs(slope - truth) <= ulps(8, truth)
+        for wave in (499.999, 600.001):
+            with pytest.raises(eqx.EquinoxRuntimeError, match="Use wavelengths"):
+                fn(jnp.asarray(wave), jnp.asarray(60.0))
+        for phase in (29.999, 105.001):
+            with pytest.raises(eqx.EquinoxRuntimeError, match="Use phases"):
+                fn(jnp.asarray(550.0), jnp.asarray(phase))

@@ -376,12 +376,17 @@ def test_mark_density_support(process, marks):
     )
 
 
-def test_jupiter_band_integral(process):
+@pytest.mark.parametrize(
+    "band", [(1500.0, 1800.0), (300.99995, 350.0), (1900.0, 1999.0001)]
+)
+def test_jupiter_band_integral(process, band):
     """Fails if the four quadrature nodes miss the tabulated planetary spectrum.
 
     For a unit flat star and a circular face-on orbit at 1 AU, the Lambert
-    phase is 1/pi. Trapezoids integrate every linear cell exactly. Allow 64
-    roundings for geometry, interpolation and the two reduction trees.
+    phase is 1/pi. Trapezoids integrate every linear cell exactly. A band edge
+    within the wavelength tolerance of the table end holds the end value over
+    the sliver. Allow 64 roundings for geometry, interpolation and the two
+    reduction trees.
     """
     types = load_planet_types()
     population = replace(process, types=types)
@@ -391,13 +396,15 @@ def test_jupiter_band_integral(process):
     )
     index = types.names.index("Jupiter")
     scene = population.mark_build(host, orbit, 318.0, index, dust_free=True)
-    rule = Quadrature.build([Band(1500.0, 1800.0)], order=4)
+    rule = Quadrature.build([Band(*band)], order=4)
     resolution = scene.resolution(rule)
     sources = eqx.filter_jit(scene.sources)(rule, resolution, jnp.zeros(1))
     integral = sources.planets[0, :, 0, 0] @ rule.weights_nm[0]
     wave = types.wavelength_nm.nm
-    inside = (wave >= 1500) & (wave <= 1800)
-    area = np.trapezoid(np.asarray(types.albedo[index])[inside], wave[inside])
+    inside = wave[(wave > band[0]) & (wave < band[1])]
+    points = np.concatenate([band[:1], inside, band[1:]])
+    albedo = np.interp(points, wave, np.asarray(types.albedo[index]))
+    area = np.trapezoid(albedo, points)
     radius_AU = float(scene.planets[0].Rp_Rearth[0]) * Rearth2AU
     expected = area * radius_AU**2 / np.pi
     np.testing.assert_allclose(

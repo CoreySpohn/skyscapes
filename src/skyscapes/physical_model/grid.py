@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import as_bulk_leaf, as_float_leaf
+from hwoutils.numerics import within
 from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 
@@ -92,12 +93,15 @@ class GridPhysicalModel(AbstractPhysicalModel):
         )
         wavelengths_nm = self.knots.array(dtype)
         phase_angle_deg = self.phase_angle_deg.astype(dtype)
+        low, high = phase_angle_deg[0], phase_angle_deg[-1]
+        # An end written in degrees can miss itself after a trip through radians.
         phase_deg = eqx.error_if(
             phase_deg,
-            jnp.any(
-                (phase_deg < phase_angle_deg[0]) | (phase_deg > phase_angle_deg[-1])
-            ),
+            jnp.any(~within(phase_deg, low, high) & ~jnp.isnan(phase_deg)),
             "GridPhysicalModel cannot extrapolate. Use phases within phase_angle_deg.",
+        )
+        phase_deg = phase_deg + jax.lax.stop_gradient(
+            jnp.clip(phase_deg, low, high) - phase_deg
         )
         contrast_grid = self.contrast_grid.astype(dtype)
 

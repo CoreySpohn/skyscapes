@@ -190,12 +190,13 @@ def test_planet_types_cover_every_drawn_planet_and_albedo_is_tabulated(tables, w
     with np.load(build_albedo_table.OUT) as table:
         np.testing.assert_array_equal(table["wavelength_nm"], np.arange(301, 2000))
         assert np.all((table["albedo"] >= 0) & (table["albedo"] <= 1))
-    for edge in (301.0, 1999.0):
-        assert 0 <= types.geometric_albedo(3, edge) <= 1
-    with pytest.raises(ValueError, match="outside knot range"):
-        types.geometric_albedo(3, 2500.0)
-    with pytest.raises(eqx.EquinoxRuntimeError, match="outside knot range"):
-        eqx.filter_jit(types.geometric_albedo)(3, jnp.asarray(300.0))
+    compiled = eqx.filter_jit(types.geometric_albedo)
+    for edge, beyond, end in ((301.0, 300.99995, 0), (1999.0, 1999.0001, -1)):
+        assert types.geometric_albedo(3, edge) == types.albedo[3, end]
+        assert compiled(3, jnp.asarray(beyond)) == types.albedo[3, end]
+    for read, wave in ((types.geometric_albedo, 2500.0), (compiled, 300.0)):
+        with pytest.raises(eqx.EquinoxRuntimeError, match="from 301 to 1999 nm"):
+            read(3, jnp.asarray(wave))
     index = np.asarray(world.type_index)[np.asarray(world.present)]
     assert index.min() >= 0 and index.max() < len(types.names)
     jupiter = types.names.index("Jupiter")
