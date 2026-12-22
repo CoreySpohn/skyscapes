@@ -10,7 +10,11 @@ import jax.numpy as jnp
 import numpy as np
 import zodi
 from hwoutils.constants import MJD_ZERO_JD, um2nm
-from hwoutils.conversions import um_to_nm
+from hwoutils.conversions import (
+    ab_mag_per_arcsec2_to_w_per_nm_per_m2_per_sr,
+    um_to_nm,
+    w_per_nm_per_m2_to_photons_per_nm_per_m2,
+)
 from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import like
@@ -19,7 +23,6 @@ from optixstuff.spectral import Knots, as_knots, digest_knots
 from orbix.observatory import ecliptic_pointing
 from orbix.system import SkyFrame
 from zodi.tables import TABLE19_WAVELENGTH_UM
-from zodi.units import intensity_from_ab_mag_arcsec2, power_to_photon_intensity
 
 from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
@@ -148,10 +151,8 @@ class AYOZodi(AbstractLocalZodi):
             mag_v=like(self.surface_brightness_mag_arcsec2, wave),
             reference_wavelength_nm=like(self.reference_wavelength_nm, wave),
         )
-        return (
-            power_to_photon_intensity(intensity_from_ab_mag_arcsec2(mag, wave), wave)
-            / um2nm
-        )
+        radiance_w = ab_mag_per_arcsec2_to_w_per_nm_per_m2_per_sr(mag, wave)
+        return w_per_nm_per_m2_to_photons_per_nm_per_m2(radiance_w, wave)
 
 
 @final
