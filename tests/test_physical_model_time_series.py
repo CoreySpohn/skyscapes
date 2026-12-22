@@ -61,7 +61,6 @@ def test_interpolates_physical_time_and_wavelength():
 
 
 @vv.case("planet-phase", "code-verification")
-@pytest.mark.float64_only(reason="float64 query against a float32 contrast table")
 def test_jit_promotes_query_without_changing_float32_storage():
     """A mixed-precision query agrees within the float32 table rounding floor."""
     model = _model(jnp.float32)

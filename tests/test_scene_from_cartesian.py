@@ -121,7 +121,7 @@ def test_common_origin_is_removed_before_narrowing(order):
 
     The radius and tangential speed are binary fractions, so float64 host
     subtraction is exact. At epoch zero both translations must give the
-    identical elements and ephemeris, even in a float32 process. The analytic
+    identical elements and ephemeris. The analytic
     vis-viva radius allows eight roundings for norms and the energy difference.
     """
     position = np.array([[0.0, 0.0, 0.0], [0.0625, 0.0, 0.0]])

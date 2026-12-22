@@ -109,7 +109,6 @@ def point_grid(step=0.01, radius=0.1):
 
 
 @pytest.mark.parametrize("kind", ["exovista", "augereau"])
-@pytest.mark.float64_only(reason="float64 photometry reference")
 def test_calibration_anchor_and_pixel_area(kind):
     """Fails for missing calibration, host contrast dialect, or pixel-area factors.
 
@@ -172,9 +171,8 @@ def test_calibration_anchor_and_pixel_area(kind):
 def test_amplitude_round_trip_and_profile_identity(kind):
     """Fails if conversions omit the profile or mix profile normalizations.
 
-    Tolerance 8 ulps of the level in the lane dtype: the multiplication and
-    division of the two conversions round a few times, measured 1 ulp (float64,
-    float32).
+    Tolerance 8 ulps of the level in float64: the multiplication and
+    division of the two conversions round a few times, measured 1 ulp.
     """
     amplitude = SurfaceBrightnessDust(level=jnp.asarray(3.0))
     disk, star = profile(kind, amplitude), solar_star()
@@ -401,7 +399,6 @@ def test_system_radiance_owns_midplane_override():
         system.photon_radiance(550.0, 0.0, grid=replace(grid, orientation=None))
 
 
-@pytest.mark.float64_only(reason="finite-difference derivative")
 def test_scene_midplane_is_the_one_live_orientation():
     """Fails if a disk keeps its own orientation, ignores the scene's, or mixes them.
 
@@ -692,7 +689,6 @@ def test_exovista_disk_render_equals_the_stored_spline_render():
     )
 
 
-@pytest.mark.float64_only(reason="finite-difference derivative")
 def test_exovista_disk_cube_is_a_live_leaf_with_exact_gradient():
     """Fails if a change to the cube is ignored or its gradient is wrong.
 

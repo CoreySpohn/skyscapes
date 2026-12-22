@@ -58,11 +58,10 @@ def test_scene_and_population_semimajor_axes_match_orbix():
     mu = np.full(len(position), _MU)
     scene_a, scene_e = _state_a_e(position, velocity, mu)
     pop_a = _population_a(position, velocity, mu)
-    with jax.enable_x64():
-        read = jax.vmap(state_vector_to_keplerian)
-        orbix_a, orbix_e, *_ = read(
-            jnp.asarray(position), jnp.asarray(velocity), jnp.asarray(mu)
-        )
+    read = jax.vmap(state_vector_to_keplerian)
+    orbix_a, orbix_e, *_ = read(
+        jnp.asarray(position), jnp.asarray(velocity), jnp.asarray(mu)
+    )
     orbix_a, orbix_e = np.asarray(orbix_a), np.asarray(orbix_e)
     a_ulps = np.abs(orbix_a - scene_a) / np.spacing(np.abs(scene_a))
     pop_ulps = np.abs(orbix_a - pop_a) / np.spacing(np.abs(pop_a))

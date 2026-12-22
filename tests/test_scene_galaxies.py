@@ -115,7 +115,7 @@ def test_profile_integrates_to_the_stated_total_and_matches_the_enclosed_fractio
     along the major axis is integrated as 2 pi q R_e^2 times the integral of
     x I dx on a 20000-point log grid from 1e-7 to 3000 R_e (trapezoid in
     ln x); the quadrature error of that grid is below 1e-4 relative, which
-    sets the tolerance, with float32 reductions inside it. The unit-flux
+    sets the tolerance. The unit-flux
     profile integrates to one at large radius.
     """
     radius = 0.4
@@ -340,7 +340,6 @@ def test_galaxy_leaves_are_live_under_jit_without_retrace():
     assert float(second[1, 0]) > 0
 
 
-@pytest.mark.float64_only(reason="central difference needs float64 round-off")
 def test_profile_gradient_in_radius_and_total_flux():
     """Fails if the effective radius has no live gradient.
 
@@ -474,7 +473,6 @@ def test_padded_galaxy_slots_add_exactly_nothing():
     assert float(jnp.max(base.data)) > 0
 
 
-@pytest.mark.float64_only(reason="central difference needs float64 round-off")
 def test_rendered_radiance_gradient_in_index_radius_and_centre():
     """Fails if the footprint correction breaks a gradient.
 

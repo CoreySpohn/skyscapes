@@ -237,7 +237,6 @@ def test_a_slice_of_a_batched_pair_is_refused_with_the_remedy(rule):
     assert "scene." in str(error.value) and "batched" in str(error.value)
 
 
-@pytest.mark.float64_only(reason="narrowing needs a float64 product to start from")
 def test_a_product_narrowed_after_the_build_is_refused_and_says_to_rebuild(
     rule, precision
 ):

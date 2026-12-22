@@ -162,7 +162,7 @@ def ported_disk(kind, n_nodes, **moved):
 
 
 @vv.regression
-def test_ports_match_the_legacy_references(precision):
+def test_ports_match_the_legacy_references():
     """Fails if from_augereau or from_exovista stops rendering its legacy disk.
 
     The ports of the legacy cases (a chromatic Grater ring read at 550 nm,
@@ -174,30 +174,26 @@ def test_ports_match_the_legacy_references(precision):
     about 1e-7 to which float64 images converge (the window drops the
     vertical law below TAIL_TOLERANCE, exp(-16) = 1.1e-7 of its peak); measured
     8.5e-9 and 1.35e-5 for the images in float64 (the ExoVista value is the
-    legacy class's own drift on the new window, not the port), 5.1e-7 in
-    float32, and at most 6.3e-8 and 1.2e-5 for the derivatives. Float32
-    derivatives are skipped: central differences there are limited to about
-    1e-4 by the step. Mutants: without forward scattering (g = 0) the
-    Grater image moves by 0.49 of its peak; linear interpolation of the
-    tabulated g and albedo moves it by 5.7e-3 (g is linear across these
-    knots, so only the albedo's interpolation is pinned).
+    legacy class's own drift on the new window, not the port). The derivatives
+    differ by at most 6.3e-8 and 1.2e-5. Mutants: without forward scattering (g = 0)
+    the Grater image moves by 0.49 of its peak; linear interpolation of the
+    tabulated g and albedo moves it by 5.7e-3 (g is linear across these knots, so
+    only the albedo's interpolation is pinned).
     """
     stored = np.load(_LEGACY_PATH)
-    lane = np.dtype(precision).name
     for name, (kind, inclination, n_nodes, step, leaves) in LEGACY_CASES.items():
         base = LEGACY_GRATER if kind == "grater" else LEGACY_EXOVISTA
         render = eqx.filter_jit(lambda d, i=inclination, s=step: legacy_image(d, i, s))
         values = {"image": render(ported_disk(kind, n_nodes))}
-        if lane == "float64":
-            for leaf in leaves:
-                delta = 1e-5 * abs(base[leaf])
-                up, down = (
-                    render(ported_disk(kind, n_nodes, **{leaf: base[leaf] + d}))
-                    for d in (delta, -delta)
-                )
-                values[f"d_{leaf}"] = (up - down) / (2 * delta)
+        for leaf in leaves:
+            delta = 1e-5 * abs(base[leaf])
+            up, down = (
+                render(ported_disk(kind, n_nodes, **{leaf: base[leaf] + d}))
+                for d in (delta, -delta)
+            )
+            values[f"d_{leaf}"] = (up - down) / (2 * delta)
         for key, value in values.items():
-            reference = stored[f"{lane}/{name}/{key}"]
+            reference = stored[f"float64/{name}/{key}"]
             bound = _legacy_bound(name).rtol * np.abs(reference).max()
             np.testing.assert_allclose(
                 np.asarray(value), reference, rtol=0, atol=bound, err_msg=key
@@ -301,7 +297,7 @@ def _taper(r, inner, outer, width):
 
 @vv.case("disk-brightness", "code-verification")
 @pytest.mark.parametrize("flaring", [0.0, 0.5])
-def test_face_on_gaussian_layer_matches_its_closed_form(flaring, precision):
+def test_face_on_gaussian_layer_matches_its_closed_form(flaring):
     """Fails if the window, the vertical normalization or the 1/d^2 is wrong.
 
     Face-on, isotropic phase, unit surface density (spline weights of one,
@@ -312,8 +308,7 @@ def test_face_on_gaussian_layer_matches_its_closed_form(flaring, precision):
     separates quadrature error from that approximation. Tolerance basis:
     floating-point plus truncation. The exp(-16) window omits a 1e-8 relative
     tail, and 64 nodes converge spectrally on this smooth integrand: measured
-    1.0e-8 in float64 and 3.6e-7 in float32. Bound: 1e-7 or 64 roundings of
-    one, whichever is larger.
+    1.0e-8 in float64. Allow 1e-7 relative error.
     """
     disk = _disk(
         SplineRadialProfile(_KNOTS_AU, jnp.ones(9)),
@@ -325,7 +320,7 @@ def test_face_on_gaussian_layer_matches_its_closed_form(flaring, precision):
     height = 0.3 * radii**flaring
     expected = np.sqrt(np.pi) * erfcx(radii / height) / (radii * height)
     assert np.all(np.abs(expected * radii**2 - 1) > 0.01)
-    tolerance = max(1e-7, float(ulps(64, 1.0)))
+    tolerance = 1e-7
     np.testing.assert_allclose(image, expected, rtol=tolerance, atol=0)
 
 
@@ -410,8 +405,8 @@ def test_inclined_rays_match_an_independent_chord_integral(case, inclination):
     NumPy formulas. Tolerance basis: spike, 2e-5 of the largest value. With
     512 nodes the float64 error is at most 1.2e-8 of it, except 9.3e-6 for
     the narrow ring at 88.5 deg, whose window is the 5 AU chord crossing a
-    0.05 AU ring twice (a subdivided window would need fewer nodes); float32
-    adds 1.2e-6. Float64 agreement is limited to about 1e-7 of the peak by
+    0.05 AU ring twice (a subdivided window would need fewer nodes).
+    Float64 agreement is limited to about 1e-7 of the peak by
     the window, which drops the vertical law below TAIL_TOLERANCE (exp(-16),
     1.1e-7 of its peak).
     """
@@ -632,7 +627,7 @@ _CLOSING_DEG = math.degrees(math.atan(1.0 / (4.0 * 0.05)))
 
 @vv.case("disk-brightness", "code-verification")
 @pytest.mark.parametrize("inclination", [0.0, _CLOSING_DEG, 90.0])
-def test_gradients_match_central_differences(inclination, precision):
+def test_gradients_match_central_differences(inclination):
     """Fails if a gradient is wrong, not only if it is infinite.
 
     ``check_grads`` (forward and reverse) of a weighted image sum and of the
@@ -642,8 +637,7 @@ def test_gradients_match_central_differences(inclination, precision):
     edge-on and the inclination where the window closes onto the chord.
     Every parameter is order one. Tolerance basis: central differences.
     Float64: step 1e-5, bound 1e-5 (measured 3e-9 absolute on order-one
-    derivatives). Float32: step 3e-3, bound 3e-3 (float32 roundoff over the
-    step, measured 2.5e-4). The star pixel reads finite with finite
+    derivatives). The star pixel reads finite with finite
     reverse-mode gradients; face-on it is exactly zero (the ray stays at
     r = 0, inside every density's zero region).
     """
@@ -655,8 +649,7 @@ def test_gradients_match_central_differences(inclination, precision):
     def probe(p):
         return _gradient_probe(p, inclination, weights, norms)
 
-    float64 = np.dtype(precision) == np.float64
-    eps, tolerance = (1e-5, 1e-5) if float64 else (3e-3, 3e-3)
+    eps, tolerance = 1e-5, 1e-5
     check_grads(
         probe,
         (start,),
@@ -685,12 +678,12 @@ _VERTICAL_LAWS = {
 
 @vv.case("disk-brightness", "code-verification")
 @pytest.mark.parametrize("law", sorted(_VERTICAL_LAWS))
-def test_vertical_laws_integrate_to_one_and_bound_conservatively(law, precision):
+def test_vertical_laws_integrate_to_one_and_bound_conservatively(law):
     """Fails if a law's normalization or its height bound is wrong.
 
     Normalization: adaptive quadrature of Z over height at three radii is one.
     Tolerance basis: floating-point, ten times the quadrature's relative
-    target, 1e-12 in float64 and 1e-6 in float32 (the law's own roundoff).
+    target, 1e-12 in float64.
     Bound: for a convex flare (index 1.5) over radial intervals, Z at the
     bound is below the tail tolerance of its midplane value at every radius
     in the interval (allowing 16 roundings); the bound at the interval
@@ -698,8 +691,7 @@ def test_vertical_laws_integrate_to_one_and_bound_conservatively(law, precision)
     check has teeth.
     """
     vertical = _VERTICAL_LAWS[law](1.0)
-    # Quadrature of a float32 law cannot resolve below its roundoff.
-    quad_rtol = 1e-12 if np.dtype(precision) == np.float64 else 1e-6
+    quad_rtol = 1e-12
     for radius in (0.5, 1.0, 2.5):
         r = jnp.asarray(radius)
 
@@ -970,8 +962,8 @@ def test_surface_brightness_calibrates_the_azimuthal_mean():
     EEID, 1 AU). The mean face-on radiance over twelve azimuths at 1 AU (not
     the eight the calibration uses; exact for the dipole either way) equals
     ``3 10^(-8.8)`` times the 550 nm zero point per arcsec^2, from primitives.
-    Tolerance basis: floating-point, 64 roundings (measured 8e-16 in float64,
-    4e-7 in float32). A one-point read on the dipole axis is twice the mean,
+    Tolerance basis: floating-point, 64 roundings (measured 8e-16 in float64).
+    A one-point read on the dipole axis is twice the mean,
     so a point calibration fails. A density
     level passes through unchanged.
     """
@@ -997,7 +989,7 @@ _CHROMATIC = TabulatedScatteringSpectrum(
 
 @vv.case("disk-brightness", "code-verification")
 @pytest.mark.parametrize("rule", ["band", "bolometric"])
-def test_band_calibration_matches_independent_passband_integration(rule, precision):
+def test_band_calibration_matches_independent_passband_integration(rule):
     """Fails if a chromatic calibration samples the band center or drops the star.
 
     A chromatic gray-phase disk (its spectrum falls threefold across V) on a
@@ -1006,9 +998,9 @@ def test_band_calibration_matches_independent_passband_integration(rule, precisi
     of the spectrum's knot in 506 to 594 nm, equals the promised surface
     brightness: the flux ratio of the host's band magnitude (from its own band
     mean on the same points) times the band-mean zero point per arcsec^2.
-    Tolerance basis: floating-point, 1e-10 or 64 roundings of one; the
-    calibration's eight points per cell between breaks give 7e-16 in float64
-    and 1e-6 in float32. A band-center read of the response moves the level
+    Tolerance basis: floating-point, 1e-10 relative; the
+    calibration's eight points per cell between breaks give 7e-16 in float64.
+    A band-center read of the response moves the level
     by 1.7e-3, far above.
     """
     star = _LuminousBlackbody(5000.0, 6.957e8, luminosity_Lsun=0.6)
@@ -1032,7 +1024,7 @@ def test_band_calibration_matches_independent_passband_integration(rule, precisi
         * zero
         / arcsec2rad**2
     )
-    tolerance = max(1e-10, float(ulps(64, 1.0)))
+    tolerance = 1e-10
     np.testing.assert_allclose(observed, promised, rtol=tolerance)
     library_zero = zero_magnitude_photon_flux_density(amplitude.passband, band=band)
     np.testing.assert_allclose(library_zero, zero, rtol=tolerance)
@@ -1113,9 +1105,9 @@ def test_band_calibration_on_a_tabulated_star_matches_a_dense_reference(
     Truth: the band mean of the rendered face-on azimuthal-mean radiance at
     1 AU, by 32-point Gauss-Legendre on every cell between all breaks, equals
     the promised surface brightness of the band rule. Tolerance basis:
-    floating-point, 1e-10 or 64 roundings of one; the calibration's eight
+    floating-point, 1e-10 relative; the calibration's eight
     points per cell are exact for the linear table times the cubic spectrum
-    (measured 1.6e-15 in float64 and 1.0e-6 in float32). The response-only
+    (measured 1.6e-15 in float64). The response-only
     cells (the rule before the star's knots were added) are off by 3.2e-5 on
     the kinked table, far above.
     """
@@ -1138,7 +1130,7 @@ def test_band_calibration_on_a_tabulated_star_matches_a_dense_reference(
         * zero
         / arcsec2rad**2
     )
-    tolerance = max(1e-10, float(ulps(64, 1.0)))
+    tolerance = 1e-10
     np.testing.assert_allclose(np.sum(w * reads), promised, rtol=tolerance)
     if star_kind == "kinked":
         # The same eight-point rule on the response's cells alone.
@@ -1156,7 +1148,7 @@ def test_band_calibration_on_a_tabulated_star_matches_a_dense_reference(
 
 
 @vv.case("disk-brightness", "code-verification")
-def test_scene_route_calibrates_a_chromatic_disk_against_the_full_star(precision):
+def test_scene_route_calibrates_a_chromatic_disk_against_the_full_star():
     """Fails if a scene band route calibrates against the node star or not at all.
 
     A chromatic surface-brightness disk (alone and inside a composite) on the
@@ -1310,7 +1302,7 @@ def test_calibration_and_construction_errors_raise():
 
 
 # ---------------------------------------------------------------------------
-# Test 9: readers and precision lanes
+# Test 9: readers and mixed inputs
 # ---------------------------------------------------------------------------
 
 
@@ -1378,7 +1370,6 @@ def test_point_image_and_scene_readers_agree_eagerly_and_under_jit():
         assert float(jnp.min(eager)) > 0
 
 
-@pytest.mark.float64_only(reason="compares a float32 run with the float64 reference")
 def test_float32_jacobians_follow_float64():
     """Fails if a float32 forward degrades the derivatives fits use.
 

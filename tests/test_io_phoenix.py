@@ -355,10 +355,10 @@ def test_castelli_kurucz_phoenix_overlap_bin_flux():
 def test_loaded_knots_are_the_file_grid():
     """Fails if the loader rounds the file grid on its way to the knots.
 
-    Exact digest. In x32 and x64 the star's knots are the float64 file
+    Exact digest. The star's knots are the float64 file
     wavelengths of the fixture node, read here with the FITS reader and cut
-    to the requested range; passing them through ``jnp`` under x32 would
-    round them to float32 and change the digest.
+    to the requested range; rounding them to float32 would
+    change the digest.
     """
     star = from_phoenix(
         5800.0,

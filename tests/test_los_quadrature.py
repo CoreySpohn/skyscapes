@@ -117,7 +117,7 @@ def test_radial_law_gradient_is_finite_past_the_power_overflow():
     differentiates it by central differences with a 1e-6 relative step.
     Tolerance: the value is exp(a ln x), so a rounding of its argument grows
     by |a ln x| (about 400 in float64); allow four times that in relative
-    epsilons. The finite-difference gradient is checked in float64 only, to
+    epsilons. The finite-difference gradient is checked to
     1e-5 relative to the largest component.
     """
     dtype = jnp.asarray(1.0).dtype
@@ -143,28 +143,27 @@ def test_radial_law_gradient_is_finite_past_the_power_overflow():
     assert expected > 0.0
     np.testing.assert_allclose(value, expected, rtol=tol, atol=0.0)
     assert np.all(np.isfinite(np.array(grads)))
-    if dtype == jnp.float64:
-        step = 1e-6
-        fd = np.array(
-            [
-                (
-                    reference(
-                        *(v * (1 + step) if k == j else v for k, v in enumerate(args))
-                    )
-                    - reference(
-                        *(v * (1 - step) if k == j else v for k, v in enumerate(args))
-                    )
+    step = 1e-6
+    fd = np.array(
+        [
+            (
+                reference(
+                    *(v * (1 + step) if k == j else v for k, v in enumerate(args))
                 )
-                / (2 * step * args[j])
-                for j in range(3)
-            ]
-        )
-        np.testing.assert_allclose(
-            np.array(grads) / expected,
-            fd / expected,
-            rtol=0,
-            atol=1e-5 * np.abs(fd / expected).max(),
-        )
+                - reference(
+                    *(v * (1 - step) if k == j else v for k, v in enumerate(args))
+                )
+            )
+            / (2 * step * args[j])
+            for j in range(3)
+        ]
+    )
+    np.testing.assert_allclose(
+        np.array(grads) / expected,
+        fd / expected,
+        rtol=0,
+        atol=1e-5 * np.abs(fd / expected).max(),
+    )
 
 
 def test_unusable_rule_is_rejected_at_construction():

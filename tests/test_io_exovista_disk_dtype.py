@@ -44,7 +44,7 @@ def test_load_disk_interpolates_without_dtype_warnings(wavelength_dtype, precisi
             * disk.native_grid.pixel_area
             * arcsec2rad**2
         )
-        # The knots are static host float64 in both precisions: the stored
+        # The knots are static host float64: the stored
         # microns widened, then scaled (exact digest).
         widened = np.asarray(wavelengths_um, dtype=np.float64) * um2nm
         assert disk.knots.digest == Knots(widened).digest

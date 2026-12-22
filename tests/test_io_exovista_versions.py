@@ -302,7 +302,7 @@ def test_phase_model_preserves_face_on_and_snapshot_spectra(
 
 
 def test_one_phase_grid_interval_resolves_the_spectrum(precision):
-    """A span of one grid interval retains its two endpoint spectra in both lanes."""
+    """A span of one grid interval retains its two endpoint spectra."""
     phases = np.deg2rad([90.0, 90.0 + 180.0 / 99]).astype(precision)
     table = TimeSeriesPhysicalModel(
         wavelengths_nm=[500.0, 600.0],
@@ -365,8 +365,8 @@ def test_import_centers_states_and_times_before_narrowing(
     of each host day offset, and 32 operations at the orbital radius for the
     Cartesian-to-frame conversion, Kepler evaluation and sky projection.
     At the knots, allow two roundings for linear interpolation of the recorded
-    float32 contrasts. The stellar spectrum is stored as float32 in either
-    process, so its photon flux allows four float32 roundings (storage, the
+    float32 contrasts. The stellar spectrum is stored as float32,
+    so its photon flux allows four float32 roundings (storage, the
     wavelength interpolation, and the Jy-to-photon conversion).
     """
     stored = float(roundoff(1.0, n_ops=4, dtype=np.float32))

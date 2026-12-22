@@ -161,8 +161,7 @@ neither. For a dusty system, build an individual `Scene` with the desired
 coordinates, disk and local zodi. A batch cannot accept dust later.
 
 The density needs an eccentricity distribution, because circular
-orbits have no density over all six orbital elements. Sampling and reading
-marks work in either precision. For `mark_log_density` and `log_intensity`,
+orbits have no density over all six orbital elements. For `mark_log_density` and `log_intensity`,
 enable x64 before building the population, hosts, and scenes. Both methods
 raise `hwoutils.PrecisionError` when x64 is disabled or those inputs have
 float32 working precision.

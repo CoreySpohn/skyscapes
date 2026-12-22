@@ -1,6 +1,5 @@
 """ExoVista Cartesian-state regressions against a Newtonian three-body solution."""
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -303,7 +302,7 @@ def test_phase_grid_uses_each_planets_assembled_ephemeris(jacobi_file, tmp_path)
     scene = from_exovista(
         path, planet_indices=[1, 0], load_disk=False, planet_spectra="phase"
     )
-    with jax.enable_x64(), fits.open(path) as hdul:
+    with fits.open(path) as hdul:
         reference = from_exovista(
             path, planet_indices=[1, 0], load_disk=False, planet_spectra="time"
         )
