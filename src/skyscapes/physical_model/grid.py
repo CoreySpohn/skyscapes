@@ -53,6 +53,11 @@ class GridPhysicalModel(AbstractPhysicalModel):
         """The wavelength grid [nm], float64 on the host."""
         return self.knots.nm
 
+    @property
+    def _phase_limits_rad(self):
+        """Ends of the phase axis [rad]."""
+        return jnp.deg2rad(self.phase_angle_deg[jnp.array([0, -1])])
+
     def contrast(
         self,
         phase_angle_rad: Array,

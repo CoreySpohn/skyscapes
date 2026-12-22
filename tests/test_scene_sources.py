@@ -688,6 +688,57 @@ def test_a_composite_derives_its_knots_from_its_components():
         _ = SumPhysicalModel(touching).knots
 
 
+@pytest.mark.parametrize("summed", [False, True], ids=["grid", "sum"])
+def test_an_empty_slot_reads_inside_a_narrow_phase_table(rule, summed):
+    """Fails if a padded slot makes a batch of valid planets raise.
+
+    The planets sit near 82 or 98 degrees and the table spans 6 degrees on
+    either side, so it leaves out the 90 degrees of a padded orbit. Every row
+    must equal its unbatched read to eight roundings, the empty slots must be
+    dark, and their gradient zero. A real planet outside the table must still raise.
+    """
+    probe = _scene(FlatStar(1.0), (LambertianPhysicalModel(jnp.array([0.3])),))
+    phase = float(np.rad2deg(probe.ephemeris(TIMES).phase_angle_rad(1, 0))[0])
+    knots = np.array([450.0, 850.0])
+
+    def row(count, centre=phase):
+        axis = np.array([centre - 6.0, centre + 6.0])
+        assert not axis[0] <= 90.0 <= axis[1]
+        model = GridPhysicalModel(knots, axis, np.array([[[5.0, 3.0], [3.0, 1.0]]]))
+        if summed:
+            model = SumPhysicalModel((model, LambertianPhysicalModel(jnp.array([0.3]))))
+        return _scene(FlatStar(1.0), (model,) * count)
+
+    singles = [row(1), row(2)]
+    batch = Scene.from_scenes(singles, capacity=3)
+    dark = eqx.tree_at(lambda s: s.valid, batch, jnp.zeros_like(batch.valid))
+    resolution = batch.resolution(rule)
+
+    @eqx.filter_jit
+    def read(scene, resolution):
+        return scene.sources(rule, resolution, TIMES).planets
+
+    planets = read(batch, resolution)
+    for i, single in enumerate(singles):
+        alone = read(single, single.resolution(rule))
+        assert jnp.all(
+            jnp.abs(planets[i, :, :, : i + 1] - alone) <= roundoff(alone, n_ops=8)
+        )
+        assert not np.any(planets[i, :, :, i + 1 :])
+    assert not np.any(read(dark, resolution))
+
+    slope = eqx.filter_grad(lambda s: read(s, resolution).sum())(batch)
+    for leaf in jax.tree.leaves(slope.planets[0].physical_model):
+        assert np.all(np.isfinite(leaf))
+        if leaf.ndim == 4:
+            assert np.any(leaf[0, 0]) and not np.any(leaf[0, 1:])
+
+    away = 2 * phase - 90.0
+    outside = Scene.from_scenes([row(1, away), row(2, away)])
+    with pytest.raises(eqx.EquinoxRuntimeError, match="Use phases"):
+        read(outside, outside.resolution(rule))
+
+
 @pytest.mark.parametrize("scalar_time", [False, True], ids=["array", "scalar"])
 def test_numpy_and_jax_input_build_one_scene(rule, precision, scalar_time):
     """Fails if array types change the scene or a scalar date loses its time axis.

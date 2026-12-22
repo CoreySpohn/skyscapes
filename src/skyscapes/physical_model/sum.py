@@ -1,5 +1,6 @@
 """Additive radiative components sharing one planet's geometry and radius."""
 
+import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array
 from optixstuff.spectral import Knots, same_wavelength, spectral_breaks
@@ -65,6 +66,12 @@ class SumPhysicalModel(AbstractPhysicalModel):
         """The components' interpolations, named together."""
         methods = sorted({c._knot_method for c in self.components if c._tabulated})
         return "sum of " + " and ".join(methods)
+
+    @property
+    def _phase_limits_rad(self):
+        """Phase range every component reads [rad]."""
+        lows, highs = zip(*(c._phase_limits_rad for c in self.components), strict=True)
+        return jnp.max(jnp.stack(lows)), jnp.min(jnp.stack(highs))
 
     def spectral_breaks_nm(self) -> np.ndarray:
         """Component spectral breaks on the common wavelength range [nm].

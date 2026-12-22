@@ -1303,8 +1303,12 @@ class Scene(eqx.Module):
         start = 0
         for planet in self.planets:
             stop = start + planet.n_planets
+            mask = self.valid[start:stop]
+            # An empty slot has no phase of its own. Read it where its model can.
+            low, high = planet.physical_model._phase_limits_rad
+            idle = like((low + high) / 2, phase)
             geometry = dict(
-                phase_angle_rad=phase[start:stop],
+                phase_angle_rad=jnp.where(mask[:, None], phase[start:stop], idle),
                 star_planet_distance_AU=distance[start:stop],
                 Rp_Rearth=jnp.where(
                     self.valid[start:stop],
@@ -1315,7 +1319,6 @@ class Scene(eqx.Module):
                 star=self.star,
                 dist_pc=self.dynamics.frame.dist_pc,
             )
-            mask = self.valid[start:stop]
             model = jax.tree_util.tree_map_with_path(
                 lambda path, x, mask=mask, planet=planet: (
                     jnp.where(

@@ -70,6 +70,11 @@ class AbstractPhysicalModel(eqx.Module):
         """Whether the model declares static knots."""
         return getattr(self, "knots", None) is not None
 
+    @property
+    def _phase_limits_rad(self):
+        """Lowest and highest phase angle the model reads [rad]."""
+        return 0.0, np.pi
+
     def spectral_breaks_nm(self) -> np.ndarray:
         """The knots of a tabulated model [nm]; an analytic one declares none.
 
