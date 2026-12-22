@@ -9,6 +9,7 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 import zodi
+from hwoutils.constants import MJD_ZERO_JD, um2nm
 from hwoutils.conversions import um_to_nm
 from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import as_float_leaf
@@ -22,8 +23,6 @@ from zodi.units import intensity_from_ab_mag_arcsec2, power_to_photon_intensity
 
 from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
-
-_FIRST_DATE_JD = 2400000.5  # 1858 November 17, where the modified Julian date starts
 
 
 class AbstractLocalZodi(eqx.Module):
@@ -151,7 +150,7 @@ class AYOZodi(AbstractLocalZodi):
         )
         return (
             power_to_photon_intensity(intensity_from_ab_mag_arcsec2(mag, wave), wave)
-            / 1000.0
+            / um2nm
         )
 
 
@@ -196,11 +195,12 @@ class LeinertZodi(AbstractLocalZodi):
                 "dec_deg=) or use a sightline-independent model such as AYOZodi"
             )
         epoch = sky_frame.epoch
-        if epoch.jd1 < _FIRST_DATE_JD:
+        first_d = float(epoch.days(jd=MJD_ZERO_JD))
+        if first_d > 0:  # the epoch is no date, so the time has to be one
             time_d = jnp.asarray(time_d)
             time_d = eqx.error_if(
                 time_d,
-                jnp.any(epoch.jd1 + epoch.jd2 + time_d < _FIRST_DATE_JD),
+                jnp.any(time_d < first_d),
                 "LeinertZodi depends on where the Sun is, but the scene has no date; "
                 "build it with Scene.from_classical(..., epoch=Epoch(jd)) or use a "
                 "model without a date such as AYOZodi",
@@ -216,7 +216,7 @@ class LeinertZodi(AbstractLocalZodi):
                 photon_units=True,
                 anchor="table19",
             )
-            / 1000.0
+            / um2nm
         )
 
 
