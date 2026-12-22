@@ -36,7 +36,7 @@ def test_radiance_contract(kind):
     wave = jnp.array([[500.0, 550.0], [600.0, 700.0]])
     fixed_v = (
         const.AB_ZERO_POINT_JY
-        * 10 ** (-0.4 * 22)
+        * 10 ** (-0.4 * 23)
         * 1e-26
         / (const.h * 550e-9)
         * 1e-9

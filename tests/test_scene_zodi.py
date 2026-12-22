@@ -35,6 +35,7 @@ def test_zodi_defaults_to_none_and_is_stored():
     """from_classical and the constructor carry the zodi on the scene."""
     assert _scene().local_zodi is None
     zodi = AYOZodi()
+    assert zodi.surface_brightness_mag_arcsec2 == 23.0
     scene = _scene(local_zodi=zodi)
     assert scene.local_zodi is zodi
     direct = Scene(scene.star, scene.planets, scene.dynamics, local_zodi=zodi)

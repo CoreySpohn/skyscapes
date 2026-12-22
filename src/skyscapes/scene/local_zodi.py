@@ -107,7 +107,11 @@ class AbstractLocalZodi(eqx.Module):
 
 @final
 class AYOZodi(AbstractLocalZodi):
-    """Fixed 22 AB mag/arcsec^2 at 550 nm with Table 19 spectral color.
+    """Fixed 23 AB mag/arcsec^2 at 550 nm with Table 19 spectral color.
+
+    The default is the local zodi of Stark et al. (2014), 23 in V. It is close to the
+    median over nearby target stars on good days. The ecliptic at 90 degrees from the
+    Sun is 22, which some exposure-time comparisons take: pass it by hand for those.
 
     The sky frame and time are accepted and ignored. The reference magnitude
     parameter sets the fixed apparent brightness; zodi owns the color model.
@@ -120,7 +124,7 @@ class AYOZodi(AbstractLocalZodi):
     """
 
     surface_brightness_mag_arcsec2: Array = eqx.field(
-        default=22.0, converter=as_float_leaf
+        default=23.0, converter=as_float_leaf
     )
     reference_wavelength_nm: Array = eqx.field(default=550.0, converter=as_float_leaf)
     flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)

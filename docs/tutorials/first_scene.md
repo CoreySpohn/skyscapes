@@ -342,7 +342,7 @@ returns a new scene with one piece swapped and the rest untouched.
 ```{code-cell} ipython3
 import equinox as eqx
 
-zodi = AYOZodi(surface_brightness_mag_arcsec2=22.0)
+zodi = AYOZodi(surface_brightness_mag_arcsec2=23.0)
 scene = eqx.tree_at(lambda s: s.local_zodi, scene, zodi, is_leaf=lambda x: x is None)
 print(scene.local_zodi)
 ```
@@ -350,10 +350,11 @@ print(scene.local_zodi)
 ## Light from the sky itself
 
 {class}`skyscapes.AYOZodi` is a fixed surface brightness with a wavelength dependence.
-The default is 22 AB magnitudes per square arcsecond at 550 nm, the order of the
-zodiacal light seen from the Earth's orbit at a high elongation from the Sun, and the
-value used in AYO (Altruistic Yield Optimization), the exoplanet yield code whose
-sky convention this class follows. A different sky is a different number, and the
+The default is 23 AB magnitudes per square arcsecond at 550 nm, about what a typical
+nearby star has behind it when it is well placed. Stark et al. (2014) use that value in
+AYO (Altruistic Yield Optimization), the exoplanet yield code whose sky convention this
+class follows. In the ecliptic, 90 degrees from the Sun, the sky is a magnitude
+brighter. A different sky is a different number, and the
 [local zodi geometry](../explanation/local_zodi_geometry.md) page shows how it changes
 with the sightline.
 
@@ -362,13 +363,13 @@ radiance = scene.local_zodi.photon_radiance(550.0, scene.sky_frame, 0.0)
 print("zodi radiance [ph/s/m^2/nm/sr]:", radiance)
 ```
 
-The printed radiance follows from the magnitude. An AB magnitude of 22 is a flux density
-of 3631 Jy times $10^{-0.4 \cdot 22}$ per square arcsecond. A steradian holds
+The printed radiance follows from the magnitude. An AB magnitude of 23 is a flux density
+of 3631 Jy times $10^{-0.4 \cdot 23}$ per square arcsecond. A steradian holds
 `rad2arcsec` squared square arcseconds, and the conversion to photons divides by the
 photon energy.
 
 ```{code-cell} ipython3
-per_arcsec2_jy = 3631.0 * 10 ** (-0.4 * 22.0)
+per_arcsec2_jy = 3631.0 * 10 ** (-0.4 * 23.0)
 estimate = jy_to_photons_per_nm_per_m2(per_arcsec2_jy * rad2arcsec**2, 550.0)
 print(f"from the magnitude: {estimate:.3e} ph/s/m^2/nm/sr")
 ```

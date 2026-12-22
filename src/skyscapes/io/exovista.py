@@ -540,7 +540,7 @@ def from_exovista(
             the first stellar timestamp. Pass a shared epoch to place several
             scenes on one clock.
         local_zodi: Local zodi model stored on the scene. The default is
-            :class:`~skyscapes.scene.AYOZodi` (22 mag per square arcsecond), built
+            :class:`~skyscapes.scene.AYOZodi` (23 mag per square arcsecond), built
             at each call so it takes the precision of the scene; ``None`` stores
             no zodi.
 
