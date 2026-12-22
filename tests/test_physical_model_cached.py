@@ -220,6 +220,7 @@ def test_cached_setup_roundtrip_using_fake_engines(tmp_path, monkeypatch):
         T_alpha=jnp.full((K,), 0.07),
         log_surface_albedo=jnp.full((K,), jnp.log10(0.3)),
         log_gravity_cgs=jnp.full((K,), jnp.log10(981.0)),
+        directions="column",
         low_nm=400.0,
         high_nm=1000.0,
         n_layers=20,

@@ -108,7 +108,9 @@ _FAKE_MOL_MASSES = (18.0, 44.0, 16.0, 32.0, 48.0)
 _FAKE_LOG_MMRS = (-3.0, -4.0, -6.0, -1.0, -7.0)
 
 
-def make_physical_model(K: int = 2, n_nu: int = 100, n_layers: int = 20):
+def make_physical_model(
+    K: int = 2, n_nu: int = 100, n_layers: int = 20, directions="column"
+):
     """Build an ExoJaxPhysicalModel with fake engines + default components.
 
     Constructs a five-molecule species tuple (H2O, CO2, CH4, O2, O3)
@@ -162,6 +164,7 @@ def make_physical_model(K: int = 2, n_nu: int = 100, n_layers: int = 20):
         rt_engine=rt,
         nu_grid=nu_grid,
         n_nu=n_nu,
+        directions=directions,
     )
 
 
@@ -401,6 +404,7 @@ def test_earth_modern_a_band_resolution_converges():
         high_nm=780.0,
         n_layers=30,
         databases_dir=str(databases_dir),
+        directions="column",
     )
     default_ratio = _a_band_ratio(ExoJaxPhysicalModel.from_default_setup(**kwargs))
     fine_ratio = _a_band_ratio(
@@ -886,6 +890,7 @@ def test_custom_molecule_set_works_end_to_end():
         rt_engine=rt,
         nu_grid=nu_grid,
         n_nu=n_nu,
+        directions="column",
     )
 
     # Shape + finiteness end-to-end.
@@ -936,6 +941,7 @@ def test_numpy_profiles_slice_per_planet_and_shared_arrays_are_refused():
             "rt_engine",
             "nu_grid",
             "n_nu",
+            "directions",
         )
     }
     with pytest.raises(ValueError, match="layer count"):
@@ -993,8 +999,96 @@ def test_physical_model_init_signature_uses_default_setup():
         "T_alpha",
         "log_surface_albedo",
         "log_gravity_cgs",
+        "directions",
     }
     for name in required_kwargs:
         assert name in sig.parameters, f"missing {name} in from_default_setup"
+    # How the atmosphere is lit is the caller's to say.
+    assert sig.parameters["directions"].default is inspect.Parameter.empty
     # Rp_Rearth should NOT be on the signature -- it lives on Planet now.
     assert "Rp_Rearth" not in sig.parameters
+
+
+# ---------------------------------------------------------------------------
+# directions: the atmosphere lit from the star and read toward the observer
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.float64_only(reason="the solve with directions refuses float32")
+@pytest.mark.parametrize("cached", [False, True])
+def test_clear_air_over_ground_is_a_matte_ball(cached, tmp_path):
+    """With nothing in the air the planet is a matte ball, and no more.
+
+    Fails if a factor of 2/3 or Lambert's curve is applied on top of the solve,
+    or if the ground is given to every azimuth term.
+    """
+    model = make_physical_model(K=2, n_nu=4, n_layers=3, directions=4)
+    model = eqx.tree_at(
+        lambda m: (
+            *(s.rayleigh_xs for s in m.species),
+            m.bulk.rayleigh_xs,
+            *(s.profile.log_mmr for s in m.species),
+        ),
+        model,
+        replace=(*[jnp.zeros(4)] * 6, *[jnp.full((2,), -300.0)] * 5),
+    )
+    model = eqx.tree_at(lambda m: m.clouds.log_opt_depth, model, jnp.full((2,), -300.0))
+    if cached:
+        PrecomputedPhysicalModel.from_physical_model(model).save(tmp_path / "a.npz")
+        model = PrecomputedPhysicalModel.load(tmp_path / "a.npz")
+        assert model.directions == 4
+    phase = jnp.array([[0.0, 1.0, 2.2], [0.4, 1.6, jnp.pi]])
+    dist, radius = jnp.full((2, 3), 1.3), jnp.array([1.0, 2.0])
+    wavelengths = jnp.array([500.0, 800.0])
+    got = model.contrast_cube(phase, dist, wavelengths, radius)
+    ball = LambertianPhysicalModel(Ag=jnp.full((2,), 2.0 / 3.0 * 0.3))
+    want = ball.contrast(phase, dist, wavelengths[0], radius)
+    np.testing.assert_allclose(got[0], want, rtol=1e-9, atol=1e-22)
+    np.testing.assert_allclose(got[1], want, rtol=1e-9, atol=1e-22)
+    one = model.contrast(phase, dist, wavelengths[1], radius)
+    np.testing.assert_allclose(one, got[1], rtol=1e-12)
+
+
+@pytest.mark.float64_only(reason="the solve with directions refuses float32")
+def test_directions_change_color_with_phase_and_give_slopes():
+    """A cloudy atmosphere changes color with phase, and abundances have slopes."""
+    model = make_physical_model(K=1, n_nu=6, n_layers=4, directions=3)
+    model = eqx.tree_at(
+        lambda m: (m.clouds.log_pressure_bar, m.clouds.log_opt_depth),
+        model,
+        replace=(jnp.array([-0.3]), jnp.array([0.7])),
+    )
+    model = eqx.tree_at(lambda m: m.surface.spectrum, model, jnp.linspace(0.2, 1.0, 6))
+    phase = jnp.array([[0.5, 2.0]])
+    dist, radius = jnp.ones((1, 2)), jnp.ones(1)
+    wavelengths = jnp.array([420.0, 900.0])
+
+    @jax.jit
+    def cube(model):
+        return model.contrast_cube(phase, dist, wavelengths, radius)
+
+    color = cube(model)[0, 0] / cube(model)[1, 0]
+    assert not np.isclose(color[0], color[1], rtol=1e-2)
+    with pytest.raises(ValueError, match="depends on the angles"):
+        model.reflectivity()
+
+    def total(log_albedo):
+        moved = eqx.tree_at(lambda m: m.surface.log_albedo, model, log_albedo)
+        return cube(moved).sum()
+
+    at = model.surface.log_albedo
+    step = 1e-5
+    np.testing.assert_allclose(
+        jax.grad(total)(at)[0],
+        (total(at + step) - total(at - step)) / (2 * step),
+        rtol=1e-6,
+    )
+    slopes = eqx.filter_grad(lambda m: cube(m).sum())(model)
+    assert all(bool(jnp.all(jnp.isfinite(x))) for x in jax.tree.leaves(slopes))
+
+
+@pytest.mark.parametrize("directions", ["angles", 1, 6.0])
+def test_directions_is_a_number_or_column(directions):
+    """Anything but ``"column"`` or an int of at least 2 is refused."""
+    with pytest.raises(ValueError, match="directions must be"):
+        make_physical_model(K=1, directions=directions)

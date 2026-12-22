@@ -29,15 +29,17 @@ class Contribution(NamedTuple):
             absorber this is zero. For Rayleigh ``ssa=1`` so it equals
             ``dtau_total``. For a partly-absorbing cloud with single-
             scattering albedo ``ssa_c``, this is ``ssa_c * dtau_cloud``.
-        g_weighted_num: ``g * dtau_scatter`` numerator for the weighted-
-            average asymmetry parameter, shape ``(n_layers, n_nu)``.
-            Rayleigh contributes zero (isotropic, ``g=0``). A cloud with
-            asymmetry ``g_c`` contributes ``g_c * ssa_c * dtau_cloud``.
+        moments: Legendre moments ``chi_l`` of the phase function
+            ``sum_l (2 l + 1) chi_l P_l(cos)`` of that scattering, ``chi_0 = 1``,
+            shape ``(order,)``, or ``(order, n_nu)`` if they change with
+            wavelength. Moments past ``order`` are zero. ``chi_1`` is the
+            asymmetry parameter ``g``. A component has one phase function;
+            what does not scatter gives ``(1,)``.
     """
 
     dtau_total: Array
     dtau_scatter: Array
-    g_weighted_num: Array
+    moments: Array
 
 
 class AbstractTPProfile(eqx.Module, strict=True):
@@ -81,7 +83,7 @@ class AbstractAbsorption(eqx.Module, strict=True):
     ) -> Contribution:
         """Absorption contribution.
 
-        ``dtau_scatter`` and ``g_weighted_num`` are zero for pure
+        ``dtau_scatter`` is zero for pure
         absorbers, but the return shape is the same as for scattering
         components so the atmosphere can combine them uniformly.
 
@@ -115,8 +117,7 @@ class AbstractScattering(eqx.Module, strict=True):
     ) -> Contribution:
         """Scattering contribution from tracked species + optional bulk gas.
 
-        For a pure scatterer ``dtau_total == dtau_scatter``;
-        ``g_weighted_num`` is zero for isotropic Rayleigh.
+        For a pure scatterer ``dtau_total == dtau_scatter``.
 
         Args:
             species: Species of one planet, each with its Rayleigh cross-section

@@ -132,7 +132,8 @@ return NaN, including under JIT.
 ## Reflected light on the same axis
 
 `ExoJaxPhysicalModel.contrast_cube` returns planet-to-star flux ratios, with
-wavelength first. Multiplying by the stellar flux density in Jy puts reflected
+wavelength first; how that model is lit is its `directions`
+([reflected light](reflected_light.md)). Multiplying by the stellar flux density in Jy puts reflected
 and thermal light on one axis. Both models accept wavelengths from the
 ultraviolet to the infrared when built over that range
 (`low_nm` and `high_nm`); a single reflected model
