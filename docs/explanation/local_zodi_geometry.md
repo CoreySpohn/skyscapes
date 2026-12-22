@@ -22,6 +22,7 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
+from hwoutils.epoch import Epoch
 from orbix.observatory import ecliptic_pointing
 from orbix.system import SkyFrame
 
@@ -88,7 +89,9 @@ the [scene geometry page](scene_geometry.md) draws for a disk grain.
 A scene that carries a sky position (`ra_deg`, `dec_deg`) supplies it through
 `scene.sky_frame`, and `LeinertZodi.photon_radiance(wavelength_nm, sky_frame,
 time_d)` derives both angles itself. A scene without a position raises a
-`ValueError`; `AYOZodi` and `PrecomputedZodi` ignore the frame.
+`ValueError`. One without a date is refused as well, because the place of the Sun
+depends on it: give the scene an `epoch`, or absolute Julian dates as `time_d`.
+`AYOZodi` and `PrecomputedZodi` ignore the frame.
 
 The angles come from {func}`orbix.observatory.ecliptic_pointing`, which takes a
 right ascension, a declination, the reference epoch and a time in days. It is
@@ -96,7 +99,7 @@ the call to use when a figure or a keep-out check needs the angles on their own.
 
 ```{code-cell} ipython3
 zodi = LeinertZodi()
-frame = SkyFrame(10.0, ra_deg=100.0, dec_deg=-20.0)
+frame = SkyFrame(10.0, Epoch(2461000.5), ra_deg=100.0, dec_deg=-20.0)
 
 radiance = zodi.photon_radiance(jnp.array([500.0, 600.0]), frame, 120.0)
 ecl_lat, helio_lon = ecliptic_pointing(frame.ra_deg, frame.dec_deg, frame.epoch, 120.0)

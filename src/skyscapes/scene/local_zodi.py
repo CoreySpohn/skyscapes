@@ -9,6 +9,7 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 import zodi
+from hwoutils.constants import MJD_ZERO_JD, um2nm
 from hwoutils.conversions import um_to_nm
 from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import as_float_leaf
@@ -149,7 +150,7 @@ class AYOZodi(AbstractLocalZodi):
         )
         return (
             power_to_photon_intensity(intensity_from_ab_mag_arcsec2(mag, wave), wave)
-            / 1000.0
+            / um2nm
         )
 
 
@@ -164,6 +165,10 @@ class LeinertZodi(AbstractLocalZodi):
     adjustable reference magnitude. At (longitude=90, latitude=0) the V-band
     brightness is approximately 22 AB mag/arcsec^2; AYO's rounded 22-mag
     normalization differs slightly from the absolute table value.
+
+    The brightness depends on where the Sun is, so the scene needs a date: an
+    ``epoch``, or absolute Julian dates as ``time_d`` when the epoch is left at day
+    zero. A date before 1858 is refused as a missing one.
 
     Attributes:
         flux_scale: Dimensionless factor on the local zodi alone, default one.
@@ -189,8 +194,19 @@ class LeinertZodi(AbstractLocalZodi):
                 "position; build it with Scene.from_classical(..., ra_deg=, "
                 "dec_deg=) or use a sightline-independent model such as AYOZodi"
             )
+        epoch = sky_frame.epoch
+        first_d = float(epoch.days(jd=MJD_ZERO_JD))
+        if first_d > 0:  # the epoch is no date, so the time has to be one
+            time_d = jnp.asarray(time_d)
+            time_d = eqx.error_if(
+                time_d,
+                jnp.any(time_d < first_d),
+                "LeinertZodi depends on where the Sun is, but the scene has no date; "
+                "build it with Scene.from_classical(..., epoch=Epoch(jd)) or use a "
+                "model without a date such as AYOZodi",
+            )
         latitude_deg, longitude_deg = ecliptic_pointing(
-            sky_frame.ra_deg, sky_frame.dec_deg, sky_frame.epoch, time_d
+            sky_frame.ra_deg, sky_frame.dec_deg, epoch, time_d
         )
         return (
             zodi.specific_intensity(
@@ -200,7 +216,7 @@ class LeinertZodi(AbstractLocalZodi):
                 photon_units=True,
                 anchor="table19",
             )
-            / 1000.0
+            / um2nm
         )
 
 
