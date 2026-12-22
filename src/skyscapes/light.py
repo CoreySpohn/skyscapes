@@ -17,6 +17,7 @@ from optixstuff.spectral import Quadrature, Resolution, gauss_legendre_cells
 
 from ._tables import is_table
 from .disk._cells import integrate_disk
+from .geometry import planet_geometry
 from .scene import Scene
 from .scene.star import _NodeStar
 
@@ -112,16 +113,15 @@ def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
         jnp.asarray(stop_s - start_s), stop_s < start_s, "Reversed source window"
     )
     points, weights = leggauss(5)
-    times = (start_s + duration * jnp.asarray((points + 1) / 2)) / d2s
+    times_s = start_s + duration * jnp.asarray((points + 1) / 2)
     mean = jnp.asarray(weights / 2)
-    eph = scene.ephemeris(times)
-    offsets = scene.positions(times, ephemeris=eph)
-    star, scale, planets = scene._node_star_and_planets(quad, resolution, times, eph)
+    geometry = planet_geometry(scene, times_s)
+    star, scale, planets = scene._node_star_and_planets(quad, resolution, geometry)
     flux = planets[0]
     light = jnp.einsum("q,qkt->kt", rule.weights_nm, flux) * mean
     total = light.sum(axis=-1, keepdims=True)
     fraction = jnp.where(total == 0, mean, light / jnp.where(total == 0, 1, total))
-    center = jnp.einsum("akt,kt->ka", offsets, fraction)
+    center = jnp.einsum("kta,kt->ka", geometry.offset_arcsec, fraction)
     diameter = scene.star.angular_diameter_arcsec(scene.dist_pc)
     return Sources(
         ("star", *(f"planet[{i}]" for i in range(scene.n_planets))),

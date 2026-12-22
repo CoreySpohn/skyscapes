@@ -20,6 +20,7 @@ from .test_physical_model_emission import _model as emission_model
 from .test_physical_model_emission import engines  # noqa: F401
 from .test_physical_model_exojax import make_physical_model
 from .test_physical_model_grid import _flat_grid
+from .test_scene_system import _system
 
 
 def _model(dtype=None):
@@ -152,6 +153,8 @@ def test_default_time_hook_preserves_existing_model_behavior(kind, request):
 
     Thermal flux allows three roundings for stellar division, component
     addition and stellar multiplication. Reflection is bitwise identical.
+    The scene and direct reads must preserve every bit for all models
+    when given the same orbit, including thermal flux without division.
     """
     if kind == "lambertian":
         model = physical_model.LambertianPhysicalModel(Ag=jnp.array([0.3, 0.5]))
@@ -205,6 +208,25 @@ def test_default_time_hook_preserves_existing_model_behavior(kind, request):
         np.testing.assert_array_equal(flux, expected)
     if kind in ("lambertian", "grid", "precomputed", "exojax"):
         np.testing.assert_array_equal(contrast, model.contrast(*args))
+
+    scene = _system(
+        star,
+        (Planet(args[3], model),),
+        a_AU=jnp.arange(1, count + 1, dtype=times.dtype),
+    )
+    eph = scene.ephemeris(times)
+    indices = eph.scene_planet_indices
+    direct = model.photon_flux_density(
+        args[2],
+        time_d=times,
+        phase_angle_rad=eph.phase_angle_rad(indices, 0),
+        star_planet_distance_AU=eph.distance_AU(indices, 0),
+        Rp_Rearth=args[3],
+        star=star,
+        dist_pc=scene.dist_pc,
+    )
+    via_scene = scene.planet_flux_densities(args[2], times, ephemeris=eph)
+    np.testing.assert_array_equal(via_scene, direct)
 
 
 @vv.case("planet-phase", "code-verification")

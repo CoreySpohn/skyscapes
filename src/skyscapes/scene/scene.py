@@ -30,6 +30,7 @@ from .._repr import indent
 from .._sample_time import SampledSystem, with_sample_origin
 from .._tables import ProductTable, is_table
 from ..disk import AbstractDisk
+from ..geometry import _from_ephemeris, _observables
 from ..physical_model import LambertianPhysicalModel, lambert_phase
 from . import _system_batch
 from ._system_batch import _PAD_ORBIT
@@ -81,21 +82,6 @@ def _time_axis(ephemeris: Ephemeris) -> Ephemeris:
     return ephemeris
 
 
-@eqx.filter_jit
-def _planet_geometry(ephemeris, indices):
-    """Read stellar distance and illumination angle in planet order."""
-    phase = ephemeris.phase_angle_rad(indices, 0)
-    # Vectorized atan2(0, negative) can miss pi by one float32 spacing, which
-    # leaves a planet at exact inferior conjunction faintly lit. Snap exact
-    # alignment on the near side to pi, so a new planet is dark. The phase
-    # angle belongs to orbix; this guard moves there when orbix gains it.
-    east, north = ephemeris.offset_arcsec(indices, 0)
-    new_phase = (east == 0) & (north == 0) & (phase > jnp.pi / 2)
-    return ephemeris.distance_AU(indices, 0), jnp.where(
-        new_phase, like(jnp.pi, phase), phase
-    )
-
-
 @jax.jit
 def lambertian_from_area(
     ephemeris: Ephemeris, albedo_area_AU2: ArrayLike
@@ -122,7 +108,7 @@ def lambertian_from_area(
         if isinstance(ephemeris, _SceneEphemeris)
         else jnp.arange(1, count + 1)
     )
-    distance, phase = _planet_geometry(ephemeris, indices)
+    distance, phase, _, _ = _observables(ephemeris, indices)
     contrast = area[:, None] * lambert_phase(phase) / distance**2
     return (
         ephemeris.separation_arcsec(indices, 0),
@@ -1291,34 +1277,26 @@ class Scene(eqx.Module):
         eph = self.ephemeris(time_d) if ephemeris is None else ephemeris
         return eph.radial_velocity_m_per_s(0, "barycenter")
 
-    def _planet_groups(self, time_d, ephemeris):
-        """Yield each planet group's masked model, geometry and scale.
-
-        Geometry is star-relative phase and distance, each (K, T), with the
-        radius, times, host star and distance. ``time_d`` is days from the
-        scene epoch.
-        """
+    def _geometry(self, time_d, ephemeris=None):
+        """Keep the original time coordinates for legacy spectral tables."""
+        if jnp.ndim(time_d) == 0:
+            # Sampled scenes subtract their first sample before narrowing host dates.
+            if isinstance(self.dynamics, SampledSystem) and not (
+                isinstance(time_d, jax.Array) or is_traced(time_d)
+            ):
+                time_d = np.atleast_1d(time_d)
+            else:
+                time_d = jnp.atleast_1d(time_d)
         eph = self.ephemeris(time_d) if ephemeris is None else ephemeris
-        distance, phase = _planet_geometry(eph, eph.scene_planet_indices)
+        return _from_ephemeris(self, time_d, _time_axis(eph))
+
+    def _planet_groups(self, geometry):
+        """Prepare each model once and adapt its record to the spectral calls."""
         start = 0
         for planet in self.planets:
             stop = start + planet.n_planets
-            mask = self.valid[start:stop]
-            # An empty slot has no phase of its own. Read it where its model can.
-            low, high = planet.physical_model._phase_limits_rad
-            idle = like((low + high) / 2, phase)
-            geometry = dict(
-                phase_angle_rad=jnp.where(mask[:, None], phase[start:stop], idle),
-                star_planet_distance_AU=distance[start:stop],
-                Rp_Rearth=jnp.where(
-                    self.valid[start:stop],
-                    planet.Rp_Rearth,
-                    jnp.zeros_like(planet.Rp_Rearth),
-                ),
-                time_d=time_d,
-                star=self.star,
-                dist_pc=self.dynamics.frame.dist_pc,
-            )
+            group = geometry._group(slice(start, stop))
+            mask = group.present
 
             def fill(path, x, mask=mask):
                 # A mask on the output cannot undo NaNs in a host derivative.
@@ -1329,7 +1307,21 @@ class Scene(eqx.Module):
                 return jnp.where(present, x, jax.lax.stop_gradient(idle))
 
             model = jax.tree_util.tree_map_with_path(fill, planet.physical_model)
-            yield model, geometry, jnp.where(mask, planet.flux_scale, 0)
+            model = model.at_geometry(group)
+            # An idle slot must stay inside a phase table's domain.
+            low, high = model._phase_limits_rad
+            phase = group.phase_angle_rad()
+            arguments = dict(
+                phase_angle_rad=jnp.where(
+                    mask[:, None], phase, like((low + high) / 2, phase)
+                ),
+                star_planet_distance_AU=group.star_planet_distance_AU,
+                Rp_Rearth=group.Rp_Rearth,
+                time_d=group.time_d,
+                star=self.star,
+                dist_pc=group.dist_pc,
+            )
+            yield model, arguments, jnp.where(mask, planet.flux_scale, 0)
             start = stop
 
     def _photometry(self, wavelength_nm, time_d, ephemeris, *, flux=False):
@@ -1339,12 +1331,13 @@ class Scene(eqx.Module):
         """
         if wavelength_nm is not None and jnp.size(wavelength_nm) != 1:
             raise ValueError("need one wavelength; use contrast_cube")
+        record = self._geometry(time_d, ephemeris)
         values = []
-        for model, geometry, scale in self._planet_groups(time_d, ephemeris):
+        for model, arguments, scale in self._planet_groups(record):
             value = (
-                model.photon_flux_density(wavelength_nm, **geometry)
+                model.photon_flux_density(wavelength_nm, **arguments)
                 if flux
-                else model.contrast_at_time(wavelength_nm=wavelength_nm, **geometry)
+                else model.contrast_at_time(wavelength_nm=wavelength_nm, **arguments)
             )
             values.append(value * scale.reshape(scale.shape + (1,) * (value.ndim - 1)))
         result = (
@@ -1531,7 +1524,7 @@ class Scene(eqx.Module):
         """Read every source on the nodes of a band rule, without the scene digests."""
         dist_pc = self.dynamics.frame.dist_pc
         unscaled, scale, planets = self._node_star_and_planets(
-            quadrature, resolution, time_d, ephemeris
+            quadrature, resolution, self._geometry(time_d, ephemeris)
         )
         zodi = None
         if self.local_zodi is not None:
@@ -1573,25 +1566,18 @@ class Scene(eqx.Module):
             field_galaxies=galaxies,
         )
 
-    def _node_star_and_planets(self, quadrature, resolution, time_d, ephemeris):
+    def _node_star_and_planets(self, quadrature, resolution, geometry):
         """Unscaled node star (W, Q, T), its scale and node planet flux (W, Q, K, T)."""
-        if jnp.ndim(time_d) == 0:
-            # Sampled scenes subtract their first sample before narrowing host dates.
-            if isinstance(self.dynamics, SampledSystem) and not (
-                isinstance(time_d, jax.Array) or is_traced(time_d)
-            ):
-                time_d = np.atleast_1d(time_d)
-            else:
-                time_d = jnp.atleast_1d(time_d)
+        time_d = geometry.time_d
         unscaled = self.star._node_flux_density(
             quadrature, resolution, time_d, dist_pc=self.dynamics.frame.dist_pc
         )
         scale = jnp.asarray(self.star.flux_scale)
         star = scale * unscaled
         values = []
-        for model, geometry, planet_scale in self._planet_groups(time_d, ephemeris):
+        for model, arguments, planet_scale in self._planet_groups(geometry):
             value = model.node_photon_flux_density(
-                quadrature, resolution, **geometry, star_nodes=star
+                quadrature, resolution, **arguments, star_nodes=star
             )
             values.append(value * planet_scale[:, None])
         nodes = quadrature.nodes_nm
@@ -1699,7 +1685,7 @@ class Scene(eqx.Module):
             return jnp.where(response > 0, contrast, jnp.full_like(contrast, jnp.nan))
 
         unscaled, scale, planet = self._node_star_and_planets(
-            quadrature, resolution, time_d, ephemeris
+            quadrature, resolution, self._geometry(time_d, ephemeris)
         )
         star = scale * unscaled
         if transmission is not None:

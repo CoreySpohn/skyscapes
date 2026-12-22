@@ -6,6 +6,7 @@ from jaxtyping import Array
 from optixstuff.spectral import Knots, same_wavelength, spectral_breaks
 
 from .._tables import SMOOTH_DEGREE
+from ..geometry import Geometry
 from .base import AbstractPhysicalModel
 
 
@@ -25,6 +26,10 @@ class SumPhysicalModel(AbstractPhysicalModel):
     """
 
     components: tuple[AbstractPhysicalModel, ...]
+
+    def at_geometry(self, geometry: Geometry) -> "SumPhysicalModel":
+        """Share one geometry among reflected and emitted components."""
+        return SumPhysicalModel(tuple(c.at_geometry(geometry) for c in self.components))
 
     @property
     def _tabulated(self) -> bool:

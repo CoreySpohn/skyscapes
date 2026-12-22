@@ -34,6 +34,7 @@ from jaxtyping import Array
 from optixstuff.spectral import digest_knots
 
 from .._tables import ProductTable, product_key
+from ..geometry import Geometry
 
 
 class AbstractPhysicalModel(eqx.Module):
@@ -57,6 +58,15 @@ class AbstractPhysicalModel(eqx.Module):
 
     spectral_degree: ClassVar[int] = 1
     _knot_method: ClassVar[str] = "linear"
+
+    def at_geometry(self, geometry: Geometry) -> "AbstractPhysicalModel":
+        """Prepare the spectral model for all times before wavelength mapping.
+
+        A phase-only model needs no preparation. Scene passes the record's
+        phase, separation, radius, time and distance to its usual kernels.
+        Override to use directions or velocities, keeping the same knots.
+        """
+        return self
 
     @property
     def knot_digest(self) -> str | None:
