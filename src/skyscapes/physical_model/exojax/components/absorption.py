@@ -30,7 +30,7 @@ def _absorption(pairs, temperature, pressure, gravity, rt_engine):
         shape = (pressure.shape[0], rt_engine.nu_grid.shape[0])
         total = jnp.zeros(shape, dtype=temperature.dtype)
     zeros = jnp.zeros_like(total)
-    return Contribution(dtau_total=total, dtau_scatter=zeros, g_weighted_num=zeros)
+    return Contribution(dtau_total=total, dtau_scatter=zeros, moments=jnp.ones(1))
 
 
 class Absorption(AbstractAbsorption):

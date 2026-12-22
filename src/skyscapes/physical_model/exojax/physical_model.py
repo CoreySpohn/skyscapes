@@ -63,9 +63,10 @@ from optixstuff.spectral import Knots
 
 from ..._repr import indent
 from ..._tables import wavenumber_knots
+from .._layers import Reflection, reflect
 from ..base import AbstractPhysicalModel
 from ..cached import PrecomputedPhysicalModel
-from ..lambertian import project_reflected
+from ..lambertian import project_reflected, project_reflection
 from .components import (
     MOLECULE_RECIPES,
     Absorption,
@@ -347,8 +348,53 @@ def _precompute_absorption_model(model: ExoJaxPhysicalModel) -> ExoJaxPhysicalMo
     )
 
 
+def _first_moment(part):
+    """``g`` times the scattering depth of one contribution."""
+    if part.moments.shape[0] < 2:
+        return jnp.zeros_like(part.dtau_scatter)
+    return part.moments[1] * part.dtau_scatter
+
+
 class ExoJaxPhysicalModel(AbstractPhysicalModel):
-    """Composition-based reflected-light planet model over ExoJAX's 2-stream RT.
+    """Composition-based reflected-light planet model of one plane-parallel column.
+
+    ``directions`` says how the atmosphere is lit, and has no default.
+
+    A number (6 is a good one) lights each place of the disk from the direction
+    of the star and reads it from the direction of the observer: a solve with
+    that many Gauss directions per hemisphere (``reflect``), then an integral
+    over the lit disk. Colors and band depths change with the phase angle.
+    Needs float64. One solve serves all phase angles, and its cost grows with
+    the number of points of ``nu_grid``: build a grid no finer than needed.
+
+    ``"column"`` computes one column in light that comes evenly from all sides
+    (ExoJAX's two-stream solver), and multiplies the share that comes back by
+    2/3, Lambert's phase function and ``(Rp/a)^2``. A planet then has the same
+    colors and band depths at every phase. It is a thousand times faster, for
+    searches and first fits. For an Earth under a water cloud over half the
+    planet (ground albedo 0.15; synthetic absorption), ``"column"`` over the
+    solve with angles is:
+
+    =========================  ====  ====  ====  ====  ====  ====
+    Phase angle [deg]            30    60    90   105   120   135
+    =========================  ====  ====  ====  ====  ====  ====
+    Brightness at 550 nm       1.18  1.18  1.03  0.87  0.67  0.44
+    Brightness at 850 nm       1.24  1.18  1.00  0.85  0.64  0.40
+    =========================  ====  ====  ====  ====  ====  ====
+
+    and the solve with angles gives, where ``"column"`` has one value for all:
+
+    =========================  =====  =====  =====  =====  =====  =====
+    Color 450 / 850 nm (1.18)   1.29   1.20   1.13   1.10   1.06   0.94
+    Oxygen in 5.4 nm (0.700)   0.657  0.675  0.706  0.728  0.756  0.795
+    Water at 940 nm (0.534)    0.622  0.601  0.545  0.501  0.447  0.389
+    =========================  =====  =====  =====  =====  =====  =====
+
+    Neither treats polarization (for deep clear gas the geometric albedo is 6
+    percent higher with it), the round shape of the air near the limb (do not
+    trust phase angles beyond 150 degrees), the glint of an ocean, or weather
+    and spots that turn with the planet. A planet with clouds over a part of it
+    is a ``SumPhysicalModel`` of two of these models with weights.
 
     Gravity and composition are fittable per-planet PyTree leaves. Each
     physics component owns its per-planet leaves. The RT engine and spectral
@@ -373,6 +419,8 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
         nu_grid: Wavenumber grid [cm^-1]: static float64 host data, the exact
             values the opacity engine was built on.
         n_nu: Length of ``nu_grid`` (static for JIT).
+        directions: Gauss directions per hemisphere (at least 2), or
+            ``"column"``. Static.
     """
 
     # Top-level per-planet state
@@ -393,6 +441,7 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
     rt_engine: Any = eqx.field(static=True)
     nu_grid: HostGrid = eqx.field(static=True, converter=HostGrid)
     n_nu: int = eqx.field(static=True)
+    directions: int | str = eqx.field(static=True)
 
     # The spectrum is linear in wavenumber between grid points.
     _knot_method: ClassVar[str] = "linear-in-wavenumber"
@@ -400,6 +449,12 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
     def __check_init__(self):
         """Refuse a species profile leaf whose leading axis is not the planet axis."""
         _check_species_planet_axis(self)
+        if self.directions != "column" and (
+            not isinstance(self.directions, int) or self.directions < 2
+        ):
+            raise ValueError(
+                f'directions must be "column" or an int >= 2; got {self.directions!r}'
+            )
 
     @property
     def knots(self) -> Knots:
@@ -415,6 +470,7 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
         T_alpha: Array,
         log_surface_albedo: Array,
         log_gravity_cgs: Array,
+        directions: int | str,
         log_cloud_pressure_bar: Array | None = None,
         log_cloud_opt_depth: Array | None = None,
         surface_albedo_spectrum: Array | None = None,
@@ -445,6 +501,8 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
             T_alpha: Per-planet T-P power-law exponent, ``(K,)``.
             log_surface_albedo: Per-planet surface scaling, ``(K,)``.
             log_gravity_cgs: Per-planet log10 gravity, ``(K,)``.
+            directions: How the atmosphere is lit: directions per hemisphere,
+                or ``"column"``. See the class.
             log_cloud_pressure_bar: Per-planet cloud-deck pressure, ``(K,)``.
             log_cloud_opt_depth: Per-planet cloud optical depth, ``(K,)``.
             surface_albedo_spectrum: ``(n_nu,)`` spectral profile.
@@ -512,6 +570,7 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
             rt_engine=engines["rt_engine"],
             nu_grid=engines["nu_grid"],
             n_nu=engines["n_nu"],
+            directions=directions,
         )
 
     @classmethod
@@ -544,6 +603,7 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
         T_alpha: Array,
         log_surface_albedo: Array,
         log_gravity_cgs: Array,
+        directions: int | str,
         log_cloud_pressure_bar: Array | None = None,
         log_cloud_opt_depth: Array | None = None,
         surface_albedo_spectrum: Array | None = None,
@@ -580,6 +640,7 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
             T_alpha: See :meth:`from_default_setup`.
             log_surface_albedo: See :meth:`from_default_setup`.
             log_gravity_cgs: See :meth:`from_default_setup`.
+            directions: See :meth:`from_default_setup`.
             log_cloud_pressure_bar: See :meth:`from_default_setup`.
             log_cloud_opt_depth: See :meth:`from_default_setup`.
             surface_albedo_spectrum: See :meth:`from_default_setup`.
@@ -607,6 +668,7 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
             "T_alpha": T_alpha,
             "log_surface_albedo": log_surface_albedo,
             "log_gravity_cgs": log_gravity_cgs,
+            "directions": directions,
             "log_cloud_pressure_bar": log_cloud_pressure_bar,
             "log_cloud_opt_depth": log_cloud_opt_depth,
             "surface_albedo_spectrum": surface_albedo_spectrum,
@@ -635,8 +697,8 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
         cached.save(cache_path)
         return cached
 
-    def _reflectivity_one_planet(self, k: int) -> Array:
-        """Plane-parallel reflectivity for the k-th planet, shape ``(n_nu,)``.
+    def _layers_of(self, k: int):
+        """What each component adds to the k-th planet's layers, and its ground.
 
         Indexes every K-shaped leaf at position ``k`` (cheap; JIT
         traces this as plain array indexing). With per-species mmr
@@ -671,16 +733,62 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
             self.n_nu,
         )
 
+        refl_surface = self.surface.compute_refl(self.surface.log_albedo[k], self.n_nu)
+        return (abs_c, scat_c, cloud_c), refl_surface
+
+    def _reflectivity_one_planet(self, k: int) -> Array:
+        """Plane-parallel reflectivity for the k-th planet, shape ``(n_nu,)``."""
+        (abs_c, scat_c, cloud_c), refl_surface = self._layers_of(k)
         dtau_total = abs_c.dtau_total + scat_c.dtau_total + cloud_c.dtau_total
         dtau_scatter = abs_c.dtau_scatter + scat_c.dtau_scatter + cloud_c.dtau_scatter
-        g_num = abs_c.g_weighted_num + scat_c.g_weighted_num + cloud_c.g_weighted_num
+        g_num = _first_moment(abs_c) + _first_moment(scat_c) + _first_moment(cloud_c)
 
         ssa = jnp.where(dtau_total > 0, dtau_scatter / dtau_total, 0.0)
         g_asym = jnp.where(dtau_scatter > 0, g_num / dtau_scatter, 0.0)
 
-        refl_surface = self.surface.compute_refl(self.surface.log_albedo[k], self.n_nu)
         F_unit = jnp.ones(self.n_nu)
         return self.rt_engine.run(dtau_total, ssa, g_asym, refl_surface, F_unit)
+
+    def _reflection_one_planet(self, k: int) -> Reflection:
+        """Solve the k-th planet's atmosphere for every pair of directions."""
+        parts, ground = self._layers_of(k)
+        total = sum(part.dtau_total for part in parts)
+        safe = jnp.where(total > 0, total, 1.0)
+        share = jnp.stack([part.dtau_scatter / safe for part in parts])
+        moments = [
+            part.moments[:, None] if part.moments.ndim == 1 else part.moments
+            for part in parts
+        ]
+        order = max(m.shape[0] for m in moments)
+        waves = max(m.shape[1] for m in moments)
+        moments = jnp.stack(
+            [
+                jnp.broadcast_to(
+                    jnp.pad(m, ((0, order - m.shape[0]), (0, 0))), (order, waves)
+                )
+                for m in moments
+            ],
+            axis=1,
+        )
+        return reflect(total, share, moments, ground, self.directions)
+
+    def reflection(self) -> Reflection:
+        """Solve every planet's atmosphere with ``directions``, once for all phases.
+
+        Returns:
+            A ``Reflection`` whose arrays have a leading ``K`` axis, on
+            ``nu_grid``.
+
+        Raises:
+            ValueError: For ``directions="column"``.
+        """
+        if self.directions == "column":
+            raise ValueError('a model with directions="column" has a reflectivity()')
+        solved = [
+            self._reflection_one_planet(k)
+            for k in range(int(self.log_gravity_cgs.shape[0]))
+        ]
+        return jax.tree.map(lambda *x: jnp.stack(x), *solved)
 
     def reflectivity(self) -> Array:
         """Plane-parallel reflectivity for every planet, shape ``(K, n_nu)``.
@@ -692,7 +800,16 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
 
         Returns:
             Reflectivity (dimensionless), shape ``(K, n_nu)``, on ``nu_grid``.
+
+        Raises:
+            ValueError: For a model with a number of ``directions``: what it
+                sends back depends on the angles.
         """
+        if self.directions != "column":
+            raise ValueError(
+                "with directions, what comes back depends on the angles; "
+                "use contrast_cube or reflection()"
+            )
         K = int(self.log_gravity_cgs.shape[0])
         return jnp.stack([self._reflectivity_one_planet(k) for k in range(K)], axis=0)
 
@@ -703,10 +820,10 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
         wavelength_nm: Array,
         Rp_Rearth: Array,
     ) -> Array:
-        """Per-planet, per-time geometric-albedo contrast at one wavelength.
+        """Per-planet, per-time reflected-light contrast at one wavelength.
 
         The single-wavelength case of :meth:`contrast_cube`; shape ``(K, T)``.
-        Runs the 2-stream RT once per call.
+        Solves the atmosphere once per call.
 
         Args:
             phase_angle_rad: Star-planet-observer phase angle [rad], shape
@@ -733,13 +850,14 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
         wavelengths_nm: Array,
         Rp_Rearth: Array,
     ) -> Array:
-        """Per-planet, per-time geometric-albedo contrast across wavelengths.
+        """Per-planet, per-time reflected-light contrast across wavelengths.
 
-        Runs the 2-stream RT once per planet rather than once per
-        wavelength. Returns shape ``(W, K, T)`` via :func:`project_reflected`: linear
-        interpolation (extrapolating linearly outside the grid, where values
-        can be negative), then the Lambertian-sphere conversion to geometric
-        albedo (Seager 2010, eq 3.36), Lambert phase and ``(Rp/d)^2``.
+        Solves the atmosphere once per planet rather than once per wavelength
+        or phase, and reads the result linearly in wavenumber (extrapolating
+        linearly outside the grid, where values can be negative). With
+        ``directions`` the disk is integrated at each phase angle. With
+        ``"column"`` the Lambertian-sphere conversion to geometric albedo
+        (Seager 2010, eq 3.36), Lambert phase and ``(Rp/d)^2`` follow.
 
         Args:
             phase_angle_rad: Star-planet-observer phase angle [rad], shape
@@ -752,8 +870,9 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
         Returns:
             Planet-to-star flux-ratio contrast, shape ``(W, K, T)``.
         """
-        return project_reflected(
-            self.reflectivity(),
+        column = self.directions == "column"
+        return (project_reflected if column else project_reflection)(
+            self.reflectivity() if column else self.reflection(),
             self.nu_grid.array(),
             phase_angle_rad=phase_angle_rad,
             star_planet_distance_AU=star_planet_distance_AU,
@@ -780,6 +899,7 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
                 f"  Wavelength: {wl_min_nm:.0f}-{wl_max_nm:.0f} nm "
                 f"(n_nu={self.n_nu}, n_layers={n_layers})"
             ),
+            f"  Directions: {self.directions}",
             f"  Composition: [{species_label}] + bulk={bulk_label}",
             "  Components:",
             indent(f"tp: {type(self.tp_profile).__name__}", prefix="    "),

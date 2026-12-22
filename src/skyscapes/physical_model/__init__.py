@@ -5,6 +5,7 @@ from __future__ import annotations
 from importlib import import_module
 from typing import TYPE_CHECKING
 
+from ._layers import Reflection, reflect
 from .base import AbstractPhysicalModel
 from .blackbody import BlackbodyPhysicalModel
 from .cached import PrecomputedPhysicalModel
@@ -43,8 +44,10 @@ __all__ = [
     "GridPhysicalModel",
     "LambertianPhysicalModel",
     "PrecomputedPhysicalModel",
+    "Reflection",
     "SumPhysicalModel",
     "TimeSeriesPhysicalModel",
     "lambert_phase",
+    "reflect",
     "reflected_contrast",
 ]

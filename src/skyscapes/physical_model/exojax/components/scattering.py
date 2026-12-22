@@ -80,9 +80,9 @@ class RayleighScattering(AbstractScattering):
             mmr_bulk_profile = jnp.maximum(0.0, 1.0 - total_tracked)
             dtau = dtau + _ray(bulk.rayleigh_xs, mmr_bulk_profile, bulk.molmass)
 
-        # Rayleigh: pure scattering (ssa=1), isotropic (g=0).
-        zeros = jnp.zeros_like(dtau)
-        return Contribution(dtau_total=dtau, dtau_scatter=dtau, g_weighted_num=zeros)
+        # Rayleigh: pure scattering (ssa=1) with (3/4)(1 + cos^2), so g = 0.
+        moments = jnp.array([1.0, 0.0, 0.1], dtype=dtau.dtype)
+        return Contribution(dtau_total=dtau, dtau_scatter=dtau, moments=moments)
 
 
 class NullScattering(AbstractScattering):
@@ -117,4 +117,4 @@ class NullScattering(AbstractScattering):
             ``(n_layers, n_nu)``.
         """
         zeros = jnp.zeros((n_layers, n_nu))
-        return Contribution(dtau_total=zeros, dtau_scatter=zeros, g_weighted_num=zeros)
+        return Contribution(dtau_total=zeros, dtau_scatter=zeros, moments=jnp.ones(1))
