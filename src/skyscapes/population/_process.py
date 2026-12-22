@@ -10,6 +10,7 @@ import priorities
 from hwoutils.constants import GM_SUN_AU3_PER_D2, Mearth2kg, Msun2kg
 from hwoutils.epoch import Epoch
 from hwoutils.precision import like, require_float64
+from hwoutils.random import poisson
 from optixstuff.spectral import Knots
 from orbix.system import Body, SkyFrame, enclosed_mu, jacobi_to_barycentric
 from orbix.system import System as DynamicsSystem
@@ -362,7 +363,7 @@ class OccurrencePopulation(eqx.Module):
         mean = self.occurrence.total_rate
         capacity = math.ceil(mean + 12 * math.sqrt(mean) + 64)
         count_key, mark_key, plane_key, tilt_key = jax.random.split(key, 4)
-        count = jax.random.poisson(count_key, total, method="approximate")
+        count = poisson(count_key, total)
         count = eqx.error_if(
             count,
             count > capacity,
