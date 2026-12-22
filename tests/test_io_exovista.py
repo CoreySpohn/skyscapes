@@ -75,7 +75,7 @@ def test_from_exovista_zodi_default_custom_and_none(fits_fixture):
 
     default = from_exovista(fits_fixture, load_disk=False)
     assert isinstance(default.local_zodi, AYOZodi)
-    assert default.local_zodi.surface_brightness_mag_arcsec2 == 22.0
+    assert default.local_zodi.surface_brightness_mag_arcsec2 == 23.0
     custom = from_exovista(
         fits_fixture,
         load_disk=False,
