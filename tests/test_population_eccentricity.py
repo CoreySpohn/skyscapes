@@ -5,17 +5,20 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.epoch import Epoch
 from priorities.testing import check_distribution
 from scipy import stats
 
 from skyscapes.population import (
+    HostStars,
+    OccurrencePopulation,
     PopulationConfig,
-    draw_population,
     kipping_eccentricity,
     load_occurrence_table,
     load_planet_types,
     rayleigh_eccentricity,
 )
+from skyscapes.scene import FlatStar
 
 
 def test_constructor_passes_the_distribution_contract():
@@ -47,38 +50,43 @@ def test_kipping_is_beta_and_truncation_conditions_it():
 
 
 @pytest.fixture(scope="module")
-def tables():
-    return load_occurrence_table(), load_planet_types()
+def drawn_eccentricities():
+    """Eccentricities of 512 planets of a population with the given law."""
+    occurrence, types = load_occurrence_table(), load_planet_types()
+    one = jnp.ones(1)
+    sun = HostStars(jnp.arange(1), one, one, 10 * one, FlatStar(one, 0 * one))
+
+    @eqx.filter_jit
+    def draw(law):
+        config = PopulationConfig(eccentricity=law)
+        population = OccurrencePopulation(occurrence, types, config, Epoch())
+        planets = population.mark_sample(jax.random.key(0), 512, sun, dust_free=True)
+        orbits = planets.dynamics.orbits
+        return jnp.hypot(orbits.ex, orbits.ey)[:, 0]
+
+    return draw
 
 
-def _draw(tables, config):
-    occurrence, types = tables
-    lum = jnp.linspace(0.3, 1.4, 8)
-    return eqx.filter_jit(draw_population)(
-        jax.random.key(0), occurrence, types, lum, 0.6 + 0.4 * lum**0.25, config
-    )
-
-
-def test_default_population_is_circular(tables):
+def test_default_population_is_circular(drawn_eccentricities):
     """With no eccentricity distribution every planet has e = 0.
 
-    Fails if the None default draws eccentric orbits.
+    Fails if the None default draws eccentric orbits. The orbit is built from its
+    position and velocity: allow 32 roundings.
     """
-    p = _draw(tables, None)
-    assert np.all(np.asarray(p.e) == 0.0)
+    e = drawn_eccentricities(PopulationConfig().eccentricity)
+    assert np.all(np.asarray(e) < 32 * np.finfo(float).eps)
 
 
-def test_draw_follows_the_eccentricity_law(tables):
+def test_draw_follows_the_eccentricity_law(drawn_eccentricities):
     """Drawn eccentricities are consistent with the truncated Kipping law.
 
     Fails if the draw ignores the distribution or its cut. Kolmogorov-Smirnov
     distance below 2.69 / sqrt(n), a 1e-6 false-rejection rate, monte-carlo.
     """
     law = kipping_eccentricity(e_max=0.5)
-    p = _draw(tables, PopulationConfig(eccentricity=law))
-    e = np.sort(np.asarray(p.e)[np.asarray(p.present)])
-    assert e.max() <= 0.5
-    unit = np.asarray(law.cdf(jnp.asarray(e)))
+    e = np.sort(np.asarray(drawn_eccentricities(law)))
+    assert e.max() <= 0.5 + 1e-12
+    unit = np.asarray(law.cdf(jnp.asarray(np.minimum(e, 0.5))))
     n = e.size
     rank = np.arange(n)
     distance = max(np.max((rank + 1) / n - unit), np.max(unit - rank / n))

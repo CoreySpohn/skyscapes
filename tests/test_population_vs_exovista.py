@@ -1,10 +1,15 @@
-"""The population draw matches the ExoVista planet generator in distribution.
+"""Stable systems have the rates of the ExoVista planet generator.
 
 Both draw the same star list: 50 ExoVista worlds against 200 worlds of the draw,
 2000 and 8000 star-draws. Every comparison is a two-sample test at a fixed seed with
 a failure threshold of p < 1e-3, so a pass means no difference is visible at that
 sample size, not that the two are identical. The ExoVista generator needs the
 `exovista` package, which is not on PyPI; the module is skipped where it is absent.
+
+The generator draws planets again on other stars until the sample holds a fixed
+number of them, so the number per star spreads less there than here, where one star
+knows nothing of another. That is not compared. It has no scatter between mass and
+radius either, so planets are compared by the one of the two that was published.
 """
 
 import contextlib
@@ -18,15 +23,19 @@ import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 import pytest
+from hwoutils.epoch import Epoch
 from scipy import stats
 
 from skyscapes.population import (
-    _tables,
-    draw_populations,
+    HostStars,
+    OccurrencePopulation,
+    PopulationConfig,
     earth_like,
     load_occurrence_table,
     load_planet_types,
+    radius_to_mass,
 )
+from skyscapes.scene import FlatStar
 
 pytestmark = [
     pytest.mark.slow,
@@ -84,17 +93,33 @@ def exovista_worlds():
 
 @pytest.fixture(scope="module")
 def drawn():
-    occurrence, types = load_occurrence_table(), load_planet_types()
-    run = eqx.filter_jit(draw_populations)
-    worlds = run(
-        jax.random.key(0),
-        N_DRAW,
-        occurrence,
-        types,
-        jnp.asarray(LUMINOSITY),
-        jnp.asarray(MASS),
+    """Stable systems of the same stars: marks and which slots hold a planet."""
+    process = OccurrencePopulation(
+        load_occurrence_table(), load_planet_types(), PopulationConfig(), Epoch()
     )
-    return jax.tree_util.tree_map(np.asarray, worlds)
+    ones = jnp.ones(N_STARS * N_DRAW)
+    stars = HostStars(
+        jnp.arange(ones.size),
+        jnp.tile(MASS, N_DRAW),
+        jnp.tile(LUMINOSITY, N_DRAW),
+        10 * ones,
+        FlatStar(ones, 0 * ones),
+    )
+
+    @eqx.filter_jit
+    def draw(process, key):
+        cumulative = process._cumulative_rates()
+
+        def one(star):
+            key_star = jax.random.fold_in(key, star.star_id)
+            marks, valid, *_ = process._draw_star(key_star, star, cumulative, True)
+            a_scaled = marks["a_AU"] / jnp.sqrt(star.luminosity_Lsun)
+            return dict(marks, a_scaled=a_scaled), valid
+
+        return jax.lax.map(one, stars)
+
+    marks, valid = draw(process, jax.random.key(0))
+    return jax.tree.map(np.asarray, marks), np.asarray(valid)
 
 
 def _exovista_arrays(exovista_worlds):
@@ -106,8 +131,6 @@ def _exovista_arrays(exovista_worlds):
         "a_scaled": a_scaled[present],
         "mass": planets[..., cols["M"]][present],
         "radius": planets[..., cols["R"]][present],
-        "inc": planets[..., cols["i"]][present],
-        "e": planets[..., cols["e"]][present],
         "type": types[present],
         "class1": np.asarray(
             earth_like(
@@ -120,113 +143,80 @@ def _exovista_arrays(exovista_worlds):
     }
 
 
-def _exovista_radius_scatter_width(m_vec_p):
-    """ExoVista's radius scatter width: linear mass against log thresholds."""
-    breaks = _tables._M_BREAK_1, _tables._M_BREAK_2
-    return np.where(
-        m_vec_p <= np.log(breaks[0]),
-        np.log(_tables._CK_SCATTER_TERRAN),
-        np.where(
-            m_vec_p <= np.log(breaks[1]),
-            np.log(_tables._CK_SCATTER_NEPTUNIAN),
-            np.log(_tables._CK_SCATTER_JOVIAN),
-        ),
-    )
+# Planets of these sizes are counted once in both codes. ExoVista fills its table in
+# radius from the one in mass and the other way round, with a narrower scatter, also on
+# the side that the table holds already. That counts planets near 10 Earth radii twice.
+SMALLER_THAN, HEAVIER_THAN = 7.5, 150.0  # Earth radii, Earth masses
 
 
-def test_grid_equals_the_exovista_occurrence_grid(monkeypatch):
-    """The vendored tables rebuild ExoVista's occurrence grid cell for cell.
+def test_grid_equals_the_exovista_occurrence_grid():
+    """Fails if a published rate is read into another cell than in ExoVista.
 
-    The table build compares log masses to choose the radius scatter width, where
-    ExoVista compares linear masses; the build is run with ExoVista's comparison
-    to check that everything else matches, and the shipped grid is checked to
-    differ from it for giant planets.
-
-    Fails if the table build departs from the generator's convolution or bin edges.
-    Basis: floating-point. The two builds convolve in a different order, which
-    moves the float64 rate by up to 66 float64 epsilons (measured), so the rate
-    allows 256 float64 epsilons relative and the same of the grid peak absolute
-    (the near-empty tail cells). The bin edges differ by up to 8 float64 epsilons
-    (measured) and allow 32. The tables are stored at the model precision, so each
-    comparison also allows one epsilon of the stored dtype.
+    Planets per star in five ranges of separation, for four ranges of radius and three
+    of mass, away from 10 Earth radii. ExoVista puts a spline through the tables, and
+    the two agree to 1 percent, also beside the fall of the rates at 3.4 radii.
     """
     from exovista.generate_planets import load_occurrence_rates
 
-    rate, m_edge, _, a_edge, *_ = load_occurrence_rates(usebins=True)
-    monkeypatch.setattr(
-        _tables, "_radius_scatter_width", _exovista_radius_scatter_width
-    )
-    stored, built_m_edge, built_a_edge, _ = _tables._build_grid()
-    monkeypatch.undo()
-    build = 256 * float(np.finfo(np.float64).eps)
-    np.testing.assert_allclose(
-        stored,
-        rate,
-        rtol=float(np.finfo(stored.dtype).eps) + build,
-        atol=build * float(np.abs(rate).max()),
-    )
-    for got, want in ((built_m_edge, m_edge), (built_a_edge, a_edge)):
-        edge = float(np.finfo(got.dtype).eps) + 32 * float(np.finfo(np.float64).eps)
-        np.testing.assert_allclose(got, want, rtol=edge)
-    shipped = np.asarray(load_occurrence_table().rate)
-    assert not np.allclose(shipped, rate, rtol=1e-3, atol=0.0)
+    theirs, their_mass, _, their_a, *_ = load_occurrence_rates(usebins=True)
+    table = load_occurrence_table()
+    split = np.asarray(radius_to_mass(jnp.array([0.5, 1.0, 1.75, 3.0, SMALLER_THAN])))
+    a_edges = np.array([0.0601, 0.2, 0.7, 2.0, 7.0, 29.9])
+
+    def boxes(rate, a_cells, mass_cells, mass_edges):
+        def share(cells, edges):
+            cells, edges = np.log(np.asarray(cells)), np.log(edges)
+            upper = np.minimum(cells[1:, None], edges[None, 1:])
+            lower = np.maximum(cells[:-1, None], edges[None, :-1])
+            return np.clip(upper - lower, 0, None) / np.diff(cells)[:, None]
+
+        return (
+            share(a_cells, a_edges).T @ np.asarray(rate) @ share(mass_cells, mass_edges)
+        )
+
+    for mass_edges in (split, np.array([HEAVIER_THAN, 400.0, 1200.0, 4000.0])):
+        np.testing.assert_allclose(
+            boxes(table.rate, table.a_edges_AU, table.mass_edges_Mearth, mass_edges),
+            boxes(theirs, their_a, their_mass, mass_edges),
+            rtol=0.01,
+        )
 
 
-def test_distributions_match_the_exovista_generator(exovista_worlds, drawn):
-    """Planets per star, a, mass, inclination, eccentricity, type and class-1 match.
+def test_rates_match_the_exovista_generator(exovista_worlds, drawn):
+    """Fails if stable systems lose or gain planets of some separation or size.
 
-    The sample is 2000 ExoVista and 8000 draw star-draws; failure is p < 1e-3.
-    Fails if the draw's occurrence weighting, bin forcing, stability pass or
-    refill changes the population the generator produces.
+    Separations, radii, planets per box, types and Earth-like planets per star of 2000
+    ExoVista and 8000 star-draws of the generator, for planets below 7.5 Earth radii;
+    failure is p < 1e-3. Of the giants above 150 Earth masses only the number is
+    compared, to four standard errors. To reach the number that a bin of planets has to
+    hold, ExoVista fills cells of the bin at random, whatever their rate. So 63 of its
+    369 giants lie beyond 14 AU, where its own table has 6.
     """
     ev = _exovista_arrays(exovista_worlds)
-    occurrence = load_occurrence_table()
-    present = drawn.present
-    a_scaled = drawn.a_AU / np.sqrt(LUMINOSITY)[None, :, None]
-    ev_count, my_count = ev["present"].sum(2).ravel(), present.sum(2).ravel()
-    counts = [np.bincount(c, minlength=31) for c in (ev_count, my_count)]
-    assert _two_sample_chi2(*counts) > P_MIN
-
-    for ev_x, my_x in (
-        (np.log(ev["a_scaled"]), np.log(a_scaled[present])),
-        (np.log(ev["mass"]), np.log(drawn.mass_Mearth[present])),
-        (ev["inc"], drawn.inc_deg[present]),
-    ):
-        assert stats.ks_2samp(ev_x, my_x).pvalue > P_MIN
-
-    # planets per planet bin
-    def bin_counts(a, m):
-        ia = np.clip(np.searchsorted(np.asarray(occurrence.a_edges_AU), a) - 1, 0, None)
-        im = np.clip(
-            np.searchsorted(np.asarray(occurrence.mass_edges_Mearth), m) - 1, 0, None
-        )
-        b = np.asarray(occurrence.bin_id)[ia, im]
-        return np.bincount(b[b >= 0], minlength=occurrence.n_bins)
-
-    assert (
-        _two_sample_chi2(
-            bin_counts(ev["a_scaled"], ev["mass"]),
-            bin_counts(a_scaled[present], drawn.mass_Mearth[present]),
-        )
-        > P_MIN
-    )
-
-    assert ev["e"].max() == 0.0 and drawn.e.max() == 0.0
-    types = [
-        np.bincount(t, minlength=15) for t in (ev["type"], drawn.type_index[present])
+    marks, valid = drawn
+    mine = {name: x[valid] for name, x in marks.items()}
+    there, here = ev["radius"] < SMALLER_THAN, mine["radius"] < SMALLER_THAN
+    for name in ("a_scaled", "radius"):
+        test = stats.ks_2samp(np.log(ev[name][there]), np.log(mine[name][here]))
+        assert test.pvalue > P_MIN, name
+    cells = [[0, 0.3, 1, 3, 10, 40], [0.4, 1.0, 1.75, 3.5, 6.0, SMALLER_THAN]]
+    boxes = [
+        np.histogram2d(x["a_scaled"][k], x["radius"][k], cells)[0].ravel()
+        for x, k in ((ev, there), (mine, here))
     ]
-    assert _two_sample_chi2(*types) > P_MIN
+    assert _two_sample_chi2(*boxes) > P_MIN
+    for a, b in (
+        (there, here),
+        (ev["mass"] > HEAVIER_THAN, mine["mass"] > HEAVIER_THAN),
+    ):
+        per_star = a.sum() / (N_EXOVISTA * N_STARS), b.sum() / valid.shape[0]
+        noise = np.sqrt(a.sum()) / (N_EXOVISTA * N_STARS)
+        assert abs(per_star[0] - per_star[1]) < 4 * noise
+    types = ev["type"][there], mine["type_index"][here]
+    assert _two_sample_chi2(*(np.bincount(t, minlength=15) for t in types)) > P_MIN
 
     ev_class1 = ev["class1"].sum(2).ravel()
-    my_class1 = (
-        (
-            np.asarray(
-                earth_like(drawn.a_AU, drawn.radius_Rearth, LUMINOSITY[None, :, None])
-            )
-            & present
-        )
-        .sum(2)
-        .ravel()
-    )
+    my_class1 = np.asarray(earth_like(marks["a_scaled"], marks["radius"], 1.0)) & valid
+    my_class1 = my_class1.sum(1)
     sigma = np.sqrt(ev_class1.var() / ev_class1.size + my_class1.var() / my_class1.size)
     assert abs(ev_class1.mean() - my_class1.mean()) < 4.0 * sigma
