@@ -11,7 +11,6 @@ from .cached import PrecomputedPhysicalModel
 from .grid import GridPhysicalModel
 from .lambertian import LambertianPhysicalModel, lambert_phase, reflected_contrast
 from .sum import SumPhysicalModel
-from .surface import TwoTonePhysicalModel
 from .time_series import TimeSeriesPhysicalModel
 
 if TYPE_CHECKING:
@@ -46,7 +45,6 @@ __all__ = [
     "PrecomputedPhysicalModel",
     "SumPhysicalModel",
     "TimeSeriesPhysicalModel",
-    "TwoTonePhysicalModel",
     "lambert_phase",
     "reflected_contrast",
 ]

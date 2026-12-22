@@ -6,12 +6,16 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.constants import AU2m, Msun2kg, Rearth2AU, d2s
+from hwoutils.constants import GM_SUN_AU3_PER_D2, AU2m, Msun2kg, Rearth2AU, d2s
+from hwoutils.leaves import as_float_leaf
 from hwoutils.testing import ulps
+from jax import Array
 
-from skyscapes.geometry import planet_geometry
+from skyscapes._sample_time import SampleOrigin, with_sample_origin
+from skyscapes.geometry import Geometry, planet_geometry
 from skyscapes.light import sources
-from skyscapes.physical_model import TwoTonePhysicalModel
+from skyscapes.physical_model import AbstractPhysicalModel, lambert_phase
+from skyscapes.scene import Scene
 from tests.conftest import two_body_reference
 from tests.test_light import AXIS, PERIOD, RULE, orbit
 from tests.test_scene_system import _ephemeris_scene, _reference_elements
@@ -74,6 +78,9 @@ def test_directions_and_reflex():
     reverse = planet_geometry(_ephemeris_scene(reverse=True), times)
     np.testing.assert_array_equal(reverse.mass_Msun, [0.005, 0.001])
     np.testing.assert_array_equal(reverse.Rp_Rearth, [2, 1])
+    unknown = planet_geometry(_ephemeris_scene(masses=(np.nan,)), times)
+    assert np.isnan(unknown.mass_Msun[0])
+    np.testing.assert_array_equal(unknown.star_rv_m_per_s, 0)
     np.testing.assert_allclose(
         reverse.mass_Msun @ reverse.planet_rv_m_per_s,
         -reverse.star_rv_m_per_s,
@@ -81,10 +88,158 @@ def test_directions_and_reflex():
     )
 
 
+def _angle(left, right):
+    """Cosine, sine and angle of unit vectors, including parallel pairs."""
+    cosine = jnp.sum(left * right, axis=-1)
+    x, y, z = jnp.moveaxis(jnp.cross(left, right), -1, 0)
+    sine = jnp.hypot(jnp.hypot(x, y), z)
+    return cosine, sine, jnp.arctan2(sine, cosine)
+
+
+class _GrayContrast(AbstractPhysicalModel):
+    """Disk integral shared by all wavelengths at the requested times."""
+
+    values: Array
+
+    def contrast(
+        self, phase_angle_rad, star_planet_distance_AU, wavelength_nm, Rp_Rearth
+    ):
+        """Return the prepared (planet, time) ratios."""
+        return self.values
+
+
+class _TwoTonePhysicalModel(AbstractPhysicalModel):
+    """Two gray hemispheres with their boundary fixed in the spinning body.
+
+    All fields are vectors of length K. Ag_north and Ag_south are the
+    geometric albedos a uniform sphere of each material would have. The
+    north patch is centered at latitude 45 degrees on the prime meridian,
+    so both rotation and the substellar latitude modulate its light.
+    """
+
+    Ag_north: Array = eqx.field(converter=as_float_leaf)
+    Ag_south: Array = eqx.field(converter=as_float_leaf)
+    period_s: Array = eqx.field(converter=as_float_leaf)
+    obliquity_rad: Array = eqx.field(converter=as_float_leaf)
+    azimuth_rad: Array = eqx.field(converter=as_float_leaf)
+    longitude_rad: Array = eqx.field(converter=as_float_leaf)
+
+    def at_geometry(self, geometry: Geometry) -> AbstractPhysicalModel:
+        """Integrate the illuminated, visible part of each patch once.
+
+        For star, observer and patch normals s, o, m the common hemisphere
+        intersection has area A = 2 pi minus the three pair angles. On
+        the unit sphere the Laplacian of F = (n.s)(n.o) is 2 s.o - 6 F.
+        Integrating over the region leaves a boundary term on each great
+        circle. Together they give 3 integral(F) = A s.o plus the cyclic
+        sum of (m.o) sin(angle(m,s)). Divide by the full disk's 2 pi / 3.
+        """
+
+        def body(direction):
+            return geometry.body_direction(
+                direction,
+                period_s=self.period_s,
+                obliquity_rad=self.obliquity_rad,
+                azimuth_rad=self.azimuth_rad,
+                longitude_rad=self.longitude_rad,
+            )
+
+        pole = jnp.array([1.0, 0.0, 1.0]) / jnp.sqrt(2.0)
+        observer = jnp.broadcast_to(
+            geometry.observer_direction, geometry.star_direction.shape
+        )
+        star, view = jax.vmap(body)(jnp.stack((geometry.star_direction, observer)))
+        a, sin_a, alpha = _angle(pole, star)
+        b, sin_b, beta = _angle(pole, view)
+        phase = geometry.phase_angle_rad()
+        area = 2 * jnp.pi - (phase + alpha + beta)
+        north = (area * jnp.cos(phase) + jnp.sin(phase) + b * sin_a + a * sin_b) / (
+            2 * jnp.pi
+        )
+        whole = lambert_phase(phase)
+        # Roundoff at a vanishing crescent cannot light a dark hemisphere.
+        north = jnp.clip(north, 0, whole)
+        light = (
+            self.Ag_south[:, None] * whole
+            + (self.Ag_north - self.Ag_south)[:, None] * north
+        )
+        size = (
+            geometry.Rp_Rearth[:, None] * Rearth2AU / geometry.star_planet_distance_AU
+        )
+        return _GrayContrast(light * size**2)
+
+    def contrast(
+        self, phase_angle_rad, star_planet_distance_AU, wavelength_nm, Rp_Rearth
+    ):
+        """Refuse a phase-only read because it loses the substellar longitude."""
+        raise ValueError("Use Scene or at_geometry for a rotating surface")
+
+
 def _surface(sky, parameters):
     north, south, period, tilt, azimuth, longitude = parameters
-    model = TwoTonePhysicalModel(north, south, period * d2s, tilt, azimuth, longitude)
+    model = _TwoTonePhysicalModel(north, south, period * d2s, tilt, azimuth, longitude)
     return eqx.tree_at(lambda s: s.planets[0].physical_model, sky, model)
+
+
+@vv.case("planet-phase", "code-verification")
+@pytest.mark.medium(reason="three element epochs and batched sampled scenes")
+def test_spin_uses_scene_epoch():
+    """One physical orbit has one light curve at all three element epochs.
+
+    Move the mean anomaly with the elements. Allow 128 roundings at peak
+    contrast for the two frame rotations, orbital solve and disk integral.
+    """
+    template = _surface(orbit([True], 1.0), jnp.array(SPIN)[:, None])
+    days = jnp.array([100.3, 100.55, 140.8, 300.0])
+    scenes = []
+    for epoch in (0.0, 30.0, 182.6):
+        scene = Scene.from_classical(
+            template.star,
+            template.planets,
+            star_mass_Msun=1.0,
+            planet_mass_Msun=0.0,
+            dist_pc=10.0,
+            a_AU=1.0,
+            e=0.2,
+            i_rad=1.0,
+            W_rad=0.6,
+            w_rad=0.9,
+            epoch_d=epoch,
+            M0_rad=0.4 + np.sqrt(GM_SUN_AU3_PER_D2) * epoch,
+        )
+        scenes.append(scene)
+    expected = scenes[0].contrasts(550.0, days)
+    tolerance = ulps(128, np.max(expected))
+    for scene in scenes[1:]:
+        np.testing.assert_allclose(
+            scene.contrasts(550.0, days), expected, rtol=0, atol=tolerance
+        )
+
+    # Imported orbits quote element dates relative to their first sample.
+    sampled = []
+    for scene, first in zip(scenes[1:], (30.0, 100.3), strict=True):
+        local = eqx.tree_at(
+            lambda s: s.dynamics.orbits.epoch_d,
+            scene,
+            scene.dynamics.orbits.epoch_d - first,
+        )
+        sampled.append(with_sample_origin(local, SampleOrigin(first)))
+    batch = Scene.from_scenes(sampled, capacity=2)
+    paired = jnp.stack((days, days[::-1]))
+    compiled = eqx.filter_jit(Scene.contrasts)
+    for scene in sampled:
+        np.testing.assert_allclose(
+            scene.contrasts(550.0, days), expected, rtol=0, atol=tolerance
+        )
+    shared = batch.contrasts(550.0, days)
+    separate = compiled(batch, 550.0, paired)
+    for curves in (shared, separate):
+        np.testing.assert_array_equal(curves[:, 1], 0)
+        np.testing.assert_allclose(curves[0, :1], expected, rtol=0, atol=tolerance)
+    np.testing.assert_allclose(shared[1, :1], expected, rtol=0, atol=tolerance)
+    np.testing.assert_allclose(
+        separate[1, :1], expected[:, ::-1], rtol=0, atol=tolerance
+    )
 
 
 def _patches(days, inclination, n):
@@ -161,16 +316,21 @@ def test_surface_derivatives():
     A 1e-5 step gives order 1e-9 truncation for the fastest angular term.
     """
     sky = orbit([True, False], 0.82)
-    x = jnp.array([1.0, 0.04, *SPIN])
+    x = jnp.array([1.0, 0.04, 0.31, -0.13, *SPIN])
     padded = jnp.stack((x, jnp.full_like(x, jnp.nan)), axis=1)
 
     def light(p):
         scene = eqx.tree_at(
-            lambda s: (s.dynamics.orbits.a_AU, s.dynamics.orbits.ex),
+            lambda s: (
+                s.dynamics.orbits.a_AU,
+                s.dynamics.orbits.ex,
+                s.dynamics.orbits.n_rad_per_d,
+                s.dynamics.orbits.epoch_d,
+            ),
             sky,
-            (AXIS * p[0], p[1]),
+            (AXIS * p[0], p[1], p[2], p[3]),
         )
-        scene = _surface(scene, p[2:])
+        scene = _surface(scene, p[4:])
         result = sources(scene, RULE, 0.17 * d2s, 0.23 * d2s)
         return result.flux[1:, 0].sum() * (AXIS / Rearth2AU) ** 2 / 1e6
 
@@ -180,7 +340,7 @@ def test_surface_derivatives():
         2 * step
     )
     assert np.all(np.abs(expected) > 1e-5)
-    batch = jnp.stack((padded, padded.at[2, 0].add(0.1)))
+    batch = jnp.stack((padded, padded.at[4, 0].add(0.1)))
     forward = eqx.filter_jit(jax.vmap(jax.jacfwd(light)))(batch)
     for derivative in (jax.grad(light)(padded), forward[0]):
         np.testing.assert_array_equal(derivative[:, 1], 0)

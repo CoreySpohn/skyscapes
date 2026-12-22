@@ -8,25 +8,37 @@ from hwoutils.constants import d2s
 from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import like, require_float64
 from jax import Array
-from orbix.system import distance_AU, offset_arcsec, phase_angle_rad
+from orbix.system import (
+    distance_AU,
+    from_axis_angle,
+    offset_arcsec,
+    phase_angle_rad,
+    rotate,
+)
+
+from ._sample_time import SampledSystem
 
 
 class Geometry(eqx.Module):
-    """One scene's planets in photometric order, independent of wavelength.
+    """Illumination and viewing geometry in scene planet order.
 
     The right-handed axes are east, north, away. Directions point *from*
     the planet. The distant observer is on -z at the system distance
     dist_pc. Projecting minus star_direction times the separation gives
     the east, north displacement used for offset_arcsec. Both velocities
-    are barycentric, positive receding, without systemic motion.
+    are barycentric, positive receding, without systemic motion. The star
+    is a point illuminator. All states share one time, so light travel
+    delays, which can shift the phase of a fast rotator, are omitted.
 
     For K planets and T times, star directions are (K,T,3), offsets (K,T,2),
     distances, phases and planet velocities (K,T). The observer direction
     (3,), star velocity (T,) and clock (T,) are shared. The clock retains
-    the original days for exact interpolation of spectra. Radii, masses
-    and presence are (K,). Ignore the finite fills where present is false.
-    orbit_quat (K,4) rotates fixed Jacobi axes f, g, normal to the sky
-    using orbix's scalar-first convention. It carries no planetary spin.
+    the original days from the scene epoch for interpolation of spectra.
+    Radii, masses and presence are (K,). Nonpositive or missing masses
+    appear as NaN here and count as zero in the orbital solve. Ignore finite
+    fills where present is false. The rows of epoch_axes (K,3,3) are the
+    Jacobi mean-longitude direction at the scene epoch, the direction a
+    quarter turn ahead and the orbit normal, in sky coordinates.
     """
 
     star_direction: Array
@@ -36,17 +48,50 @@ class Geometry(eqx.Module):
     offset_arcsec: Array
     planet_rv_m_per_s: Array
     star_rv_m_per_s: Array
-    orbit_quat: Array
+    epoch_axes: Array
     Rp_Rearth: Array
     mass_Msun: Array
     present: Array
     time_d: Array = eqx.field(converter=as_float_leaf)
     _phase_rad: Array
 
-    @property
-    def time_s(self) -> Array:
-        """Seconds from the scene epoch."""
-        return self.time_d * d2s
+    def body_direction(
+        self,
+        direction: Array,
+        *,
+        period_s: Array,
+        obliquity_rad: Array,
+        azimuth_rad: Array,
+        longitude_rad: Array,
+    ) -> Array:
+        """Express a sky direction in the rotating planet frame, shape (K,T,3).
+
+        Supply star_direction or observer_direction and one value per planet
+        for each spin parameter. Tilt the orbit normal by obliquity_rad
+        toward azimuth_rad, measured in the direction of orbital motion
+        from the mean longitude at the scene epoch. A fit that changes
+        that longitude or the orbital plane turns the spin axis with it.
+        Quoting the same orbit at another element epoch leaves it fixed.
+
+        For Earth use 23.4 degrees of tilt (in radians). At the June
+        solstice the north pole leans toward the Sun, so its azimuth is
+        the true anomaly of that solstice from periastron plus pi, minus
+        the mean anomaly at the scene epoch.
+
+        At zero longitude the prime meridian points along the tilted
+        azimuth direction. It starts at longitude_rad at the scene epoch
+        and advances by the right-hand rule about the pole. The sidereal
+        rotation period is period_s in seconds (about 86164 for Earth).
+        """
+        sky = jnp.broadcast_to(direction, self.star_direction.shape)
+        orbit = jnp.einsum("kij,ktj->kti", self.epoch_axes, sky)
+        longitude = longitude_rad[:, None] + 2 * jnp.pi * (
+            self.time_d * d2s / period_s[:, None]
+        )
+        turn = from_axis_angle([0.0, 0.0, 1.0], -azimuth_rad)
+        tilt = from_axis_angle([0.0, 1.0, 0.0], -obliquity_rad)
+        spin = from_axis_angle([0.0, 0.0, 1.0], -longitude)
+        return rotate(spin, rotate(tilt[:, None], rotate(turn[:, None], orbit)))
 
     def phase_angle_rad(self) -> Array:
         """Star-planet-observer angle, zero at full phase.
@@ -64,7 +109,7 @@ class Geometry(eqx.Module):
             star_planet_distance_AU=self.star_planet_distance_AU[slots],
             offset_arcsec=self.offset_arcsec[slots],
             planet_rv_m_per_s=self.planet_rv_m_per_s[slots],
-            orbit_quat=self.orbit_quat[slots],
+            epoch_axes=self.epoch_axes[slots],
             Rp_Rearth=self.Rp_Rearth[slots],
             mass_Msun=self.mass_Msun[slots],
             present=self.present[slots],
@@ -101,7 +146,17 @@ def _from_ephemeris(scene, time_d, eph):
         if scene.planets
         else jnp.empty(0, dtype=distance.dtype)
     )
-    quat = scene.dynamics.orbits.quat[indices - 1]
+    dynamics = scene._masked_dynamics()
+    orbit = dynamics.orbits
+    scene_zero = 0.0
+    if isinstance(dynamics, SampledSystem):
+        scene_zero = dynamics.sample_origin.relative(jnp.zeros_like(orbit.epoch_d))
+    # Orbix's first axis follows mean longitude at the elements' epoch.
+    # Turn it back to the scene epoch, even on circular or face-on orbits.
+    angle = orbit.n_rad_per_d * (scene_zero - orbit.epoch_d)
+    back = from_axis_angle([0.0, 0.0, 1.0], angle)
+    axes = rotate(back[:, None], jnp.eye(3, dtype=distance.dtype))
+    mass = scene.planet_mass_Msun
     return Geometry(
         star_direction=star,
         observer_direction=like([0, 0, -1], distance),
@@ -110,9 +165,9 @@ def _from_ephemeris(scene, time_d, eph):
         offset_arcsec=offsets,
         planet_rv_m_per_s=eph.radial_velocity_m_per_s(indices),
         star_rv_m_per_s=eph.radial_velocity_m_per_s(0),
-        orbit_quat=jnp.where(mask[:, None], quat, like([1, 0, 0, 0], quat)),
+        epoch_axes=rotate(orbit.quat[:, None], axes)[indices - 1],
         Rp_Rearth=jnp.where(mask, radius, 0),
-        mass_Msun=jnp.where(mask, scene.planet_mass_Msun, 0),
+        mass_Msun=jnp.where(mask, jnp.where(mass > 0, mass, jnp.nan), 0),
         present=mask,
         time_d=time_d,
         _phase_rad=phase,

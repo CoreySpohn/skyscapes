@@ -85,8 +85,11 @@ def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
 
     Five Gauss times share one orbital solve. A dark planet gets the plain
     time mean. Zero duration gives an instantaneous read. Split the window
-    to resolve motion blur. For tables close over a fixed BandRule.from_band
-    so the host can integrate each spectrum against the response polynomial.
+    to resolve motion blur and keep rotation below one sidereal turn per
+    window. Five samples can miss faster variations in brightness. The
+    caller chooses shorter windows as needed. For tables close over a fixed
+    BandRule.from_band so the host can integrate each spectrum against the
+    response polynomial.
     For a coarse rule, use ``coarse.condense(result.flux, axis=1)`` on the
     result of this read with the full rule.
     """
