@@ -48,6 +48,7 @@ from skyscapes.scene import (
     Scene,
     Star,
 )
+from tests.conftest import stack_scenes
 from tests.test_physical_model_exojax import make_physical_model
 
 DATA = Path(__file__).parent / "data"
@@ -446,9 +447,7 @@ def test_sources_are_one_program_with_table_gradients(rule):
     np.testing.assert_allclose(jax.grad(rate, argnums=1)(scene, time), fd, rtol=1e-6)
 
     single = _scene(base, (_table_planet(ALBEDO_NM, ALBEDO * 1e-9),))
-    pair = Scene.from_scenes(
-        [single, eqx.tree_at(lambda s: s.star.flux_scale, single, 2.0)]
-    )
+    pair = stack_scenes([single, eqx.tree_at(lambda s: s.star.flux_scale, single, 2.0)])
     batched = pair.sources(rule, resolution, TIMES)
     alone = single.sources(rule, resolution, TIMES)
     np.testing.assert_allclose(batched.star[1], 2 * alone.star, rtol=1e-14)
@@ -697,16 +696,32 @@ def test_an_empty_slot_reads_inside_a_narrow_phase_table(rule, summed):
     phase = float(np.rad2deg(probe.ephemeris(TIMES).phase_angle_rad(1, 0))[0])
     knots = np.array([450.0, 850.0])
 
-    def row(count, centre=phase):
+    def row(count, capacity, centre=phase):
         axis = np.array([centre - 6.0, centre + 6.0])
         assert not axis[0] <= 90.0 <= axis[1]
-        model = GridPhysicalModel(knots, axis, np.array([[[5.0, 3.0], [3.0, 1.0]]]))
+        table = np.array([[[5.0, 3.0], [3.0, 1.0]]])
+        model = GridPhysicalModel(knots, axis, np.repeat(table, capacity, axis=0))
         if summed:
-            model = SumPhysicalModel((model, LambertianPhysicalModel(jnp.array([0.3]))))
-        return _scene(FlatStar(1.0), (model,) * count)
+            gray = LambertianPhysicalModel(jnp.full(capacity, 0.3))
+            model = SumPhysicalModel((model, gray))
+        valid = np.arange(capacity) < count
+        return Scene.from_classical(
+            FlatStar(1.0),
+            Planet(jnp.ones(capacity), model),
+            star_mass_Msun=1.0,
+            planet_mass_Msun=0.0,
+            dist_pc=DIST_PC,
+            a_AU=np.arange(1.0, capacity + 1.0),
+            e=0.0,
+            i_rad=0.5 * valid,
+            W_rad=0.0,
+            w_rad=0.0,
+            M0_rad=0.3,
+            valid=valid,
+        )
 
-    singles = [row(1), row(2)]
-    batch = Scene.from_scenes(singles, capacity=3)
+    singles = [row(1, 1), row(2, 2)]
+    batch = stack_scenes([row(1, 3), row(2, 3)])
     dark = eqx.tree_at(lambda s: s.valid, batch, jnp.zeros_like(batch.valid))
     resolution = batch.resolution(rule)
 
@@ -730,7 +745,7 @@ def test_an_empty_slot_reads_inside_a_narrow_phase_table(rule, summed):
             assert np.any(leaf[0, 0]) and not np.any(leaf[0, 1:])
 
     away = 2 * phase - 90.0
-    outside = Scene.from_scenes([row(1, away), row(2, away)])
+    outside = stack_scenes([row(1, 2, away), row(2, 2, away)])
     with pytest.raises(eqx.EquinoxRuntimeError, match="Use phases"):
         read(outside, outside.resolution(rule))
 
@@ -788,69 +803,6 @@ def test_numpy_and_jax_input_build_one_scene(rule, precision, scalar_time):
         np.testing.assert_array_equal(eager_leaf, expected_leaf)
         # JIT can fuse the interpolation and reduction's floating-point operations.
         np.testing.assert_array_max_ulp(compiled_leaf, expected_leaf, maxulp=8)
-
-
-def test_a_batch_refuses_twin_star_grids_by_name():
-    """Fails if two star grids that differ only by rounding are stacked silently.
-
-    Exact. A star on [400, 450.1, 520.3, 700] nm and one on its float32 copy
-    agree within the wavelength tolerance but differ in digest, so
-    ``Scene.from_scenes`` refuses them, naming both scenes, both digests and
-    the fix (one shared ``Knots``); the same stars on one shared ``Knots``
-    stack.
-    """
-    grid = np.array([400.0, 450.1, 520.3, 700.0])
-
-    def scene(knots):
-        star = Star(
-            wavelengths_nm=knots,
-            times_d=np.zeros(1),
-            flux_density_jy=np.ones((4, 1)),
-            interpolation_method="linear",
-        )
-        return _scene(star, (LambertianPhysicalModel(jnp.array([0.3])),))
-
-    twin = Knots(grid.astype(np.float32))
-    with pytest.raises(
-        ValueError, match="build both stars on one shared Knots"
-    ) as info:
-        Scene.from_scenes([scene(Knots(grid)), scene(twin)])
-    assert "scene 0 and scene 1" in str(info.value)
-    assert twin.digest in str(info.value)
-    shared = Knots(grid)
-    assert Scene.from_scenes([scene(shared), scene(shared)]).batch_shape == (2,)
-
-
-def test_a_batch_refuses_twin_planet_grids_by_name():
-    """Fails if two planet-model grids that differ only by rounding stack with
-    a generic structure error instead of naming the scenes and the fix.
-
-    Exact. Time-series planets on [400, 450.1, 520.3, 700] nm and on its
-    float32 copy agree within the wavelength tolerance but differ in digest;
-    a different grid is named as different; one shared grid stacks. A scene
-    with a local zodi never reaches the check: a batch refuses it.
-    """
-    grid = np.array([400.0, 450.1, 520.3, 700.0])
-    star = Star(
-        wavelengths_nm=grid,
-        times_d=np.zeros(1),
-        flux_density_jy=np.ones((4, 1)),
-        interpolation_method="linear",
-    )
-
-    def scene(planet_grid):
-        model = TimeSeriesPhysicalModel(
-            planet_grid, np.zeros(1), np.full((1, 4, 1), 0.1)
-        )
-        return _scene(star, (model,))
-
-    with pytest.raises(ValueError, match="planet models of group 0") as info:
-        Scene.from_scenes([scene(grid), scene(grid.astype(np.float32))])
-    assert "scene 0 and scene 1" in str(info.value)
-    assert "differ in digest" in str(info.value)
-    with pytest.raises(ValueError, match="have different knots"):
-        Scene.from_scenes([scene(grid), scene(grid + 1.0)])
-    assert Scene.from_scenes([scene(grid), scene(grid)]).batch_shape == (2,)
 
 
 def test_a_one_wavelength_table_names_itself_when_integrated():
@@ -969,31 +921,3 @@ def test_knot_caches_hold_at_most_32_grids():
         wavenumber_knots(HostGrid([1.0e4 + i, 2.0e4 + i]))
     assert knots_of.cache_info().currsize <= 32
     assert wavenumber_knots.cache_info().currsize <= 32
-
-
-def test_batch_knots_of_an_invalid_table_raise_naming_it():
-    """Exact basis: the table's own error is kept, not read as 'no knots'.
-
-    A one-wavelength time series and a stand-in table with invalid knots raise
-    ``ValueError`` naming the class; a smooth source with no ``knots`` gives
-    None. Fails if the error is swallowed into None.
-    """
-    from skyscapes.physical_model import TimeSeriesPhysicalModel
-    from skyscapes.scene._system_batch import _knots
-
-    series = TimeSeriesPhysicalModel(
-        wavelengths_nm=jnp.array([500.0]),
-        times_d=jnp.array([0.0, 1.0]),
-        contrast_grid=jnp.ones((1, 1, 2)),
-    )
-    with pytest.raises(ValueError, match="TimeSeriesPhysicalModel"):
-        _knots(series)
-
-    class Broken:
-        @property
-        def knots(self):
-            raise ValueError("knots out of order")
-
-    with pytest.raises(ValueError, match="Broken: knots out of order"):
-        _knots(Broken())
-    assert _knots(object()) is None

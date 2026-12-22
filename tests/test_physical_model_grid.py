@@ -144,3 +144,13 @@ def test_grid_refuses_extrapolation():
         for phase in (29.999, 105.001):
             with pytest.raises(eqx.EquinoxRuntimeError, match="Use phases"):
                 fn(jnp.asarray(550.0), jnp.asarray(phase))
+
+
+def test_grid_reads_an_integer_phase():
+    """Fails if an integer phase table lookup truncates or refuses its input."""
+    model = GridPhysicalModel(
+        [500.0, 600.0], jnp.array([0.0, 90.0, 180.0]), jnp.ones((1, 2, 3))
+    )
+    read = (jnp.zeros((1, 1), dtype=jnp.int8), jnp.ones((1, 1)), 550.0, jnp.ones(1))
+    for fn in (model.contrast, eqx.filter_jit(model.contrast)):
+        assert fn(*read) == 1.0

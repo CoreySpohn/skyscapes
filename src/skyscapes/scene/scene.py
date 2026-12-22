@@ -22,7 +22,6 @@ from jaxtyping import Array, ArrayLike
 from optixstuff.spectral import Quadrature, Resolution, SpectralTable, spectral_breaks
 from orbix.equations import state_vector_to_keplerian
 from orbix.kepler import Markley
-from orbix.observatory import AbstractObserver
 from orbix.system import Body, Ephemeris, SkyFrame
 from orbix.system import System as DynamicsSystem
 
@@ -31,7 +30,7 @@ from .._sample_time import SampledSystem
 from .._tables import ProductTable, is_table
 from ..disk import AbstractDisk
 from ..geometry import _from_ephemeris, _observables
-from ..physical_model import LambertianPhysicalModel, lambert_phase
+from ..physical_model import lambert_phase
 from . import _system_batch
 from ._system_batch import _PAD_ORBIT
 from .field import FieldGalaxies, FieldSources
@@ -276,7 +275,6 @@ class Scene(eqx.Module):
     planets: tuple[Planet, ...]
     dynamics: DynamicsSystem
     valid: Array
-    _source_layout: Array | None = None
     disk: AbstractDisk | None = None
     local_zodi: AbstractLocalZodi | None = None
     midplane_inc_deg: Array = eqx.field(default_factory=lambda: jnp.asarray(0.0))
@@ -383,35 +381,6 @@ class Scene(eqx.Module):
         """Whether a field component needs an observer for differential parallax."""
         return self.field_sources is not None or self.field_galaxies is not None
 
-    def check_epochs(
-        self, time_d: ArrayLike, observer: AbstractObserver | None = None
-    ) -> None:
-        """Check observer coverage on the scene clock before tracing.
-
-        Call once per observation before reading field offsets. Traced
-        times or trajectories defer the coverage check to the host caller.
-
-        Args:
-            time_d: Observation times in days from the scene epoch.
-            observer: Orbix observer for field points and galaxies. A scene
-                without either component ignores the observer.
-
-        Raises:
-            TypeError: The supplied trajectory is not an orbix observer.
-            ValueError: A required observer is missing or its trajectory
-                does not cover the concrete times.
-        """
-        if not self.requires_observer:
-            return
-        if observer is None:
-            raise ValueError("field sources and galaxies need an observer for parallax")
-        if not isinstance(observer, AbstractObserver):
-            raise TypeError("observer must be an AbstractObserver")
-        if is_concrete(time_d, observer):
-            observer.require_covers(
-                self.epoch, time_d, "the event time on the scene epoch"
-            )
-
     def field_light_components(self) -> tuple[str, ...]:
         """Names of the field components that carry light.
 
@@ -468,7 +437,6 @@ class Scene(eqx.Module):
             field_galaxies: Optional resolved background galaxies, or None.
         """
         self.star = star
-        self._source_layout = None
         self.planets = (planets,) if isinstance(planets, Planet) else tuple(planets)
         self.dynamics = dynamics
         shape = dynamics.planets.mass_Msun.shape
@@ -525,87 +493,6 @@ class Scene(eqx.Module):
         """Static number of planet slots, including the padded tail."""
         return self.dynamics.planets.mass_Msun.shape[-1]
 
-    @classmethod
-    def from_scenes(cls, scenes, *, capacity=None, batch_shape=None, device=None):
-        """Pack same-class scenes into one batch, sorted inner to outer.
-
-        The default batch shape is (len(scenes),); capacity defaults to the
-        largest valid count. Disks, mixed epochs and mixed model classes raise.
-        At least one Planet group must supply the physical-model class; an
-        empty group is sufficient. Layout data restores source group
-        boundaries and scene order when unpacking.
-
-        Args:
-            scenes: Unbatched scenes to pack.
-            capacity: Planet slots per scene; None uses the largest valid count.
-            batch_shape: Leading batch axes; None uses ``(len(scenes),)``.
-            device: None (the default) uses the JAX default device and leaves
-                the arrays uncommitted; ``"cpu"`` commits the batch to the CPU
-                device; a JAX device or sharding commits it there.
-
-        Returns:
-            A batched scene whose leaves are ``jax.Array`` in the active dtype.
-        """
-        return _system_batch.from_scenes(
-            cls, scenes, capacity=capacity, batch_shape=batch_shape, device=device
-        )
-
-    def to_scenes(self, *, device=None):
-        """Return unpadded scenes in row-major batch order.
-
-        Args:
-            device: Where the scenes live; see :meth:`from_scenes`.
-
-        Returns:
-            A list of unbatched scenes with ``jax.Array`` leaves.
-        """
-        return _system_batch.to_scenes(self, device=device)
-
-    def to_table(self) -> dict[str, np.ndarray]:
-        """Return all leaves by JAX key path, plus scalar K and epoch parts.
-
-        Static fields, such as knots, are not leaves and are not in the table.
-
-        Returns:
-            A dict of host arrays keyed by leaf path, plus ``body_index``,
-            ``K`` and the epoch entries.
-        """
-        return _system_batch.to_table(self)
-
-    @classmethod
-    def from_table(cls, table, *, template, device=None):
-        """Restore a table; template supplies model classes and static metadata.
-
-        Args:
-            table: A table written by :meth:`to_table`.
-            template: A scene supplying model classes and static metadata,
-                including knots.
-            device: Where the leaves live; see :meth:`from_scenes`.
-
-        Returns:
-            The restored scene with ``jax.Array`` leaves.
-        """
-        return _system_batch.from_table(cls, table, template=template, device=device)
-
-    def take(self, index):
-        """Gather a scalar index along the last batch axis, under jit or vmap.
-
-        Args:
-            index: Scalar integer index along the last batch axis.
-
-        Returns:
-            A scene with that batch axis removed.
-        """
-        if not self.batch_shape:
-            raise ValueError("take requires at least one batch axis")
-        axis = len(self.batch_shape) - 1
-        return jax.tree.map(
-            lambda x: (
-                jnp.take(x, index, axis=axis) if eqx.is_array(x) and x.ndim else x
-            ),
-            self,
-        )
-
     def _chain_valid(self):
         inverse = tuple(self.body_index.index(i) for i in range(self.capacity))
         return self.valid[jnp.asarray(inverse, dtype=int)]
@@ -658,14 +545,8 @@ class Scene(eqx.Module):
         them the scene is unplaced.
 
         Worlds with different planet counts each compile their own orbit solve.
-        To compile it once, pad every world to a common capacity ``K``. The
-        simplest route pads an ordinary scene to ``K`` slots (a batch of one,
-        so positions gain a leading axis of 1)::
-
-            padded = Scene.from_scenes([scene], capacity=K)
-
-        To build from host arrays without making the unpadded scene, pad the
-        elements to ``K`` and mark the real slots with ``valid``. The default
+        To compile it once, pad the elements of every world to a common
+        capacity ``K`` and mark the real slots with ``valid``. The default
         ``order`` sorts the real planets by semi-major axis and puts the padded
         slots last, because their fill is far outside any real orbit, so the
         real planets may be listed in any order. Padded slots carry no mass, so
@@ -1113,7 +994,7 @@ class Scene(eqx.Module):
         The observer's coverage is not checked here, so the read can run under
         ``jit``: a tabulated observer (``orbix.observatory.PrecomputedObserver``)
         gives NaN offsets at a time outside its table. Check concrete times on
-        the host first with ``scene.check_epochs(time_d, observer)``.
+        the host first with ``observer.require_covers(scene.epoch, time_d, name)``.
 
         Args:
             time_d: Observation times, days from the scene epoch, scalar or ``(T,)``.
@@ -1308,7 +1189,7 @@ class Scene(eqx.Module):
             model = model.at_geometry(group)
             # An idle slot must stay inside a phase table's domain.
             low, high = model._phase_limits_rad
-            phase = group.phase_angle_rad()
+            phase = group.phase_rad
             arguments = dict(
                 phase_angle_rad=jnp.where(
                     mask[:, None], phase, like((low + high) / 2, phase)
@@ -1712,60 +1593,6 @@ class Scene(eqx.Module):
             shape ``(K_total, T)``.
         """
         return self._photometry(wavelength_nm, time_d, ephemeris, flux=True)
-
-    @_batch_method
-    def separation_contrast(
-        self,
-        time_d: Array,
-        *,
-        wavelength_nm: ArrayLike | None = None,
-        ephemeris=None,
-        albedo_area_AU2: ArrayLike | None = None,
-    ) -> tuple[Array, Array, Array]:
-        """Read projected separation and monochromatic contrast in scene order.
-
-        Args:
-            time_d: Observation times in days from the scene epoch, shape (T,).
-                A single date retains its time axis.
-            wavelength_nm: One wavelength in nm. Optional for gray Lambertian
-                reflectors or an explicit area.
-            ephemeris: Optional scene ephemeris solved at these times.
-            albedo_area_AU2: Optional Lambertian albedo times radius squared
-                in AU squared per planet, shape (K,). Replaces the physical
-                models and radii while retaining each planet's flux scale.
-
-        Returns:
-            Separation in arcseconds, linear planet-to-star flux ratio and
-            validity, each (K, T). A dark planet and a padded slot both have
-            zero contrast. Only the dark planet is valid.
-        """
-        if (
-            wavelength_nm is None
-            and albedo_area_AU2 is None
-            and any(
-                not isinstance(p.physical_model, LambertianPhysicalModel)
-                for p in self.planets
-            )
-        ):
-            raise ValueError("supply wavelength_nm for a wavelength-dependent model")
-        eph = self.ephemeris(time_d) if ephemeris is None else ephemeris
-        if albedo_area_AU2 is None:
-            eph = _time_axis(eph)
-            separation = eph.separation_arcsec(eph.scene_planet_indices, 0)
-            contrast = self.contrasts(wavelength_nm, time_d, ephemeris=eph)
-        else:
-            separation, contrast, _ = lambertian_from_area(eph, albedo_area_AU2)
-            if self.planets:
-                scale = jnp.concatenate([p.flux_scale for p in self.planets])
-                contrast = (
-                    jnp.where(self.valid[:, None], contrast, jnp.zeros_like(contrast))
-                    * scale[:, None]
-                )
-        return (
-            separation,
-            contrast,
-            jnp.broadcast_to(self.valid[:, None], contrast.shape),
-        )
 
     def __repr__(self) -> str:
         """Tree-shaped summary: star + planets + disk + midplane geometry.

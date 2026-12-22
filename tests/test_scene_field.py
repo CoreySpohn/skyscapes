@@ -18,7 +18,6 @@ from optixstuff.spectral import Band, Quadrature, Resolution
 from orbix.observatory import (
     GeocentricObserver,
     L2HaloObserver,
-    PrecomputedObserver,
     parallax_factor_AU,
 )
 from orbix.testing import FixedObserver
@@ -230,12 +229,6 @@ def test_field_offsets_refuse_what_they_cannot_place():
     """Fails if a missing proper motion or sky position is silently zero."""
     scene = _scene(field=_field(), epoch=Epoch(2451546.0))
     assert scene.requires_observer
-    with pytest.raises(ValueError, match="observer"):
-        scene.check_epochs([0.0])
-    observer = PrecomputedObserver(np.arange(4.0), np.zeros((4, 3)), epoch=J2000)
-    scene.check_epochs([-1.0, 2.0], observer)
-    with pytest.raises(ValueError, match="outside"):
-        scene.check_epochs([0.0, 3.0], observer)
     with pytest.raises(ValueError, match="proper motion"):
         _scene(field=_field(), pm=None).field_offsets(jnp.zeros(1), GEO)
     unplaced = Scene.from_classical(
@@ -260,7 +253,7 @@ def test_field_offsets_refuse_what_they_cannot_place():
         _scene().field_offsets(jnp.zeros(1), GEO)
 
 
-def test_field_sources_refuse_a_distance_diluted_spectrum_and_a_batch():
+def test_field_sources_refuse_a_distance_diluted_spectrum():
     """Fails if a spectrum diluted by the host distance reaches a field source."""
     with pytest.raises(ValueError, match="dilutes"):
         FieldSources.from_sources(
@@ -277,9 +270,6 @@ def test_field_sources_refuse_a_distance_diluted_spectrum_and_a_batch():
             spectra=[FlatStar(1.0)] * 2,
             capacity=1,
         )
-    scene = _scene(field=_field())
-    with pytest.raises(ValueError, match="field sources"):
-        Scene.from_scenes([scene])
 
 
 def test_the_scene_without_field_sources_has_no_field_values():
@@ -290,7 +280,6 @@ def test_the_scene_without_field_sources_has_no_field_values():
         rule, Resolution.build(rule, *scene.spectral_tables()), jnp.zeros(1)
     )
     assert not scene.requires_observer
-    scene.check_epochs([0.0])
     assert scene.field_sources is None and sources.field_sources is None
     with_field = _scene(field=_field())
     assert len(jax.tree.leaves(with_field)) > len(jax.tree.leaves(scene))

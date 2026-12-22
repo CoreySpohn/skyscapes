@@ -104,8 +104,8 @@ class Sources(eqx.Module):
     axes. :func:`check_sources` compares a record with the scene and the rule
     it is read with.
 
-    Attributes are listed unbatched; a batched scene (``Scene.from_scenes``)
-    carries a leading batch axis on each.
+    Attributes are listed unbatched; a batched scene carries a leading batch
+    axis on each.
 
     Attributes:
         times_d: Times the record was read at, days from the scene epoch, shape

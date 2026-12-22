@@ -308,9 +308,9 @@ teff_K = exovista_header(path)["TEFF"]
 ```
 
 Because the dictionary lives beside the scene, scenes loaded from files whose
-headers differ still share one structure and batch with `Scene.from_scenes`,
-provided each is loaded with `load_disk=False, local_zodi=None` (batches carry
-no disk and no local zodi).
+headers differ still share one structure and stack into a batch, provided each
+is loaded with `load_disk=False, local_zodi=None` (batches carry no disk and no
+local zodi).
 
 The header does not supply
 spot evolution or an evaluator for spatially resolved stellar intensity. A downstream

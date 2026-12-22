@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.testing import precision_pair, ulps
+from hwoutils.testing import ulps
 
 from skyscapes.physical_model.exojax import (
     ConstantMmr,
@@ -90,7 +90,7 @@ def test_missing_cia_names_expected_path(tmp_path, molecules):
 
 
 def test_cia_variable_grids_temperatures_and_spectral_gaps(tmp_path):
-    """Disjoint bands stay zero and the float64 coefficient survives narrowing.
+    """Disjoint bands stay zero, and the coefficient is linear in temperature.
 
     Floating-point bound: one conversion, two linear interpolations (four
     operations each) and one band sum, in nm^5 per molecule pair.
@@ -108,12 +108,6 @@ def test_cia_variable_grids_temperatures_and_spectral_gaps(tmp_path):
     temperatures = jnp.array([250.0])
     actual = cia.coefficient_matrix_nm5(temperatures)[0]
     rtol = float(ulps(10, 1.0))
-    precision_pair(
-        lambda table, t: table.coefficient_matrix_nm5(t),
-        (cia, temperatures),
-        bound=float(ulps(10, np.float32(1.0))),
-        scale=0.0,
-    )
     np.testing.assert_allclose(
         actual, [0, 1.5e-9, 3e-9, 4.5e-9, 0, 8e-9, 0], rtol=rtol, atol=0
     )

@@ -66,7 +66,7 @@ def test_planet_position_shape():
     assert ra_dec.shape == (2, 1, 1)
 
 
-def test_planet_separation_contrast_matches_orbix():
+def test_planet_separation_and_contrast_match_orbix():
     """Pin Lambert dMag to the raw away-axis phase, across orbital epochs.
 
     Green (1985), Spherical Astronomy, ch. 17; Brandt et al. (2021),
@@ -77,9 +77,8 @@ def test_planet_separation_contrast_matches_orbix():
     p = _single_scene()
     time_d = jnp.array([0.0, 100.0, 200.0])
 
-    alpha_new, contrast, valid = p.separation_contrast(time_d)
-    assert np.all(valid)
-    dMag_new = contrast_to_delta_mag(contrast)
+    alpha_new = jnp.hypot(*p.positions(time_d))
+    dMag_new = contrast_to_delta_mag(p.contrasts(550.0, time_d))
 
     elements = dict(
         a_AU=jnp.array([1.0]),
@@ -214,8 +213,7 @@ def _sample_orbit(planet, n=361):
     """Positions, phase angle and dMag over one period (K=1)."""
     time_d = jnp.linspace(0.0, 365.25, n)
     r_AU, beta, _ = _geometry(planet, time_d)
-    _, contrast, _ = planet.separation_contrast(time_d)
-    dMag = contrast_to_delta_mag(contrast)
+    dMag = contrast_to_delta_mag(planet.contrasts(550.0, time_d))
     return r_AU[0], beta[0], dMag[0]
 
 
@@ -278,8 +276,7 @@ def test_lambert_brightness_at_mean_anomaly_90(observable):
         actual = p.contrasts(jnp.array(600.0), times)
         expected = expected_contrast
     elif observable == "dMag":
-        _, ratio, _ = p.separation_contrast(times)
-        actual = contrast_to_delta_mag(ratio)
+        actual = contrast_to_delta_mag(p.contrasts(jnp.array(600.0), times))
         expected = -2.5 * np.log10(expected_contrast)
     else:
         actual = p.planet_flux_densities(jnp.array(600.0), times)
@@ -332,8 +329,7 @@ def test_edge_on_superior_conjunction_is_brightest():
     p = _circular_scene(jnp.deg2rad(89.0))
     times = _quarter_period_times(p)
     r, beta, _ = _geometry(p, times)
-    _, contrast, _ = p.separation_contrast(times)
-    dMag = contrast_to_delta_mag(contrast)
+    dMag = contrast_to_delta_mag(p.contrasts(550.0, times))
     np.testing.assert_allclose(
         jnp.rad2deg(beta[0]),
         [1.0, 179.0],
@@ -615,26 +611,22 @@ def test_seam_dark_and_invalid_planets():
         )
         slope = jax.grad(lambda x: lambertian_from_area(b, x)[1].sum())
         return (
-            s.separation_contrast(t, ephemeris=e),
-            s.separation_contrast(t, ephemeris=e, albedo_area_AU2=a),
+            jnp.hypot(*s.positions(t, ephemeris=e)),
+            s.contrasts(550.0, t, ephemeris=e),
+            lambertian_from_area(b, a)[1],
             slope(jnp.zeros_like(a)),
-            s.separation_contrast(t[0], ephemeris=first),
+            s.contrasts(550.0, t[0], ephemeris=first),
         )
 
-    native, override, slope, singleton = read(scene, times, eph, bare, area)
-    for single, series in zip(singleton, native, strict=True):
-        np.testing.assert_array_equal(single, series[:, :1])
-    for (sep, ratio, valid), peak in (
-        (native, 2 * 0.3 * Rearth2AU**2),
-        (override, 1e-10),
+    sep, ratio, from_area, slope, singleton = read(scene, times, eph, bare, area)
+    np.testing.assert_array_equal(singleton, ratio[:, :1])
+    np.testing.assert_allclose(sep[0], [0, 0.1, 0], rtol=float(ulps(8, 1.0)), atol=0)
+    np.testing.assert_array_equal(ratio[1], 0.0)
+    for values, peak in (
+        (ratio[0], 2 * 0.3 * Rearth2AU**2),
+        (from_area[0], area[0]),
     ):
-        assert valid.dtype == jnp.bool_
-        np.testing.assert_array_equal(valid, [[True] * 3, [False] * 3])
         np.testing.assert_allclose(
-            sep[0], [0, 0.1, 0], rtol=float(ulps(8, 1.0)), atol=0
+            values, [peak, peak / np.pi, 0], rtol=float(ulps(8, 1.0)), atol=0
         )
-        np.testing.assert_allclose(
-            ratio[0], [peak, peak / np.pi, 0], rtol=float(ulps(8, 1.0)), atol=0
-        )
-        np.testing.assert_array_equal(ratio[1], 0.0)
     np.testing.assert_allclose(slope, 1 + 1 / np.pi, rtol=float(ulps(8, 1.0)), atol=0)

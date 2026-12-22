@@ -12,6 +12,8 @@ from skyscapes.disk import AYOExozodi
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import BlackbodyStar, FlatStar, Planet, Star
 
+from .conftest import stack_scenes
+
 
 def _scene(**extra):
     planet = Planet(jnp.ones(1), LambertianPhysicalModel(Ag=jnp.array([0.3])))
@@ -45,10 +47,8 @@ def test_zodi_defaults_to_none_and_is_stored():
 
 
 def test_batches_reject_zodi():
-    """A zodi has no batch axes, so packing or batching a zodi scene fails."""
-    with pytest.raises(ValueError, match="disk or local zodi"):
-        Scene.from_scenes([_scene(local_zodi=AYOZodi())])
-    batch = Scene.from_scenes([_scene()])
+    """A zodi has no batch axes, so a batched scene refuses one."""
+    batch = stack_scenes([_scene()])
     with pytest.raises(ValueError, match="no local zodi"):
         Scene(
             batch.star,
@@ -210,25 +210,6 @@ def test_scene_position_is_read_from_the_frame_and_defaults_to_unplaced():
     np.testing.assert_allclose(placed.dec_deg, -20.0)
     assert placed.dynamics.frame.ra_deg is placed.ra_deg
     assert "ra_deg" not in vars(placed.star)
-
-
-def test_from_scenes_refuses_a_mix_of_placed_and_unplaced_scenes():
-    """A batch is all placed or all unplaced, never a mix."""
-    placed = _scene(ra_deg=100.0, dec_deg=-20.0)
-    with pytest.raises(ValueError, match="must all be placed"):
-        Scene.from_scenes([placed, _scene()])
-    batch = Scene.from_scenes([placed, _scene(ra_deg=10.0, dec_deg=5.0)])
-    np.testing.assert_allclose(batch.ra_deg, [100.0, 10.0])
-    assert Scene.from_scenes([_scene(), _scene()]).ra_deg is None
-
-
-def test_table_round_trip_keeps_the_sky_position():
-    """to_table and from_table preserve the placed frame and its epoch."""
-    batch = Scene.from_scenes([_scene(ra_deg=100.0, dec_deg=-20.0)] * 2)
-    back = Scene.from_table(batch.to_table(), template=batch)
-    np.testing.assert_allclose(back.ra_deg, [100.0, 100.0])
-    np.testing.assert_allclose(back.dec_deg, [-20.0, -20.0])
-    assert back.epoch == batch.epoch
 
 
 def test_scene_sky_frame_is_the_dynamics_frame():

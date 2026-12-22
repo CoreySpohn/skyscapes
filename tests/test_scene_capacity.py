@@ -88,24 +88,6 @@ def test_padded_real_lanes_match_unpadded_bits(count):
     np.testing.assert_array_equal(padded[:, :count], plain)
 
 
-def test_from_scenes_pads_one_scene_to_capacity():
-    """Fails if ``from_scenes([scene], capacity=K)`` stops padding one scene.
-
-    The padded batch of one keeps the real positions of the unpadded scene
-    bitwise (eagerly) and puts the padded slots last. The planets are listed
-    inner to outer, the order ``from_scenes`` returns them in.
-    """
-    count, capacity = 4, 7
-    a_AU = np.sort(_elements(count, 0)["a_AU"])
-    with jax.disable_jit():
-        scene = _scene(count, count, a_AU=a_AU)
-        plain = np.asarray(scene.positions(TIMES))
-        padded = Scene.from_scenes([scene], capacity=capacity)
-        out = np.asarray(padded.positions(TIMES))
-    assert out.shape == (1, 2, capacity, len(TIMES))
-    np.testing.assert_array_equal(out[0, :, :count], plain)
-
-
 def test_padded_real_lanes_match_unpadded_compiled():
     """Fails if compiled padded positions drift past rounding of the unpadded route."""
     count = 5
@@ -202,10 +184,3 @@ def test_one_solve_compile_across_planet_counts():
     padded = _solve_compiles([_scene(k, 19, seed=k) for k in counts])
     assert plain == len(counts)
     assert padded == 1
-
-
-def test_from_scenes_capacity_compiles_one_solve():
-    """Fails if padding with ``from_scenes`` compiles per planet count."""
-    counts = (7, 8, 9)
-    builds = [Scene.from_scenes([_scene(k, k, seed=k)], capacity=23) for k in counts]
-    assert _solve_compiles(builds) == 1

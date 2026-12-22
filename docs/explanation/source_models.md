@@ -487,8 +487,8 @@ keeps the original planet order for observables. `epoch_d`, `time_d` and stored
 `Scene.planet_flux_densities` delegates to each physical model's photon-flux method,
 supplying geometry and observer distance. `SumPhysicalModel` combines reflected and
 thermal components for one planet; see [Physical models](physical_models.md) for its
-common `(K, T)` flux and contrast interfaces. Scenes are batched and placed on devices
-with `Scene.from_scenes` and `to_scenes`; see [The scene](the_scene.md).
+common `(K, T)` flux and contrast interfaces. Scenes can carry leading batch axes; see
+[The scene](the_scene.md).
 
 ## Choosing a source model
 

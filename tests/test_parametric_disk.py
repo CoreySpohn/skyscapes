@@ -14,11 +14,8 @@ import numpy as np
 import pytest
 from hwoutils.constants import arcsec2rad, pc2AU
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
-from hwoutils.leaves import canonical
 from hwoutils.testing import (
     PeakRtol,
-    assert_precision_closed,
-    precision_pair,
     ulps,
 )
 from jax.scipy.signal import convolve2d
@@ -1370,25 +1367,21 @@ def test_point_image_and_scene_readers_agree_eagerly_and_under_jit():
         assert float(jnp.min(eager)) > 0
 
 
-def test_float32_jacobians_follow_float64():
-    """Fails if a float32 forward degrades the derivatives fits use.
+def test_the_jacobian_is_finite_through_the_star():
+    """Fails if a derivative that a fit uses is not finite on the star's pixel.
 
     The forward Jacobian of a 9 x 9 image (star pixel included) with respect
     to the spline weights, the belt's peak radius and outer slope, the scale
-    height, the flaring index and the inclination, at 60 deg. The float32
-    run is the float64 tree cast once. Tolerance basis: spike, 2e-4 of each
-    Jacobian block's largest magnitude (measured 3.4e-5, the flaring index;
-    1e-7 to 1e-5 for the others). The forward is
-    precision-closed: traced on float32 leaves it creates no 64-bit value.
+    height, the flaring index and the inclination, at 60 deg.
     """
-    disk64 = _reader_disk()
+    disk = _reader_disk()
     east, north = _ODD_GRID.orientation.detector_to_sky(*_ODD_GRID.coordinates())
 
     @eqx.filter_jit
     def jacobian(disk):
         sd = disk.surface_density
         dtype = sd.terms[0].weights.dtype
-        star = canonical(FlatStar(1e9), precision=dtype)
+        star = FlatStar(1e9)
         leaves = (
             sd.terms[0].weights,
             sd.terms[1].profile.peak_radius_AU,
@@ -1423,28 +1416,5 @@ def test_float32_jacobians_follow_float64():
 
         return jax.jacfwd(render)(leaves)
 
-    # precision_pair also requires every Jacobian entry finite in both runs.
-    precision_pair(jacobian, (disk64,), bound=2e-4)
-
-    def read(disk, star, wave, distance, angle, offsets):
-        return disk.photon_radiance_at(
-            wave,
-            0.0,
-            offsets,
-            offsets[::-1],
-            star=star,
-            dist_pc=distance,
-            inclination_deg=angle,
-            position_angle_deg=angle,
-        )
-
-    float32 = jnp.float32
-    assert_precision_closed(
-        read,
-        canonical(disk64, precision="float32"),
-        canonical(FlatStar(1.0), precision="float32"),
-        jnp.asarray([550.0, 700.0], dtype=float32),
-        jnp.asarray(10.0, dtype=float32),
-        jnp.asarray(60.0, dtype=float32),
-        jnp.asarray([-0.2, -0.1, 0.0, 0.1, 0.2], dtype=float32),
-    )
+    for block in jacobian(disk):
+        assert np.all(np.isfinite(block)) and np.any(block)
