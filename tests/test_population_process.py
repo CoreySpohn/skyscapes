@@ -516,6 +516,9 @@ def test_star_and_world_identity(process):
         process.sample(jax.random.key(0), stars, 3)
     with pytest.raises(ValueError, match="dust_free=True"):
         run(jax.random.key(0), stars, 3, dust_free=False)
+    jax.eval_shape(
+        lambda: process.sample(jax.random.key(0), stars, 3, dust_free=np.True_)
+    )
     three = run(jax.random.key(0), stars, 3, dust_free=True)
     assert three.disk is None and three.local_zodi is None
     assert three.ra_deg is None and three.dec_deg is None

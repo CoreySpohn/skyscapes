@@ -5,6 +5,7 @@ import math
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 import priorities
 from hwoutils.constants import GM_SUN_AU3_PER_D2, Mearth2kg, Msun2kg
 from hwoutils.epoch import Epoch
@@ -152,7 +153,7 @@ def _relative_orbits(system):
 
 def _require_dust_free(dust_free):
     """Require explicit consent to an unplaced scene without dust."""
-    if dust_free is not True:
+    if not (isinstance(dust_free, bool | np.bool_) and dust_free):
         raise ValueError(
             "Population scenes have no disk or local zodi. Pass dust_free=True "
             "or build individual Scene objects with dust."
