@@ -23,6 +23,8 @@ from zodi.units import intensity_from_ab_mag_arcsec2, power_to_photon_intensity
 from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
 
+_FIRST_DATE_JD = 2400000.5  # 1858 November 17, where the modified Julian date starts
+
 
 class AbstractLocalZodi(eqx.Module):
     """Local background radiance in ph s^-1 m^-2 nm^-1 sr^-1.
@@ -165,6 +167,10 @@ class LeinertZodi(AbstractLocalZodi):
     brightness is approximately 22 AB mag/arcsec^2; AYO's rounded 22-mag
     normalization differs slightly from the absolute table value.
 
+    The brightness depends on where the Sun is, so the scene needs a date: an
+    ``epoch``, or absolute Julian dates as ``time_d`` when the epoch is left at day
+    zero. A date before 1858 is refused as a missing one.
+
     Attributes:
         flux_scale: Dimensionless factor on the local zodi alone, default one.
     """
@@ -189,8 +195,18 @@ class LeinertZodi(AbstractLocalZodi):
                 "position; build it with Scene.from_classical(..., ra_deg=, "
                 "dec_deg=) or use a sightline-independent model such as AYOZodi"
             )
+        epoch = sky_frame.epoch
+        if epoch.jd1 < _FIRST_DATE_JD:
+            time_d = jnp.asarray(time_d)
+            time_d = eqx.error_if(
+                time_d,
+                jnp.any(epoch.jd1 + epoch.jd2 + time_d < _FIRST_DATE_JD),
+                "LeinertZodi depends on where the Sun is, but the scene has no date; "
+                "build it with Scene.from_classical(..., epoch=Epoch(jd)) or use a "
+                "model without a date such as AYOZodi",
+            )
         latitude_deg, longitude_deg = ecliptic_pointing(
-            sky_frame.ra_deg, sky_frame.dec_deg, sky_frame.epoch, time_d
+            sky_frame.ra_deg, sky_frame.dec_deg, epoch, time_d
         )
         return (
             zodi.specific_intensity(

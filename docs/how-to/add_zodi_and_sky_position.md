@@ -20,6 +20,7 @@ import hwostyle
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
+from hwoutils.epoch import Epoch
 
 import skyscapes
 from skyscapes import AYOZodi, LeinertZodi
@@ -38,11 +39,12 @@ plt.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 
 ## Place the scene
 
-These four keywords of `Scene.from_classical` place the system on the sky.
+These five keywords of `Scene.from_classical` place the system on the sky and in time.
 
 - `ra_deg`, `dec_deg`: the host's right ascension and declination in ICRS degrees.
 - `pm_east_mas_per_yr`, `pm_north_mas_per_yr`: the host's proper motion in
   milliarcseconds per year. Pass zeros for a host with no proper motion.
+- `epoch`: the date from which the scene counts its days, as a Julian date.
 
 Pass `local_zodi=LeinertZodi()` in the same call.
 
@@ -67,6 +69,7 @@ scene = skyscapes.Scene.from_classical(
     dec_deg=-20.0,
     pm_east_mas_per_yr=0.0,
     pm_north_mas_per_yr=0.0,
+    epoch=Epoch(2461000.5),
     local_zodi=LeinertZodi(),
 )
 print(scene.ra_deg, scene.dec_deg)
@@ -101,5 +104,6 @@ plt.show()
 
 The result is in ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$. A scene built without
 `ra_deg` and `dec_deg` raises a `ValueError` here, because `LeinertZodi` cannot
-guess a direction. `AYOZodi` needs no position and returns the same value for
-every sightline.
+guess a direction, and one without an `epoch` is refused, because it cannot guess
+where the Sun is. `AYOZodi` needs neither and returns the same value for every
+sightline.
