@@ -36,6 +36,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils import linalg
 from hwoutils.precision import require_float64
 from jax.scipy.linalg import solve_triangular
 from jaxtyping import Array
@@ -103,7 +104,7 @@ def _tanh_over_root_values(eigenvalues, half):
 @jax.custom_jvp
 def _tanh_over_root(matrix, half):
     """The matrix function ``tanh(half sqrt(M)) / sqrt(M)`` of a symmetric M >= 0."""
-    eigenvalues, vectors = jnp.linalg.eigh(matrix, symmetrize_input=False)
+    eigenvalues, vectors = linalg.eigh(matrix, symmetrize_input=False)
     _, value, _ = _tanh_over_root_values(eigenvalues, half)
     return (vectors * value) @ vectors.T
 
@@ -112,7 +113,7 @@ def _tanh_over_root(matrix, half):
 def _tanh_over_root_jvp(primals, tangents):
     """Derivative by divided differences (Daleckii-Krein), finite for equal roots."""
     (matrix, half), (d_matrix, d_half) = primals, tangents
-    eigenvalues, vectors = jnp.linalg.eigh(matrix, symmetrize_input=False)
+    eigenvalues, vectors = linalg.eigh(matrix, symmetrize_input=False)
     x, value, _ = _tanh_over_root_values(eigenvalues, half)
     gap = eigenvalues[:, None] - eigenvalues[None, :]
     scale = jnp.abs(eigenvalues[:, None]) + jnp.abs(eigenvalues[None, :]) + 1.0
