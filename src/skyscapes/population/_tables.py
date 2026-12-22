@@ -1,18 +1,18 @@
-"""Occurrence-rate grid and planet-type table behind the planet population draw.
+"""Occurrence rates and planet types behind the planet population.
 
-The grid is built from the Dulz et al. (2020) nominal occurrence-rate tables
-(mass and radius versions) the way the ExoVista planet generator builds it:
-the radius table covers planets smaller than 10 Earth radii, the mass table
-the giants, and each table is convolved with the Chen and Kipping (2017)
-mass-radius scatter to fill the other's regime. The result is a grid of
-expected planets per star in cells of (scaled semi-major axis, mass), where
-the scaled semi-major axis is ``a / sqrt(L)`` in AU for a host of ``L`` solar
-luminosities. Cell edges are refined at the radius and stellar-flux bin edges of
-``planetbins.dat`` so that every cell lies inside one planet-type bin.
+The rates are the two nominal tables of Dulz et al. (2020), in planets per star. Each
+keeps its own side: the table in radius holds the planets smaller than 10 Earth
+radii, and the table in mass the larger ones. A planet is then counted once, and the
+counts of both tables come out as published. The cells are those of the files, in
+scaled semi-major axis ``a / sqrt(L)`` (AU, for a host of ``L`` solar luminosities)
+and in mass.
 
-Below 10 Earth radii a cell is a range of radius, and its mass is only a name:
-the mean mass at that radius. A drawn planet keeps the radius and gets a mass with
-the scatter. Above, a cell is a range of mass, and the radius gets the scatter.
+Below 10 Earth radii a cell is a range of radius, and its mass is only a name: the
+mean mass at that radius. A drawn planet keeps the radius and gets a mass with the
+scatter of Chen and Kipping (2017). Above, a cell is a range of mass, and the radius
+gets the scatter. The scatter is cut where the other table begins. So no planet of 10
+Earth radii or more is lighter than 71.6 Earth masses, the mean mass at 10 radii, and
+no smaller planet is heavier.
 """
 
 import csv
@@ -21,58 +21,33 @@ import io
 import math
 from functools import cache
 from importlib import resources
-from typing import NamedTuple
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
+import priorities
 from hwoutils.interpolation import interp_linear
-from hwoutils.leaves import as_float_leaf
+from hwoutils.leaves import as_float_leaf, require_range
 from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
-from scipy.interpolate import RectBivariateSpline
-from scipy.stats import norm
 
 from .._tables import checked_wavelength
 
 # Chen and Kipping (2017) mean mass-radius relation, in Earth units:
 # R = _CK_COEFFICIENT * M**_CK_TERRAN below _M_BREAK_1, the continuous
 # _CK_NEPTUNIAN power law up to _M_BREAK_2 and the continuous _CK_JOVIAN power
-# law above it. The _CK_SCATTER_* values are the factors of the intrinsic radius
-# scatter of the three regimes, one standard deviation in ln(radius).
+# law above it. The _CK_SCATTER_* values are one standard deviation of the radius in
+# the three regimes, in log10. ExoVista takes them for ln(1 + scatter), which is 2.4
+# times narrower.
 _CK_COEFFICIENT = 1.008  # radius at one Earth mass of the terran branch
 _CK_TERRAN, _CK_NEPTUNIAN, _CK_JOVIAN = 0.279, 0.589, -0.044
 _M_BREAK_1, _M_BREAK_2 = 2.04, 131.6  # regime breaks [Earth masses]
-_CK_SCATTER_TERRAN = 1.0403
-_CK_SCATTER_NEPTUNIAN = 1.1460
-_CK_SCATTER_JOVIAN = 1.0737
+_CK_SCATTER_TERRAN, _CK_SCATTER_NEPTUNIAN, _CK_SCATTER_JOVIAN = 0.0403, 0.146, 0.0737
 _R_SPLIT = 10.0  # Earth radii: the radius table below, the mass table above
 _R_AT_BREAK_1 = _CK_COEFFICIENT * _M_BREAK_1**_CK_TERRAN
 _R_AT_BREAK_2 = _R_AT_BREAK_1 * (_M_BREAK_2 / _M_BREAK_1) ** _CK_NEPTUNIAN
 _M_SPLIT = (_R_SPLIT / _R_AT_BREAK_1) ** (1 / _CK_NEPTUNIAN) * _M_BREAK_1
-# Radius at which the host inverse switches to the Jovian branch: the Neptunian
-# power law evaluated at the upper break without the lower-break normalization,
-# a tabulated threshold kept as built.
-_R_JOVIAN_TOP = _R_AT_BREAK_1 * _M_BREAK_2**_CK_NEPTUNIAN
-
-
-def _forward(xp, m):
-    """Chen and Kipping radius of masses `m`; `xp` is ``numpy`` or ``jax.numpy``.
-
-    The Jovian power is taken on the mass clamped to the upper break, which keeps
-    the inactive negative power away from zero and leaves every active value
-    unchanged.
-    """
-    giant = xp.maximum(m, _M_BREAK_2)
-    return xp.where(
-        m <= _M_BREAK_1,
-        _CK_COEFFICIENT * m**_CK_TERRAN,
-        xp.where(
-            m <= _M_BREAK_2,
-            _R_AT_BREAK_1 * (m / _M_BREAK_1) ** _CK_NEPTUNIAN,
-            _R_AT_BREAK_2 * (giant / _M_BREAK_2) ** _CK_JOVIAN,
-        ),
-    )
 
 
 def _inverse(xp, r):
@@ -98,6 +73,8 @@ def mass_to_radius(mass_Mearth):
     The genuine slope jumps have finite one-sided autodiff derivatives
     (the lower branch at equality), not a classical derivative at the kink.
     Returns a JAX array, preserving floating input precision under tracing.
+    The Jovian power is taken on the mass clamped to the upper break, which keeps
+    the inactive negative power away from zero.
 
     Args:
         mass_Mearth: Planet mass [Earth masses], any shape.
@@ -105,7 +82,17 @@ def mass_to_radius(mass_Mearth):
     Returns:
         Mean planet radius [Earth radii], same shape as the input.
     """
-    return _forward(jnp, jnp.asarray(mass_Mearth))
+    m = jnp.asarray(mass_Mearth)
+    giant = jnp.maximum(m, _M_BREAK_2)
+    return jnp.where(
+        m <= _M_BREAK_1,
+        _CK_COEFFICIENT * m**_CK_TERRAN,
+        jnp.where(
+            m <= _M_BREAK_2,
+            _R_AT_BREAK_1 * (m / _M_BREAK_1) ** _CK_NEPTUNIAN,
+            _R_AT_BREAK_2 * (giant / _M_BREAK_2) ** _CK_JOVIAN,
+        ),
+    )
 
 
 def radius_to_mass(radius_Rearth):
@@ -130,370 +117,124 @@ def radius_to_mass(radius_Rearth):
 
 def _radius_scatter_width(xp, m):
     """Standard deviation of ln(radius) at masses `m` [Earth masses]."""
-    return xp.where(
+    dex = xp.where(
         m <= _M_BREAK_1,
-        math.log(_CK_SCATTER_TERRAN),
-        xp.where(
-            m <= _M_BREAK_2,
-            math.log(_CK_SCATTER_NEPTUNIAN),
-            math.log(_CK_SCATTER_JOVIAN),
-        ),
+        _CK_SCATTER_TERRAN,
+        xp.where(m <= _M_BREAK_2, _CK_SCATTER_NEPTUNIAN, _CK_SCATTER_JOVIAN),
     )
+    return dex * math.log(10)
+
+
+def _radius_slope(xp, m):
+    """Slope of ln(radius) in ln(mass) at masses `m`, for planets below 10 radii."""
+    return xp.where(m <= _M_BREAK_1, _CK_TERRAN, _CK_NEPTUNIAN)
 
 
 def _mass_scatter_width(xp, m):
     """Standard deviation of ln(mass) at the radius that has the mean mass `m`.
 
-    It is the radius scatter over the slope of the mean relation. It holds for
-    planets smaller than 10 Earth radii, none of which are Jovian.
+    It is the radius scatter over the slope of the mean relation, for planets
+    smaller than 10 Earth radii.
     """
-    return xp.where(
-        m <= _M_BREAK_1,
-        math.log(_CK_SCATTER_TERRAN) / _CK_TERRAN,
-        math.log(_CK_SCATTER_NEPTUNIAN) / _CK_NEPTUNIAN,
+    return _radius_scatter_width(xp, m) / _radius_slope(xp, m)
+
+
+def _mass_law(mean_mass):
+    """Mass of planets below 10 Earth radii, from the mean mass at their radius."""
+    scatter = priorities.LogNormal(
+        jnp.log(mean_mass), _mass_scatter_width(jnp, mean_mass)
     )
+    return priorities.TruncatedDistribution(scatter, high=_M_SPLIT)
 
 
-def _scattered(nominal_mass, z):
-    """Mass and radius of planets, from the masses that name their cells.
-
-    The rates are published in radius below 10 Earth radii and in mass above.
-    What was published stays as drawn, and the other of the two gets the scatter
-    `z`, in standard deviations.
-    """
-    mean_radius = mass_to_radius(nominal_mass)
-    small = nominal_mass < _M_SPLIT
-    ln_mass = _mass_scatter_width(jnp, nominal_mass) * z
-    ln_radius = _radius_scatter_width(jnp, nominal_mass) * z
-    mass = nominal_mass * jnp.exp(jnp.where(small, ln_mass, 0.0))
-    radius = mean_radius * jnp.exp(jnp.where(small, 0.0, ln_radius))
-    return mass, radius
-
-
-def _scatter_log_density(mass, radius):
-    """The two ways to draw a planet of this mass and radius.
-
-    Returns, with a leading axis for (named by its radius, named by its mass),
-    the mass that names the cell, the log density of mass and radius per
-    ln(nominal mass) [1/(Earth mass * Earth radius)], and whether planets are
-    drawn that way.
-    """
-
-    def log_normal(ln_x, width):
-        return -0.5 * (ln_x / width) ** 2 - jnp.log(width * math.sqrt(2 * math.pi))
-
-    by_radius = radius_to_mass(radius)
-    slope = jnp.where(by_radius <= _M_BREAK_1, _CK_TERRAN, _CK_NEPTUNIAN)
-    mass_given_radius = log_normal(
-        jnp.log(mass / by_radius), _mass_scatter_width(jnp, by_radius)
+def _radius_law(mass):
+    """Radius of planets of 10 Earth radii or more, from their mass."""
+    scatter = priorities.LogNormal(
+        jnp.log(mass_to_radius(mass)), _radius_scatter_width(jnp, mass)
     )
-    radius_given_mass = log_normal(
-        jnp.log(radius / mass_to_radius(mass)), _radius_scatter_width(jnp, mass)
-    )
-    per_area = -jnp.log(mass) - jnp.log(radius)
+    return priorities.TruncatedDistribution(scatter, low=_R_SPLIT)
+
+
+def _draw_mass_and_radius(key, named_mass):
+    """Draw masses and radii of planets, from the masses that name their cells."""
+    mass_key, radius_key = jax.random.split(key)
+    small = named_mass < _M_SPLIT
+    # Each law gets masses of its own side only.
+    mass = _mass_law(jnp.where(small, named_mass, 1.0)).sample(mass_key)
+    radius = _radius_law(jnp.where(small, _M_SPLIT, named_mass)).sample(radius_key)
     return (
-        jnp.stack([by_radius, mass]),
-        per_area + jnp.stack([mass_given_radius - jnp.log(slope), radius_given_mass]),
-        jnp.stack([by_radius < _M_SPLIT, mass >= _M_SPLIT]),
+        jnp.where(small, mass, named_mass),
+        jnp.where(small, mass_to_radius(named_mass), radius),
     )
 
 
-def _host_mass_to_radius(mass_Mearth):
-    """Mean radius in Earth radii of a planet, Chen and Kipping (2017) forecaster.
+def _mass_radius_log_density(mass, radius):
+    """Log density of masses and radii inside their cells, and the cells' names.
 
-    Host-only table construction in float64 NumPy; the traced version differs
-    only in running on JAX arrays.
+    Returns the mass that names the cell, and the log density of mass and radius per
+    ln(named mass) [1/(Earth mass * Earth radius)]. It is -inf for a planet of 10
+    Earth radii or more that is lighter than the mean mass there, and for a smaller
+    one that is heavier.
     """
-    return _forward(np, np.asarray(mass_Mearth, float))
-
-
-def _host_radius_to_mass(radius_Rearth):
-    """Mass in Earth masses for a radius, the inverse of `mass_to_radius`.
-
-    The Jovian branch is not monotonic; like the generator this returns the
-    lower-mass branch, and it is only used for radius bin edges below 10 Earth radii.
-    Unlike the traced `radius_to_mass` it switches to the Jovian branch above
-    ``_R_JOVIAN_TOP``, preserving the tabulated extrapolation.
-    """
-    r = np.asarray(radius_Rearth, float)
-    return np.where(
-        r > _R_JOVIAN_TOP,
-        (r / _R_AT_BREAK_2) ** (1.0 / _CK_JOVIAN) * _M_BREAK_2,
-        _inverse(np, r),
+    small = radius < _R_SPLIT
+    named = jnp.where(small, radius_to_mass(jnp.where(small, radius, 1.0)), mass)
+    by_radius, by_mass = (
+        jnp.where(small, named, 1.0),
+        jnp.where(small, _M_SPLIT, mass),
     )
-
-
-def _read_gz_csv(name):
-    """Columns of a gzipped numeric CSV as arrays keyed by header (spaces removed)."""
-    raw = resources.files("skyscapes.population").joinpath("data", name).read_bytes()
-    text = gzip.decompress(raw).decode()
-    header = [h.replace(" ", "") for h in text.splitlines()[0].split(",")]
-    values = np.loadtxt(io.StringIO(text), delimiter=",", skiprows=1)
-    return {h: values[:, k] for k, h in enumerate(header)}
+    log_density = jnp.where(
+        small,
+        _mass_law(by_radius).log_prob(mass)
+        - jnp.log(_radius_slope(jnp, by_radius) * radius),
+        _radius_law(by_mass).log_prob(radius) - jnp.log(mass),
+    )
+    possible = small == (mass < _M_SPLIT)
+    return named, jnp.where(possible, log_density, -jnp.inf)
 
 
 def _read_text(name):
     return resources.files("skyscapes.population").joinpath("data", name).read_text()
 
 
-def _read_planet_bins():
-    """Radius bin edges and, per radius bin, scaled semi-major-axis edges in AU."""
-    lines = _read_text("planetbins.dat").splitlines()
-    if lines[0].strip() != "Radius" or lines[2].strip() != "Flux":
-        raise ValueError("unexpected planetbins.dat layout")
-    radius_edges = np.array(lines[1].split(), float)
-    flux_edges = np.array([row.split() for row in lines[3:] if row.strip()], float)
-    return radius_edges, 1.0 / np.sqrt(flux_edges)
+def _published(name):
+    """Planets per star of a published table, and the edges of its cells.
 
-
-def _mid_and_edges(centers):
-    """Log-spaced bin midpoints (as given) and their edges, extended at both ends."""
-    edge = np.empty(centers.size + 1)
-    edge[0] = centers[0] * np.sqrt(centers[0] / centers[1])
-    edge[-1] = centers[-1] * np.sqrt(centers[-1] / centers[-2])
-    edge[1:-1] = np.sqrt(centers[:-1] * centers[1:])
-    return edge
-
-
-def _log_step(values, label):
-    step = np.diff(np.log(values))
-    if np.abs(step.max() - step.min()) / np.abs(step.min()) > 0.01:
-        raise ValueError(
-            f"{label} spacing of the occurrence tables is not constant in ln"
-        )
-    return step[0]
-
-
-_PAD = 10  # extra table cells on each side, for the scatter convolution
-
-
-class _Tables(NamedTuple):
-    """The two nominal occurrence tables and their regular axes.
-
-    Attributes:
-        mass: Columns of the mass table by header.
-        radius: Columns of the radius table by header.
-        m_vec: Distinct mass midpoints.
-        r_vec: Distinct radius midpoints.
-        a_vec: Distinct scaled semi-major-axis midpoints.
-        dlnm: Constant ln step of the mass axis.
-        dlnr: Constant ln step of the radius axis.
-        dlna: Constant ln step of the semi-major axis.
+    The files list cells of (separation or period, mass or radius) in order. Inside a
+    cell the planets are even in both logarithms.
     """
-
-    mass: dict
-    radius: dict
-    m_vec: np.ndarray
-    r_vec: np.ndarray
-    a_vec: np.ndarray
-    dlnm: float
-    dlnr: float
-    dlna: float
-
-
-class _Cells(NamedTuple):
-    """Refined cell edges and midpoints of the output grid.
-
-    Attributes:
-        m_edge: Mass cell edges.
-        m_mid: Mass cell midpoints.
-        r_mid: Radius cell midpoints.
-        a_edge: Scaled semi-major-axis cell edges.
-        a_mid: Scaled semi-major-axis cell midpoints.
-        m_size: Ratio of upper to lower mass edge per cell.
-        r_size: Ratio of upper to lower radius edge per cell.
-        a_size: Ratio of upper to lower semi-major-axis edge per cell.
-    """
-
-    m_edge: np.ndarray
-    m_mid: np.ndarray
-    r_mid: np.ndarray
-    a_edge: np.ndarray
-    a_mid: np.ndarray
-    m_size: np.ndarray
-    r_size: np.ndarray
-    a_size: np.ndarray
-
-
-def _read_tables():
-    """Read both occurrence tables and the regular axes they sit on."""
-    table_m, table_r = (
-        _read_gz_csv("NominalOcc_Mass.csv.gz"),
-        _read_gz_csv("NominalOcc_Radius.csv.gz"),
+    raw = resources.files("skyscapes.population").joinpath("data", name).read_bytes()
+    lines = gzip.decompress(raw).decode().splitlines()[1:]
+    occ, x_low, _, x_high, y_low, _, y_high = np.loadtxt(lines, delimiter=",").T
+    x_edges, y_edges = (
+        np.append(np.unique(low), high.max())
+        for low, high in ((x_low, x_high), (y_low, y_high))
     )
-    m_vec = np.unique(table_m["M_mid"])
-    r_vec = np.unique(table_r["R_mid"])
-    a_vec = np.unique(table_m["a_mid"])
-    dlnm, dlnr, dlna = (
-        _log_step(m_vec, "mass"),
-        _log_step(r_vec, "radius"),
-        _log_step(a_vec, "semi-major axis"),
-    )
-    return _Tables(table_m, table_r, m_vec, r_vec, a_vec, dlnm, dlnr, dlna)
+    return occ.reshape(x_edges.size - 1, y_edges.size - 1), x_edges, y_edges
 
 
-def _refined_cells(tables, r_bound, a_bound):
-    """Cell edges of the output grid, refined at the planet-bin edges.
-
-    The radius table covers the cells below ``_R_SPLIT`` and the mass table the
-    cells above it; the other axis of each half follows from the mass-radius map.
-    """
-    m_vec, r_vec, a_vec = tables.m_vec, tables.r_vec, tables.a_vec
-    npix = a_vec.size
-    m_bins = np.exp(np.linspace(np.log(m_vec[0]), np.log(m_vec[-1]), npix))
-    r_bins = np.exp(np.linspace(np.log(r_vec[0]), np.log(r_vec[-1]), npix))
-    a_bins = np.exp(np.linspace(np.log(a_vec[0]), np.log(a_vec[-1]), npix))
-
-    m_edge_t = np.sort(
-        np.concatenate(
-            [_mid_and_edges(m_bins), [_M_SPLIT], _host_radius_to_mass(r_bound[1:-1])]
-        )
-    )
-    m_mid_t = np.sqrt(m_edge_t[:-1] * m_edge_t[1:])
-    r_edge_t = np.sort(
-        np.concatenate([_mid_and_edges(r_bins), [_R_SPLIT], r_bound[1:-1]])
-    )
-    r_mid_t = np.sqrt(r_edge_t[:-1] * r_edge_t[1:])
-    r_mid_alt, r_edge_alt = (
-        _host_mass_to_radius(m_mid_t),
-        _host_mass_to_radius(m_edge_t),
-    )
-    m_mid_alt, m_edge_alt = (
-        _host_radius_to_mass(r_mid_t),
-        _host_radius_to_mass(r_edge_t),
-    )
-    a_edge = np.sort(
-        np.concatenate([_mid_and_edges(a_bins), np.unique(a_bound[:, 1:-1].ravel())])
-    )
-    a_mid = np.sqrt(a_edge[:-1] * a_edge[1:])
-    a_size = a_edge[1:] / a_edge[:-1]
-
-    r_split_i = np.where(r_mid_t >= _R_SPLIT)[0][0]
-    m_split_i = np.where(m_mid_t >= _M_SPLIT)[0][0]
-    m_edge = np.concatenate((m_edge_alt[:r_split_i], m_edge_t[m_split_i:]))
-    m_mid = np.concatenate((m_mid_alt[:r_split_i], m_mid_t[m_split_i:]))
-    r_edge = np.concatenate((r_edge_t[:r_split_i], r_edge_alt[m_split_i:]))
-    r_mid = np.concatenate((r_mid_t[:r_split_i], r_mid_alt[m_split_i:]))
-    r_size, m_size = r_edge[1:] / r_edge[:-1], m_edge[1:] / m_edge[:-1]
-    return _Cells(m_edge, m_mid, r_mid, a_edge, a_mid, m_size, r_size, a_size)
-
-
-def _padded_axis(vec, step):
-    """`vec` extended by ``_PAD`` cells of ln-step `step` on each side."""
-    out = np.zeros(vec.size + 2 * _PAD)
-    out[_PAD:-_PAD] = vec
-    for i in range(_PAD):
-        out[_PAD - 1 - i] = out[_PAD - i] / np.exp(step)
-        out[-_PAD + i] = out[-_PAD - 1 + i] * np.exp(step)
-    return out
-
-
-def _padded_occurrence(tables):
-    """Both occurrence tables on dense (a, axis) arrays, edge cells repeated outward."""
-    pad = _PAD
-    a_vec, m_vec, r_vec = tables.a_vec, tables.m_vec, tables.r_vec
-    occ_r_pad = np.zeros((a_vec.size, r_vec.size + 2 * pad))
-    occ_m_pad = np.zeros((a_vec.size, m_vec.size + 2 * pad))
-    ia = np.searchsorted(a_vec, tables.mass["a_mid"])
-    im = np.searchsorted(m_vec, tables.mass["M_mid"])
-    ir = np.searchsorted(r_vec, tables.radius["R_mid"])
-    occ_r_pad[ia, ir + pad] = tables.radius["Occ"]
-    occ_m_pad[ia, im + pad] = tables.mass["Occ"]
-    occ_r_pad[:, :pad] = occ_r_pad[:, [pad]]
-    occ_r_pad[:, -pad:] = occ_r_pad[:, [-pad - 1]]
-    occ_m_pad[:, :pad] = occ_m_pad[:, [pad]]
-    occ_m_pad[:, -pad:] = occ_m_pad[:, [-pad - 1]]
-    return occ_r_pad, occ_m_pad
-
-
-def _scatter_convolved(tables, occ_r_pad, occ_m_pad):
-    """Each table filled into the other's regime through the mass-radius scatter.
-
-    Returns the rates per cell of the radius and mass tables, before the division
-    by the cell sizes in ln.
-
-    The scatter widths are those of the draws. This differs from ExoVista on
-    purpose: its ``generate_planets.py`` compares the masses with the logs of the
-    regime breaks, which gives every mass above about 4.9 Earth masses the Jovian
-    radius scatter.
-    """
-    pad = _PAD
-    m_vec, r_vec, a_vec = tables.m_vec, tables.r_vec, tables.a_vec
-    table_m, table_r = tables.mass, tables.radius
-    r_vec_p, r_min_p, r_max_p = (
-        _padded_axis(np.unique(table_r[k]), tables.dlnr)
-        for k in ("R_mid", "R_min", "R_max")
-    )
-    m_vec_p, m_min_p, m_max_p = (
-        _padded_axis(np.unique(table_m[k]), tables.dlnm)
-        for k in ("M_mid", "M_min", "M_max")
-    )
-
-    cv_r = np.zeros((a_vec.size, r_vec.size))
-    cv_m = np.zeros((a_vec.size, m_vec.size))
-    for i in range(r_vec.size):
-        if r_vec[i] < _R_SPLIT:
-            cv_r[:, i] = occ_r_pad[:, i + pad]
-        if m_vec[i] > _M_SPLIT:
-            cv_m[:, i] = occ_m_pad[:, i + pad]
-
-    new_r_pad = np.log(_host_mass_to_radius(m_vec_p))
-    new_m_pad = np.log(_host_radius_to_mass(r_vec_p))
-    sig_r = _radius_scatter_width(np, m_vec_p)
-    # Fill the radius grid at 10 Earth radii and above from the mass table.
-    r_lo, r_hi = np.log(r_min_p), np.log(r_max_p)
-    for i in range(m_vec_p.size):
-        if np.exp(new_r_pad[i]) < _R_SPLIT:
-            continue
-        w = np.abs(
-            norm.cdf(r_hi, new_r_pad[i], sig_r[i])
-            - norm.cdf(r_lo, new_r_pad[i], sig_r[i])
-        )
-        cv_r += occ_m_pad[:, [i]] * w[None, pad:-pad]
-    sig_m = _mass_scatter_width(np, _host_radius_to_mass(r_vec_p))
-    m_lo, m_hi = np.log(m_min_p), np.log(m_max_p)
-    for i in range(r_vec_p.size):
-        if np.exp(new_m_pad[i]) > _M_SPLIT:
-            continue
-        w = np.abs(
-            norm.cdf(m_hi, new_m_pad[i], sig_m[i])
-            - norm.cdf(m_lo, new_m_pad[i], sig_m[i])
-        )
-        cv_m += occ_r_pad[:, [i]] * w[None, pad:-pad]
-    return cv_r, cv_m
-
-
-def _resampled_rate(tables, cv_r, cv_m, cells):
-    """Expected planets per cell of the refined grid, from splines of both tables."""
-    cv_r = cv_r / (tables.dlnr * tables.dlna)
-    cv_m = cv_m / (tables.dlnm * tables.dlna)
-    ln_a = np.log(tables.a_vec)
-    interp_r = RectBivariateSpline(np.log(tables.r_vec), ln_a, cv_r.T)
-    interp_m = RectBivariateSpline(np.log(tables.m_vec), ln_a, cv_m.T)
-    split = np.where(cells.r_mid >= _R_SPLIT)[0][0]
-    occ = np.zeros((cells.a_mid.size, cells.m_mid.size))
-    occ[:, :split] = interp_r(np.log(cells.r_mid[:split]), np.log(cells.a_mid)).T
-    occ[:, split:] = interp_m(np.log(cells.m_mid[split:]), np.log(cells.a_mid)).T
-    occ = occ * (occ > 0)
-    occ[:, :split] *= np.outer(np.log(cells.a_size), np.log(cells.r_size))[:, :split]
-    occ[:, split:] *= np.outer(np.log(cells.a_size), np.log(cells.m_size))[:, split:]
-    return occ
-
-
-def _build_grid():
-    """Occurrence grid refined at the planet-bin edges (the usebins branch)."""
-    r_bound, a_bound = _read_planet_bins()
-    tables = _read_tables()
-    cells = _refined_cells(tables, r_bound, a_bound)
-    occ_r_pad, occ_m_pad = _padded_occurrence(tables)
-    cv_r, cv_m = _scatter_convolved(tables, occ_r_pad, occ_m_pad)
-    occ = _resampled_rate(tables, cv_r, cv_m, cells)
-    return occ, cells.m_edge, cells.a_edge
+def _cut(rate, edges, low, high, at=()):
+    """Cells of a published table from low to high, also cut at the values `at`."""
+    low, high = max(low, edges[0]), min(high, edges[-1])
+    inner = edges[(edges > low) & (edges < high)]
+    cut = np.unique(np.concatenate([[low, high], inner, at]))
+    cell = np.searchsorted(edges, np.sqrt(cut[:-1] * cut[1:]), side="right") - 1
+    share = np.diff(np.log(cut)) / np.diff(np.log(edges))[cell]
+    return rate[:, cell] * share, cut
 
 
 @cache
 def _grid():
-    return _build_grid()
+    """Planets per star in cells, and the edges of the cells in mass and separation.
+
+    The cell of 2.04 Earth masses, where the mean relation bends, is cut there, so
+    that planets are even in ln(mass) and in ln(radius) inside every cell.
+    """
+    by_mass, a_edges, mass_edges = _published("NominalOcc_Mass.csv.gz")
+    by_radius, _, radius_edges = _published("NominalOcc_Radius.csv.gz")
+    small, radius_edges = _cut(by_radius, radius_edges, 0, _R_SPLIT, [_R_AT_BREAK_1])
+    large, mass_edges = _cut(by_mass, mass_edges, _M_SPLIT, np.inf)
+    named = _inverse(np, radius_edges[:-1])
+    return np.hstack([small, large]), np.concatenate([named, mass_edges]), a_edges
 
 
 class OccurrenceTable(eqx.Module):
@@ -511,19 +252,26 @@ class OccurrenceTable(eqx.Module):
     a_edges_AU: Array = eqx.field(converter=as_float_leaf)
     mass_edges_Mearth: Array = eqx.field(converter=as_float_leaf)
 
+    def __check_init__(self):
+        """Refuse rates and edges that are not numbers, or negative."""
+        require_range("rate", self.rate, 0.0)
+        require_range("a_edges_AU", self.a_edges_AU, 0.0, open_low=True)
+        require_range("mass_edges_Mearth", self.mass_edges_Mearth, 0.0, open_low=True)
+
 
 def load_occurrence_table():
-    """The Dulz et al. (2020) nominal occurrence grid, built the way ExoVista builds it.
+    """The nominal occurrence rates of Dulz et al. (2020).
 
-    The radius scatter regime compares log masses. ExoVista compares linear masses
-    against log thresholds, which gives every mass above about 5 Earth masses the
-    Jovian scatter width, so the grid differs from ExoVista above that mass.
+    10.93 planets per star: 10.65 smaller than 10 Earth radii, from the table in
+    radius, and 0.27 larger ones, from the table in mass. ExoVista fills each table
+    from the other one also on the side that the table holds already, which counts
+    planets near 10 Earth radii twice.
 
     Returns:
         The nominal `OccurrenceTable`.
     """
-    rate, m_edge, a_edge = _grid()
-    return OccurrenceTable(rate, a_edge, m_edge)
+    rate, mass_edges, a_edges = _grid()
+    return OccurrenceTable(rate, a_edges, mass_edges)
 
 
 class PlanetTypes(eqx.Module):

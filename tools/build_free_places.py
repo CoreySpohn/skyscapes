@@ -26,8 +26,8 @@ from skyscapes.population._tables import _M_SPLIT, _grid, _mass_scatter_width
 SEED, STARS = 0, 100_000
 MUTUAL_HILL_MIN = 6.0
 STAR_MASS_MSUN = np.array([0.5, 0.6, 0.7, 0.85, 1.0, 1.25, 1.5, 2.0])
-N_SEPARATIONS, N_MASSES = 101, 31
-STEPS = 8  # of the sweep between two masses of the table
+N_SEPARATIONS, N_MASSES = 101, 41
+STEPS = 6  # of the sweep between two masses of the table
 SLOTS = 48  # planets that can stand around one star
 OUT = Path(__file__).resolve().parents[1] / "src/skyscapes/population/data"
 
@@ -36,15 +36,18 @@ def _rate_by_mass(rate, mass_edges, ln_mass):
     """Planets per star by separation cell and drawn mass, between ln_mass.
 
     Below 10 Earth radii a cell is named by its mean mass, and the masses scatter
-    about it. Each cell is read at four Gauss points.
+    about it, up to the mean mass at 10 Earth radii. Each cell is read at four Gauss
+    points.
     """
     points, weights = np.polynomial.legendre.leggauss(4)
     share = np.zeros((mass_edges.size - 1, ln_mass.size - 1))
     for j, (low, high) in enumerate(pairwise(np.log(mass_edges))):
         if (low + high) / 2 < np.log(_M_SPLIT):
             mean = (low + high) / 2 + points[:, None] * (high - low) / 2
-            below = ndtr((ln_mass - mean) / _mass_scatter_width(np, np.exp(mean)))
-            below[:, 0], below[:, -1] = 0, 1
+            width = _mass_scatter_width(np, np.exp(mean))
+            top = ndtr((np.log(_M_SPLIT) - mean) / width)
+            below = np.minimum(ndtr((ln_mass - mean) / width) / top, 1)
+            below[:, 0] = 0
             share[j] = weights / 2 @ np.diff(below, axis=1)
         else:
             share[j] = np.diff(np.clip(ln_mass, low, high)) / (high - low)

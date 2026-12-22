@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 import priorities
 from hwoutils.constants import AU2m, G, G_si, Mearth2kg, Msun2kg, d2s, deg2rad
-from hwoutils.leaves import as_float_leaf, is_concrete
+from hwoutils.leaves import as_float_leaf, is_concrete, require_range
 from hwoutils.precision import like
 from jaxtyping import Array
 from orbix.equations.orbit import state_vector_to_keplerian
@@ -54,11 +54,17 @@ class PopulationConfig(eqx.Module):
     max_planets: int = eqx.field(static=True, default=40)
 
     def __check_init__(self):
-        """Refuse an inclination distribution whose support exceeds ``[0, pi]``.
+        """Refuse no slots, numbers out of range, and inclinations beyond ``[0, pi]``.
 
         Returns:
             None.
         """
+        if self.max_planets < 1:
+            raise ValueError("max_planets must be at least 1")
+        require_range("mutual_hill_min", self.mutual_hill_min, 0.0)
+        require_range(
+            "earth_candidate_probability", self.earth_candidate_probability, 0.0, 1.0
+        )
         if self.inclination_rad is None:
             return
         low, high = self.inclination_rad.support()
@@ -125,7 +131,7 @@ def _earth_like(a_AU, radius_Rearth, luminosity_Lsun, *, xp):
 
 
 def _type_weights(types, config, a_scaled, radius):
-    """Probabilities of the types whose ranges hold a planet, not normalized."""
+    """Weights of the types whose ranges hold a planet, or of a Mars if none does."""
     r_lo = jnp.where(
         types.earth_candidate,
         types.radius_min_Rearth / jnp.sqrt(a_scaled)[..., None],
@@ -141,18 +147,18 @@ def _type_weights(types, config, a_scaled, radius):
     p_eec = like(config.earth_candidate_probability, types.weight)
     scale = jnp.where(types.earth_candidate, p_eec, 1.0 - p_eec)
     weight = types.weight * fits * jnp.where(any_candidate, scale, jnp.ones_like(scale))
-    return weight
+    fallback = types.names.index("Mars") if "Mars" in types.names else 0
+    is_fallback = jnp.arange(len(types.names)) == fallback
+    held = jnp.any(weight > 0, axis=-1, keepdims=True)
+    return jnp.where(held, weight, like(is_fallback, weight))
 
 
 def _sample_types(key, types, config, a_scaled, radius):
-    """Draw a type for each planet; one that no range holds is a Mars."""
-    weight = _type_weights(types, config, a_scaled, radius)
-    cum = jnp.cumsum(weight, axis=-1)
+    """Draw a type for each planet."""
+    cum = jnp.cumsum(_type_weights(types, config, a_scaled, radius), axis=-1)
     draw = _unit_uniform(key, radius.shape, cum) * cum[..., -1]
-    type_index = jnp.sum(cum < draw[..., None], axis=-1)
-    fallback = types.names.index("Mars") if "Mars" in types.names else 0
-    type_index = jnp.where(cum[..., -1] > 0.0, type_index, fallback)
-    return jnp.minimum(type_index, len(types.names) - 1)
+    index = jnp.sum(cum < draw[..., None], axis=-1)
+    return jnp.minimum(index, len(types.names) - 1)
 
 
 def _sky_elements(

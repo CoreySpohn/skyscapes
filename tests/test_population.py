@@ -13,6 +13,7 @@ from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from optixstuff.light import BandRule
 from optixstuff.spectral import Band
+from scipy import stats
 
 import skyscapes
 from skyscapes.light import place, sources
@@ -89,27 +90,42 @@ def published_earth_like(published_by_radius):
     return published_by_radius((0.95, 1.67), (lambda a: 0.8 / np.sqrt(a), 1.4))
 
 
-def test_grid_holds_the_published_earth_like_planets(tables, published_earth_like):
-    """Fails if the grid build moves the published rates in the Earth-like box.
+def test_grid_holds_the_published_planets(tables, published_earth_like):
+    """Fails if a published planet is lost, moved to another cell or counted twice.
 
-    The file gives 0.2449 planets per star. The grid is a spline through it on
-    other cells, cut into parts here the same way: allow 1 percent.
+    Up to every edge of the two files the grid holds as many planets as they do: by
+    radius below 10 Earth radii, by mass from the mean mass there. Summing 10,000
+    cells allows 1e-12. In the Earth-like box both hold 0.2449 planets per star; the
+    parts of a cell that the bend of the relation cuts differ, which allows 1e-3.
     """
-    assert published_earth_like == pytest.approx(0.2449, abs=5e-5)
     occurrence, _ = tables
-    part = (np.arange(8) + 0.5) / 8
+    rate = np.asarray(occurrence.rate)
+    ln_mass = np.log(np.asarray(occurrence.mass_edges_Mearth))
+    below = np.append(0, np.cumsum(rate.sum(axis=0)))
+    occ, _, _, r_low, _ = _published("NominalOcc_Radius.csv.gz")
+    edges = np.unique(r_low)[np.unique(r_low) < 10]
+    filed = np.array([occ[r_low < edge].sum() for edge in edges])
+    held = np.interp(np.log(np.asarray(radius_to_mass(edges))), ln_mass, below)
+    np.testing.assert_allclose(held, filed, rtol=1e-12)
+    occ, _, _, m_low, _ = _published("NominalOcc_Mass.csv.gz")
+    edges = np.unique(m_low)[np.unique(m_low) > float(radius_to_mass(10.0))]
+    filed = np.array([occ[m_low >= edge].sum() for edge in edges])
+    held = below[-1] - np.interp(np.log(edges), ln_mass, below)
+    np.testing.assert_allclose(held, filed, rtol=1e-12)
+    assert below[-1] == pytest.approx(10.9262, abs=1e-4)
+
+    assert published_earth_like == pytest.approx(0.2449, abs=5e-5)
+    part = (np.arange(40) + 0.5) / 40
     a, mass = (
         np.asarray(e[:-1] * (e[1:] / e[:-1]) ** part[:, None])
         for e in (occurrence.a_edges_AU, occurrence.mass_edges_Mearth)
     )
     inside = earth_like(a[:, None, :, None], mass_to_radius(mass)[None, :, None], 1.0)
-    got = (np.asarray(occurrence.rate) * np.asarray(inside).mean(axis=(0, 1))).sum()
-    assert got == pytest.approx(published_earth_like, rel=0.01)
+    got = (rate * np.asarray(inside).mean(axis=(0, 1))).sum()
+    assert got == pytest.approx(published_earth_like, rel=1e-3)
 
 
 DRAWN = 40_000
-
-
 STAR_MASS = np.array([0.5, 1.0, 1.4])
 
 
@@ -128,16 +144,17 @@ def drawn(population, request):
         cumulative = population._cumulative_rates()
 
         def one(star):
-            marks, valid, crowded = population._draw_star(
+            marks, valid, planets, too_many = population._draw_star(
                 jax.random.fold_in(key, star.star_id), star, cumulative, request.param
             )
             a_scaled = marks["a_AU"] / jnp.sqrt(star.luminosity_Lsun)
-            return (a_scaled, marks["mass"], marks["radius"], valid), crowded
+            refused = too_many | (planets > valid.size)
+            return (a_scaled, marks["mass"], marks["radius"], valid), refused
 
         return jax.lax.map(one, stars)
 
-    planets, crowded = draw(population, jax.random.key(0))
-    assert not crowded.any()
+    planets, refused = draw(population, jax.random.key(0))
+    assert not refused.any()
     return request.param, *(np.asarray(x).reshape(3, DRAWN, -1) for x in planets)
 
 
@@ -146,7 +163,7 @@ def test_draws_have_the_published_rates(population, drawn, published_earth_like)
     """Fails if a draw loses planets: a removal of close pairs leaves 0.187.
 
     The counts of each stellar mass allow four standard errors: 0.010 for the
-    0.245 Earth-like planets of a star, and 0.066 or less for all 11.006, with
+    0.245 Earth-like planets of a star, and 0.066 or less for all 10.926, with
     another 0.5 percent for the table that stable systems are drawn with. Planets
     on their own are Poisson: their variance is their mean. In stable systems no
     two planets are too close, and their number varies less.
@@ -177,42 +194,45 @@ def test_draws_have_the_published_rates(population, drawn, published_earth_like)
 
 @pytest.mark.medium(reason="reads the 120,000 stars of the test above")
 def test_scatter_leaves_what_was_published(drawn, published_by_radius):
-    """Fails if radii of small planets scatter, or masses of large ones.
+    """Fails if radii of small planets scatter, masses of large ones, or some twice.
 
-    The rates are published in radius below 10 Earth radii and in mass above.
-    Inside 0.3 AU they fall by a factor of 5 at 3.4 Earth radii, so a scatter in
-    radius would add two thirds to the planets just above. No planet is
-    smaller than the smallest in the file. Counts of the 120,000 stars allow four
-    standard errors and 1 percent for the cells of the grid, and another 1 percent
-    for the table that stable systems are drawn with. From 7.5 Earth radii the
-    grid also holds giants of small radius, up to 4 percent, so the boxes end
-    there. Above 150 Earth masses all planets are named by their mass, and the
-    scatter of their radii about the mean is 7.37 percent.
+    The rates are published in radius below 10 Earth radii and in mass above. A
+    planet that leaves its side would be counted twice, so none does: 10 Earth
+    radii go with 71.59 Earth masses. No planet is smaller than the smallest in the
+    file. Counts of the 120,000 stars allow four standard errors, and another 1
+    percent for the table that stable systems are drawn with. Above 150 Earth masses
+    the radius is log-normal about the mean with a width of 0.0737 in log10, cut at
+    10: its distribution function is then uniform.
     """
     stable, *planets, valid = drawn
     a, mass, radius = (x[valid] for x in planets)
     stars = 3 * DRAWN
 
     def allowed(expected):
-        return 4 * np.sqrt(expected) + 0.01 * (1 + stable) * expected
+        return 4 * np.sqrt(expected) + 0.01 * stable * expected
 
     assert radius.min() > 0.4982
+    np.testing.assert_array_equal(radius < 10, mass < float(radius_to_mass(10.0)))
     for a_range in ((0.06, 0.3), (0.3, 3.0), (3.0, 28.0)):
-        for r_range in ((0.5, 1.4), (1.4, 3.0), (3.5, 4.5), (4.5, 7.5)):
+        for r_range in ((0.5, 1.4), (1.4, 3.0), (3.5, 4.5), (4.5, 7.5), (7.5, 10.0)):
             inside = (a >= a_range[0]) & (a < a_range[1])
             inside &= (radius >= r_range[0]) & (radius < r_range[1])
             expected = published_by_radius(a_range, r_range) * stars
             off = abs(inside.sum() - expected)
             assert off < allowed(expected), (a_range, r_range)
     occ, _, _, m_low, m_high = _published("NominalOcc_Mass.csv.gz")
-    heavy = np.sqrt(m_low * m_high) > 300
-    expected = occ[heavy].sum() * stars
-    assert abs((mass > m_low[heavy].min()).sum() - expected) < allowed(expected)
+    for low, high in ((71.595, 150.0), (150.0, 700.0), (700.0, 5000.0)):
+        in_box = np.log(np.minimum(m_high, high) / np.maximum(m_low, low))
+        expected = (occ * np.clip(in_box / np.log(m_high / m_low), 0, 1)).sum() * stars
+        off = abs(((mass >= low) & (mass < high)).sum() - expected)
+        assert off < allowed(expected), (low, high)
     giant = mass > 150
-    scatter = np.log(radius[giant] / np.asarray(mass_to_radius(mass[giant])))
-    assert scatter.std() == pytest.approx(
-        np.log(1.0737), rel=4 / np.sqrt(2 * giant.sum())
+    law = stats.norm(
+        np.log10(np.asarray(mass_to_radius(mass[giant]))),
+        0.0737,
     )
+    unit = 1 - law.sf(np.log10(radius[giant])) / law.sf(1.0)
+    assert stats.kstest(unit, "uniform").pvalue > 1e-4
 
 
 @pytest.mark.medium(reason="compile both ways to draw and the light of a scene")
@@ -239,7 +259,7 @@ def test_a_drawn_system_can_be_placed(population):
             return placed.ra_deg, sources(placed, rule, 0.0, 0.0)
 
         ra_deg, light = jax.vmap(read)(systems)
-        return systems.valid, population.hill_stable(systems, stars), ra_deg, light
+        return systems.valid, population.hill_stable(systems), ra_deg, light
 
     for stable in (False, True):
         valid, stands, ra_deg, light = draw(population, stable)
@@ -273,19 +293,30 @@ def test_stable_systems_that_cannot_be_drawn_are_refused(population, monkeypatch
     closer = eqx.tree_at(
         lambda p: p.config.mutual_hill_min, population, jnp.asarray(5.0)
     )
+    unknown = eqx.tree_at(
+        lambda p: p.config.mutual_hill_min, population, jnp.asarray(jnp.nan)
+    )
     for process, hosts, message in (
         (population, stars, r"Star 2 \(counted from 0\) has a mass outside 0.5 to 2"),
         (fewer, good, "for the rates of load_occurrence_table"),
         (closer, good, "mutual_hill_min = 6 only"),
+        (unknown, good, "mutual_hill_min = 6 only"),
     ):
         with pytest.raises(eqx.EquinoxRuntimeError, match=message):
             draw(process, hosts, True)
         assert draw(process, hosts, False).any()
+    # A draw with more slots than candidates keeps the slots that were asked for.
+    many = eqx.tree_at(
+        lambda p: p.config, population, PopulationConfig(max_planets=400)
+    )
+    for stable in (False, True):
+        shape = eqx.filter_eval_shape(valid, many, good, stable).shape
+        assert shape == (1, 4, 400)
     one_cell = OccurrenceTable([[1.0]], [1.0, 2.0], [1.0, 2.0])
     small = eqx.tree_at(lambda p: p.occurrence, population, one_cell)
     with pytest.raises(ValueError, match="for the rates of load_occurrence_table"):
         draw(small, good, True)
-    monkeypatch.setattr(_tables, "_CK_SCATTER_TERRAN", 1.05)
+    monkeypatch.setattr(_tables, "_CK_SCATTER_TERRAN", 0.05)
     with pytest.raises(ValueError, match="made with another scatter"):
         _stability._free_places.__wrapped__()
 
@@ -294,7 +325,7 @@ def test_a_short_sweep_gives_the_table():
     """Fails if the table was made by another rule than the one in use.
 
     2,000 stars give each chance F with an error of sqrt(F (1 - F) / 2000). Five
-    of these and 0.01, for the steps of the interpolation, cover all 3,131
+    of these and 0.01, for the steps of the interpolation, cover all 4,141
     values, whose neighbors are read off the same stars.
     """
     a_scaled, mass, chance = build_free_places.sweep(
@@ -379,16 +410,35 @@ def test_albedo_build_refuses_short_source(tmp_path, monkeypatch):
         build_albedo_table.main(tmp_path)
 
 
-def test_occurrence_grid_total_and_mass_radius_inverse(tables):
-    """The grid holds 11.006 planets per star; the radius law inverts.
+def test_mean_relation_and_its_scatter():
+    """Fails if the relation of Chen and Kipping (2017) or its widths are misread.
 
-    Fails if the table build changes the integrated rate or the radius edges drift.
+    Table 1 of the paper: 1.008 Earth radii at one Earth mass; exponents 0.279, 0.589
+    and -0.044 up to 2.04 and 131.6 Earth masses and above; intrinsic scatter 0.0403,
+    0.146 and 0.0737 in log10(R). The radii here follow by hand to 5 digits. At a
+    fixed radius the scatter is a factor of 1.39 in the mass of a rocky planet,
+    10**(0.0403/0.279), and of 1.77 in that of a Neptune, 10**(0.146/0.589).
+    """
+    mass = jnp.array([0.1, 1.0, 2.04, 10.0, 131.6, 1000.0])
+    radius = [0.53023, 1.00800, 1.22984, 3.13672, 14.3125, 13.0907]
+    np.testing.assert_allclose(mass_to_radius(mass), radius, rtol=1e-5)
+    np.testing.assert_allclose(
+        radius_to_mass(jnp.array(radius[:5])), mass[:5], rtol=4e-5
+    )
+    widths = _tables._radius_scatter_width(np, np.array([1.0, 10.0, 300.0]))
+    np.testing.assert_allclose(
+        10 ** (widths / np.log(10)), [1.0972, 1.3996, 1.1850], rtol=1e-4
+    )
+    widths = _tables._mass_scatter_width(np, np.array([1.0, 10.0]))
+    np.testing.assert_allclose(np.exp(widths), [1.3946, 1.7696], rtol=1e-4)
+
+
+def test_mass_radius_inverse():
+    """Fails if the two directions of the mean relation do not undo each other.
 
     Twelve relative roundings cover the two power-law evaluations, their
     scale factors and the inverse exponent (at most 1/0.279).
     """
-    occurrence, _ = tables
-    assert float(occurrence.rate.sum()) == pytest.approx(11.0060, abs=1e-3)
     radius = np.linspace(0.5, 9.0, 30)
     radius_jax = jnp.asarray(radius)
     tol = float(roundoff(1.0, n_ops=12, dtype=radius_jax.dtype))

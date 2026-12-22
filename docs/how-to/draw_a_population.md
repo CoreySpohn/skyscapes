@@ -59,7 +59,7 @@ print("expected per star:", population.rate(stars))
 The scenes have the batch shape `(n_worlds, n_stars)`. Each star owns `max_planets`
 slots, and `valid` marks those that hold a planet, inner planets first. A star with
 more planets than slots stops the draw with an error that names the star by its
-place in the list. At these rates that happens once in 300 billion stars.
+place in the list. At these rates that happens once in 400 billion stars.
 
 A batch has no disk and no local zodiacal light, so its rates exclude both, and
 `dust_free=True` says that you know. {func}`skyscapes.light.place` puts one drawn
@@ -91,7 +91,7 @@ heavier planet that stands is too close.
 ```{code-cell} ipython3
 together = draw(jax.random.key(0), stars, 2, stable=True, dust_free=True)
 for name, batch in (("on their own", systems), ("stable", together)):
-    stands = population.hill_stable(batch, stars)
+    stands = population.hill_stable(batch)
     print(name, "- planets:", int(batch.valid.sum()), "that stand:", int(stands.sum()))
 ```
 
@@ -101,9 +101,9 @@ the planets that nature removed. If you drop the flagged ones, you remove them a
 second time and lose a quarter of the Earth-like planets.
 ```
 
-Around stars lighter than 0.5 solar masses the room runs out for the many small
-planets that the rates demand, so `stable=True` refuses them. It also refuses other
-rates and another distance than 6 mutual Hill radii.
+`stable=True` needs a table that was made for the published rates, 6 mutual Hill radii
+and stars of 0.5 to 2 solar masses, and refuses everything else. Around lighter stars
+the room runs out for the many small planets that the rates demand.
 
 ## Find the exoEarth candidates
 
@@ -184,9 +184,14 @@ plt.show()
 
 Masses and radii scatter about the mean relation of Chen and Kipping (2017). The
 rates are published in radius below 10 Earth radii and in mass above. What was
-published stays as drawn, and the other of the two gets the scatter. A rocky
-planet then has a mass that is uncertain by a factor of 1.15 at its radius, and a
-Neptune by a factor of 1.26.
+published stays as drawn, and the other of the two gets the scatter. At its radius, the
+mass of a rocky planet is then uncertain by a factor of 1.4, and that of a Neptune by a
+factor of 1.8.
+
+Each planet has to be counted once, so the scatter stops where the other table begins.
+The mean mass at 10 Earth radii is 71.6 Earth masses. No planet of 10 radii or more is
+lighter than that, and no smaller planet is heavier. Puffy planets of low mass are
+missing from a draw.
 
 ## Choose the eccentricity and the inclination
 
@@ -217,11 +222,12 @@ print("eccentricities of star 0:", jnp.hypot(orbits.ex, orbits.ey)[0, 0, :4])
 
 ## Score the rates
 
-`log_prob` is the exact density of the planets of each star that were drawn with
-`stable=False`. It is the sum of
-{meth}`~skyscapes.population.OccurrencePopulation.log_intensity` over the planets,
-less the number expected. If you put a factor on all rates and look for the best
-one, you find the number of planets drawn over the number expected.
+{meth}`~skyscapes.population.OccurrencePopulation.log_prob` is the density of the
+planets of each star that were drawn with `stable=False`: of their separations,
+eccentricities, masses, radii and types. It leaves out the orientation of the orbits.
+The planets of one star share a plane, and the rates say nothing about it. If you put a
+factor on all rates and look for the best one, you find the number of planets drawn
+over the number expected.
 
 ```{code-cell} ipython3
 @eqx.filter_jit
@@ -236,8 +242,11 @@ print("best factor:", best)
 print("slope there:", jax.grad(log_prob)(best))
 ```
 
-The density is taken against the reference measure of orbix's classical orbit chart,
-and per Earth mass and Earth radius. It needs an eccentricity distribution, because
-circular orbits have no density over all six orbital elements, and it needs x64
-before you build the population, the stars and the scenes. Otherwise the methods
-raise `hwoutils.PrecisionError`.
+The planets have no order, and the density is per ln(semi-major axis), eccentricity,
+Earth mass and Earth radius of each.
+{meth}`~skyscapes.population.OccurrencePopulation.log_intensity` is the density of one
+planet with the orientation of its orbit, against the reference measure of orbix's
+classical orbit chart. Use it to weigh the orbits of a single planet.
+
+Both need an eccentricity distribution, and x64 before you build the population, the
+stars and the scenes. Otherwise they raise an error.

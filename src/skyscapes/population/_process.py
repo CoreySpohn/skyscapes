@@ -1,5 +1,7 @@
 """Planets that exist around a list of stars: their draws and their density."""
 
+from dataclasses import dataclass
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -7,6 +9,7 @@ import numpy as np
 import priorities
 from hwoutils.constants import GM_SUN_AU3_PER_D2
 from hwoutils.epoch import Epoch
+from hwoutils.leaves import is_concrete, require_range
 from hwoutils.precision import like, require_float64
 from hwoutils.random import poisson
 from optixstuff.spectral import Knots
@@ -33,7 +36,7 @@ from ._stability import (
     _MASS_RATIO,
     _chance_at,
     _chance_at_star,
-    _check_made_for,
+    _made_for_other,
     _most_candidates,
     _standing,
     _star_mass_range,
@@ -41,8 +44,8 @@ from ._stability import (
 from ._tables import (
     OccurrenceTable,
     PlanetTypes,
-    _scatter_log_density,
-    _scattered,
+    _draw_mass_and_radius,
+    _mass_radius_log_density,
     _type_albedo,
 )
 
@@ -54,8 +57,10 @@ class HostStars(eqx.Module):
     star supplies photometry only. Its numeric leaves, including any spectral
     coordinates, carry the same leading axis; a scalar leaf (such as the default
     ``flux_scale``) means the same value for every host and is broadcast to
-    (S,). IDs must be unique and stable when selecting or reordering hosts.
-    Mass, luminosity and distance must be positive.
+    (S,). IDs must be unique and stable when selecting or reordering hosts: two
+    stars with one ID get the same planets. Mass, luminosity and distance must be
+    positive. Both are checked here where the values are known, and the second
+    again where planets are drawn.
 
     Attributes:
         star_id: Unique, stable integer host identifiers, int32, shape ``(S,)``.
@@ -91,7 +96,7 @@ class HostStars(eqx.Module):
         )
 
     def __check_init__(self):
-        """Validate static host shapes without inspecting traced values."""
+        """Refuse wrong shapes and, where they are known, wrong values."""
         shape = self.star_id.shape
         if len(shape) != 1 or any(
             x.shape != shape
@@ -100,6 +105,15 @@ class HostStars(eqx.Module):
             raise ValueError("HostStars scalar fields must have shape (S,)")
         if any(jnp.shape(x)[:1] != shape for x in jax.tree.leaves(self.star)):
             raise ValueError("HostStars.star leaves must have leading shape (S,)")
+        for name in ("mass_Msun", "luminosity_Lsun", "dist_pc"):
+            require_range(name, getattr(self, name), 0.0, open_low=True)
+        if is_concrete(self.star_id):
+            ids, count = np.unique(np.asarray(self.star_id), return_counts=True)
+            if np.any(count > 1):
+                raise ValueError(
+                    f"star_id must be unique, and {ids[np.argmax(count > 1)]} is not. "
+                    "Stars with one ID get the same planets."
+                )
 
 
 class _TypeReflector(AbstractPhysicalModel):
@@ -162,32 +176,42 @@ def _relative_orbits(system):
 
 
 def _bound_orbits(scene):
-    """Star-relative semi-major axes [AU], masses [Earth masses], and which are bound.
+    """Star-relative orbits: semi-major axes [AU], eccentricities, masses, and which.
 
-    Slots without a bound planet hold ones.
+    Masses are in Earth masses. The last is true for the slots that hold a bound
+    planet. The others hold an orbit of 1 AU, 0.2 and one Earth mass.
     """
     r, v, mass_sun = _relative_orbits(scene)
     mu = GM_SUN_AU3_PER_D2 * (scene.star_mass_Msun + mass_sun)
+    distance = jnp.linalg.norm(r, axis=-1)
     # Vis-viva a; orbix state_vector_to_keplerian is the reference, see
     # tests/test_state_vector_elements.py.
-    energy = 2 / jnp.linalg.norm(r, axis=-1) - jnp.sum(v * v, axis=-1) / mu
+    energy = 2 / distance - jnp.sum(v * v, axis=-1) / mu
     bound = scene.valid & (energy > 0) & (mass_sun > 0)
     a_AU = 1 / jnp.where(bound, energy, jnp.ones_like(energy))
-    return a_AU, jnp.where(bound, mass_sun / _MASS_RATIO, jnp.ones_like(a_AU)), bound
+    vector = jnp.cross(v, jnp.cross(r, v)) / mu[:, None] - r / distance[:, None]
+    vector = jnp.where(bound[:, None], vector, like([0.2, 0.0, 0.0], vector))
+    mass = jnp.where(bound, mass_sun / _MASS_RATIO, jnp.ones_like(a_AU))
+    return a_AU, jnp.linalg.norm(vector, axis=-1), mass, bound
 
 
 def _of_star(per_star, system):
     """The value of each system's star, shape B; one entry serves every system."""
     if system.batch_shape:
         return jnp.broadcast_to(per_star, system.batch_shape)
+    if per_star.shape != (1,):
+        raise ValueError(
+            f"One system has one star, and HostStars holds {per_star.size}. Pass the "
+            "star of this system alone."
+        )
     return per_star[0]
 
 
-def _per_system(read, system, per_star):
-    """Map read(scene, value of its star) over the batch axes of a system."""
+def _per_system(read, system, *per_star):
+    """Map read(scene, values of its star) over the batch axes of a system."""
     for _ in system.batch_shape:
         read = jax.vmap(read)
-    return read(system, _of_star(per_star, system))
+    return read(system, *(_of_star(x, system) for x in per_star))
 
 
 def _cell_of(x, edges):
@@ -207,10 +231,40 @@ def _require_dust_free(dust_free):
         )
 
 
-def _refuse_stars(x, bad, reason):
-    """Return x, or refuse and name the first bad star by its place in the list."""
-    messages = [f"Star {i} (counted from 0) {reason}" for i in range(bad.size)]
+@dataclass(frozen=True)
+class _Messages:
+    """Every message of a refusal, by number: for each text, one for each star."""
+
+    texts: tuple[str, ...]
+    stars: int
+
+    def __getitem__(self, number):
+        text, star = divmod(number, self.stars)
+        return self.texts[text].format(star=f"Star {star} (counted from 0)")
+
+
+def _refuse(x, reasons):
+    """Return x, or refuse for the first reason that holds.
+
+    reasons gives a flag for each text, or a flag for every star of the list. A text
+    with ``{star}`` then names the first of them by its place. The refusal hangs on
+    every array of x, so it also comes if only one of them is used.
+    """
+    reasons = {text: bad for text, bad in reasons.items() if jnp.size(bad)}
+    stars = max(jnp.size(bad) for bad in reasons.values())
+    bad = jnp.stack([jnp.broadcast_to(bad, (stars,)) for bad in reasons.values()])
+    messages = _Messages(tuple(reasons), stars)
     return eqx.branched_error_if(x, jnp.any(bad), jnp.argmax(bad), messages)
+
+
+def _not_positive(stars):
+    """The reason to refuse stars without a positive mass, luminosity or distance."""
+    values = jnp.stack([stars.mass_Msun, stars.luminosity_Lsun, stars.dist_pc])
+    good = jnp.all((values > 0) & jnp.isfinite(values), axis=0)
+    return {
+        "{star} has a mass, a luminosity or a distance that is not a positive "
+        "number.": ~good
+    }
 
 
 class OccurrencePopulation(eqx.Module):
@@ -222,11 +276,12 @@ class OccurrencePopulation(eqx.Module):
     orbit, an eccentricity from config.eccentricity (circular when None) and a
     type with the probabilities of the type table. Below 10 Earth radii the
     rates are published in radius. There the radius stays as drawn and the mass
-    scatters about the mean mass at that radius. Above, the mass stays and the
-    radius scatters.
+    scatters about the mean mass at that radius, up to the mean mass at 10 Earth
+    radii. Above, the mass stays and the radius scatters, down to 10 Earth radii.
 
-    :meth:`log_intensity` is the density of planets at these rates, and
-    :meth:`log_prob` the probability density of the planets of a star.
+    :meth:`log_intensity` is the density of single planets at these rates, and
+    :meth:`log_prob` the probability density of the planets of a star, without the
+    orientation of their orbits: the planets of a star share a plane.
     :meth:`hill_stable` tells which planets keep their distance.
 
     The scenes are dust-free and unplaced. Keep HostStars alongside the
@@ -271,6 +326,17 @@ class OccurrencePopulation(eqx.Module):
         """
         return jnp.log(self.rate(stars))
 
+    def _not_rates(self):
+        """The reason to refuse a table of rates that is none."""
+        table = self.occurrence
+        good = jnp.all((table.rate >= 0) & jnp.isfinite(table.rate))
+        for edges in (table.a_edges_AU, table.mass_edges_Mearth):
+            good &= jnp.all(jnp.diff(edges) > 0) & (edges[0] > 0)
+        return {
+            "The occurrence table holds rates that are negative or not a number, or "
+            "cell edges that do not increase.": ~good
+        }
+
     def _cumulative_rates(self):
         """Running sum of the planets per star over all cells; the last is the total."""
         return jnp.cumsum(self.occurrence.rate.ravel())
@@ -286,8 +352,7 @@ class OccurrencePopulation(eqx.Module):
         a_edges, m_edges = self.occurrence.a_edges_AU, self.occurrence.mass_edges_Mearth
         a_scaled = priorities.LogUniform(a_edges[ia], a_edges[ia + 1]).sample(a_key)
         named = priorities.LogUniform(m_edges[im], m_edges[im + 1]).sample(mass_key)
-        z = jax.random.normal(scatter_key, (n,), cumulative.dtype)
-        return a_scaled, *_scattered(named, z)
+        return a_scaled, *_draw_mass_and_radius(scatter_key, named)
 
     def _draw_marks(self, key, places, luminosity):
         """Draw the other marks of planets at these places: orbits and types."""
@@ -405,8 +470,9 @@ class OccurrencePopulation(eqx.Module):
     def _draw_star(self, key, star, cumulative, stable):
         """Draw the marks of one star's planets, inner first.
 
-        Returns the marks, which slots hold a planet, and whether the slots ran
-        out. A star with more planets than slots has to be refused.
+        Returns the marks, which slots hold a planet, how many planets the star has,
+        and whether more candidates were drawn than there was room for. A star with
+        more planets than slots, or too many candidates, has to be refused.
         """
         slots = self.config.max_planets
         count_key, place_key, keep_key, mark_key = jax.random.split(key, 4)
@@ -414,7 +480,7 @@ class OccurrencePopulation(eqx.Module):
         if stable:
             # Draw at the rate over the least chance F, then keep with least / F.
             chance = _chance_at_star(star.mass_Msun)
-            total, n = total / chance.min(), _most_candidates()
+            total, n = total / chance.min(), max(slots, _most_candidates())
         count = poisson(count_key, total)
         places = self._draw_places(place_key, n, cumulative)
         a_scaled, mass, _ = places
@@ -424,16 +490,16 @@ class OccurrencePopulation(eqx.Module):
             there &= u * _chance_at(chance, a_scaled, mass) < chance.min()
             hill_min = self.config.mutual_hill_min
             there = _standing(a_scaled, mass, there, star.mass_Msun, hill_min)
-        crowded = (count > n) | (jnp.sum(there) > slots)
         order = jnp.argsort(jnp.where(there, a_scaled, like(jnp.inf, a_scaled)))[:slots]
+        planets = jnp.sum(there) if stable else count
         places = tuple(x[order] for x in places)
         marks = self._draw_marks(mark_key, places, star.luminosity_Lsun)
-        return marks, there[order], crowded
+        return marks, there[order], planets, stable & (count > n)
 
     def _sample_star(self, key, star, cumulative, stable):
         """Draw the planets of one star and put them around a common midplane."""
         draw_key, plane_key, tilt_key = jax.random.split(key, 3)
-        marks, valid, crowded = self._draw_star(draw_key, star, cumulative, stable)
+        marks, valid, *counts = self._draw_star(draw_key, star, cumulative, stable)
         k_inc, k_pa = jax.random.split(plane_key)
         mid_inc = _draw_inclination(k_inc, (), star.mass_Msun)
         mid_pa = _draw_angle(k_pa, (), star.mass_Msun)
@@ -463,7 +529,7 @@ class OccurrencePopulation(eqx.Module):
             jnp.degrees(mid_inc),
             jnp.degrees(mid_pa),
         )
-        return system, crowded
+        return system, *counts
 
     def sample(self, key, stars, n_worlds, *, stable: bool, dust_free: bool):
         """Draw the planets of every star in n_worlds independent worlds.
@@ -509,24 +575,12 @@ class OccurrencePopulation(eqx.Module):
 
         Raises:
             EquinoxRuntimeError: If a star has more planets than
-                ``config.max_planets``. With stable=True also if a star is too
-                light or too heavy, or for other rates or another distance. The
-                message names a star by its place in ``stars``.
+                ``config.max_planets``, or no positive mass, luminosity and
+                distance, or if a rate is not a number. With stable=True also if a
+                star is too light or too heavy, or for other rates or another
+                distance. The message names a star by its place in ``stars``.
         """
         _require_dust_free(dust_free)
-        if stable:
-            hill_min = self.config.mutual_hill_min
-            mass = _check_made_for(stars.mass_Msun, self.occurrence, hill_min)
-            low, high = _star_mass_range()
-            mass = _refuse_stars(
-                mass,
-                ~((mass >= low) & (mass <= high)),
-                f"has a mass outside {low:g} to {high:g} solar masses, where stable "
-                "systems can be drawn. Around lighter stars the room runs out for "
-                "the many small planets of the published rates. stable=False works "
-                "for every star.",
-            )
-            stars = eqx.tree_at(lambda s: s.mass_Msun, stars, mass)
         cumulative = self._cumulative_rates()
 
         def world(w):
@@ -538,14 +592,26 @@ class OccurrencePopulation(eqx.Module):
 
             return jax.lax.map(one, stars)
 
-        systems, crowded = jax.lax.map(world, jnp.arange(n_worlds))
-        valid = _refuse_stars(
-            systems.valid,
-            jnp.any(crowded, axis=0),
-            f"has more planets than max_planets = {self.config.max_planets} slots. "
-            "Draw again with more slots.",
-        )
-        return eqx.tree_at(lambda s: s.valid, systems, valid)
+        systems, planets, too_many = jax.lax.map(world, jnp.arange(n_worlds))
+        reasons = _not_positive(stars) | self._not_rates()
+        if stable:
+            reasons |= _made_for_other(self.occurrence, self.config.mutual_hill_min)
+            low, high = _star_mass_range()
+            inside = (stars.mass_Msun >= low) & (stars.mass_Msun <= high)
+            reasons |= {
+                f"{{star}} has a mass outside {low:g} to {high:g} solar masses, where "
+                "stable systems can be drawn. Around lighter stars the room runs out "
+                "for the many small planets of the published rates. stable=False "
+                "works for every star.": ~inside,
+                "{star} drew more candidates than there is room for, which should "
+                "never happen. Draw again with another key.": jnp.any(too_many, 0),
+            }
+        slots = self.config.max_planets
+        reasons |= {
+            f"{{star}} has more planets than max_planets = {slots} slots. Draw again "
+            "with more slots.": jnp.any(planets > slots, axis=0)
+        }
+        return _refuse(systems, reasons)
 
     def mark_sample(self, key, n, star, *, dust_free: bool):
         """Draw n one-planet Scenes, batch (n,), K=1.
@@ -570,16 +636,11 @@ class OccurrencePopulation(eqx.Module):
         if star.star_id.shape != (1,):
             raise ValueError("mark_sample requires HostStars of length one")
         cumulative = self._cumulative_rates()
-        cumulative = eqx.error_if(
-            cumulative,
-            cumulative[-1] <= 0,
-            "mark_sample requires a positive total rate",
-        )
         place_key, mark_key = jax.random.split(key)
         places = self._draw_places(place_key, n, cumulative)
         marks = self._draw_marks(mark_key, places, star.luminosity_Lsun[0])
         host = jax.tree.map(lambda x: x[0], star.star)
-        return jax.vmap(
+        planets = jax.vmap(
             lambda row: self._system(
                 jax.tree.map(lambda x: x[None], row),
                 jnp.ones(1, bool),
@@ -588,6 +649,8 @@ class OccurrencePopulation(eqx.Module):
                 star.dist_pc[0],
             )
         )(marks)
+        empty = {"mark_sample requires a positive total rate.": ~(cumulative[-1] > 0)}
+        return _refuse(planets, _not_positive(star) | self._not_rates() | empty)
 
     def mark_read(self, system):
         """Read one planet as (relative orbit, mass_Mearth, radius_Rearth, label).
@@ -683,70 +746,55 @@ class OccurrencePopulation(eqx.Module):
         build = one
         for _ in orbit.a_AU.shape:
             build = jax.vmap(build)
-        return build(orbit, mass_Mearth, radius_Rearth, label)
+        planets = build(orbit, mass_Mearth, radius_Rearth, label)
+        return _refuse(planets, _not_positive(star))
 
-    def _density_one(self, system, luminosity):
-        r, v, mass_sun = _relative_orbits(system)
-        mu = GM_SUN_AU3_PER_D2 * (system.star_mass_Msun + mass_sun)
-        distance = jnp.linalg.norm(r, axis=-1)
-        energy = 2 / distance - jnp.sum(v * v, axis=-1) / mu
-        a = 1 / jnp.where(energy > 0, energy, 1.0)
-        evec = jnp.cross(v, jnp.cross(r, v)) / mu[:, None] - r / distance[:, None]
-        evec = jnp.where(system.valid[:, None], evec, jnp.array([0.2, 0.0, 0.0]))
-        eccentricity = jnp.linalg.norm(evec, axis=-1)
-        m = mass_sun / _MASS_RATIO
-        radius = system.planets[0].Rp_Rearth
-        exists = (m > 0) & (radius > 0)
-        m, radius = jnp.where(exists, m, 1.0), jnp.where(exists, radius, 1.0)
-        scaled = a / jnp.sqrt(luminosity)
-        table = self.occurrence
-        rates = self.occurrence.rate
-        ia, a_width, in_a = _cell_of(scaled, table.a_edges_AU)
-        # A mass and a radius can come from a planet named by either of the two.
-        nominal, scatter, drawn = _scatter_log_density(m, radius)
-        im, m_width, in_m = _cell_of(nominal, table.mass_edges_Mearth)
-        cell = rates[ia, im]
-        possible = drawn & in_m & (cell > 0)
-        found = jnp.any(possible, axis=0)
-        log_cell = jax.scipy.special.logsumexp(
-            jnp.log(jnp.where(possible, cell, 1.0)) - jnp.log(m_width) + scatter,
-            axis=0,
-            where=possible | ~found,
-        ) - jnp.log(a_width)
-        weights = _type_weights(self.types, self.config, scaled, radius)
-        total = weights.sum(axis=-1)
-        index = system.planets[0].physical_model.type_index
-        fallback = self.types.names.index("Mars") if "Mars" in self.types.names else 0
-        prob = jnp.take_along_axis(
-            weights,
-            jnp.clip(index, 0, len(self.types.names) - 1).astype(jnp.int32)[:, None],
-            -1,
-        )[:, 0]
-        prob = jnp.where(
-            total > 0, prob / jnp.where(total > 0, total, 1.0), index == fallback
-        )
-        ecc_logp = self.config.eccentricity.log_prob(eccentricity)
+    def _planets_one(self, scene, luminosity):
+        """Log density of planets without and with the orientation of their orbits.
+
+        Both are per star, ln(a), eccentricity, Earth mass and Earth radius, with
+        types counted. The second is also per dnu, as in :meth:`mark_log_density`.
+        """
+        a_AU, eccentricity, mass, bound = _bound_orbits(scene)
+        planet, table = scene.planets[0], self.occurrence
+        exists = bound & (planet.Rp_Rearth > 0)
+        radius = jnp.where(exists, planet.Rp_Rearth, 1.0)
+        a_scaled = a_AU / jnp.sqrt(luminosity)
+        ia, a_width, in_a = _cell_of(a_scaled, table.a_edges_AU)
+        named, in_cell = _mass_radius_log_density(mass, radius)
+        im, m_width, in_m = _cell_of(named, table.mass_edges_Mearth)
+        cell = table.rate[ia, im]
+        weights = _type_weights(self.types, self.config, a_scaled, radius)
+        index = planet.physical_model.type_index
+        label = jnp.clip(index, 0, len(self.types.names) - 1).astype(jnp.int32)
+        share = jnp.take_along_axis(weights, label[:, None], -1)[:, 0]
+        log_e = self.config.eccentricity.log_prob(eccentricity)
         support = (
-            in_a
-            & found
-            & exists
-            & (energy > 0)
-            & jnp.isfinite(ecc_logp)
-            & (index == index.astype(jnp.int32))
-            & (index >= 0)
-            & (index < len(self.types.names))
-            & (prob > 0)
+            (exists & in_a & in_m & (cell > 0) & (share > 0) & (index == label))
+            & jnp.isfinite(in_cell)
+            & jnp.isfinite(log_e)
+        )
+        logp = (
+            jnp.log(jnp.where(cell > 0, cell, 1.0))
+            - jnp.log(a_width * m_width)
+            + jnp.where(support, in_cell, 0.0)
+            + jnp.where(support, log_e, 0.0)
+            + jnp.log(jnp.where(share > 0, share, 1.0) / weights.sum(axis=-1))
         )
         safe_e = jnp.where(eccentricity > 0, eccentricity, 1.0)
-        logp = (
-            log_cell
-            - jnp.log(rates.sum())
-            - jnp.log(safe_e)
-            + jnp.where(jnp.isfinite(ecc_logp), ecc_logp, 0.0)
-            - jnp.log(2 * jnp.pi)
-            + jnp.log(jnp.where(prob > 0, prob, 1.0))
-        )
-        return jnp.where(system.valid, jnp.where(support, logp, -jnp.inf), 0.0)
+        orientation = -jnp.log(2 * jnp.pi * safe_e)
+        logp = jnp.where(support, logp, -jnp.inf)
+        return tuple(jnp.where(scene.valid, x, 0.0) for x in (logp, logp + orientation))
+
+    def _planets(self, name, system, stars):
+        """Read :meth:`_planets_one` for a batch, in double precision only."""
+        require_float64(f"OccurrencePopulation.{name}", self, system, stars)
+        if self.config.eccentricity is None:
+            raise ValueError(
+                "config.eccentricity is None (circular orbits), which has no "
+                "full-dimensional density; set an eccentricity distribution"
+            )
+        return _per_system(self._planets_one, system, stars.luminosity_Lsun)
 
     def mark_log_density(self, system, stars):
         """Log density of a planet's marks, B + (K,), against dnu dM dR and types.
@@ -764,22 +812,25 @@ class OccurrencePopulation(eqx.Module):
         exp(ClassicalChart.log_volume(x))=e*e*(1-e)*(1-c*c)/(8*pi^2), the
         factor being the normalized Haar volume.
         Thus log p_nu=log q_x-log_volume=log q-log e+log(8*pi^2), which the
-        code writes as the single term -log(2*pi). It is evaluated on the
+        code writes as the single term -log(2*pi*e). It is evaluated on the
         star-relative epoch orbit with mu=G*(system star mass + planet mass).
+        At an eccentricity of exactly zero the density is infinite, and the
+        term -log(e) is left out.
 
-        An isotropic midplane followed by an azimuthally uniform tilt has
-        a rotation-invariant normal distribution; the unique invariant law
-        on the sphere is uniform. Uniform periapsis and anomaly supply the
-        remaining independent angles. This proof includes any fixed tilt,
-        so any inclination distribution leaves this marginal nonsingular.
-        Circular orbits (config.eccentricity None) make it singular and raise
-        ValueError on the host, also at trace construction.
+        This is the density of one planet. An isotropic midplane followed by an
+        azimuthally uniform tilt has a rotation-invariant normal distribution; the
+        unique invariant law on the sphere is uniform. Uniform periapsis and anomaly
+        supply the remaining independent angles. This proof includes any fixed tilt,
+        so any inclination distribution leaves this marginal nonsingular. The planets
+        of one star share the midplane, so their densities do not multiply:
+        :meth:`log_prob` leaves the orientation out. Circular orbits
+        (config.eccentricity None) make the density singular and raise ValueError on
+        the host, also at trace construction.
 
         Mass and radius scatter about the mean relation. Below 10 Earth radii
-        the radius names the cell of the rate table and the mass is log-normal
-        at that radius; above, the mass names the cell and the radius is
-        log-normal at that mass. Where both can give the same mass and radius,
-        p_mr is their sum.
+        the radius names the cell of the rate table, and the mass is log-normal
+        at that radius, cut at the mean mass at 10 Earth radii. Above, the mass
+        names the cell and the radius is log-normal at that mass, cut at 10.
 
         stars has length S matching the last batch axis, or length one to
         broadcast a single host across B. Padded slots return zero.
@@ -797,19 +848,16 @@ class OccurrencePopulation(eqx.Module):
                 hosts use a working precision other than float64.
             ValueError: If the eccentricity distribution is absent.
         """
-        require_float64("OccurrencePopulation.mark_log_density", self, system, stars)
-        if self.config.eccentricity is None:
-            raise ValueError(
-                "config.eccentricity is None (circular orbits), which has no "
-                "full-dimensional density; set an eccentricity distribution"
-            )
-        return _per_system(self._density_one, system, stars.luminosity_Lsun)
+        _, planets = self._planets("mark_log_density", system, stars)
+        total = self.occurrence.rate.sum()
+        log_total = jnp.log(jnp.where(total > 0, total, 1.0))
+        return jnp.where(system.valid, planets - log_total, 0.0)
 
     def log_intensity(self, system, stars):
         """Log of the planets per star and unit of each mark, B + (K,).
 
-        It is :meth:`mark_log_density` plus :meth:`log_rate`. Padded slots
-        return zero.
+        It is :meth:`mark_log_density` plus :meth:`log_rate`, for single planets
+        with the orientation of their orbits. Padded slots return zero.
 
         Args:
             system: Scene or batched scene of capacity K.
@@ -822,21 +870,26 @@ class OccurrencePopulation(eqx.Module):
         Raises:
             PrecisionError: If x64 is disabled or the population, scene, or
                 hosts use a working precision other than float64.
+            ValueError: If the eccentricity distribution is absent.
         """
-        require_float64("OccurrencePopulation.log_intensity", self, system, stars)
-        log_rate = _of_star(self.log_rate(stars), system)
-        value = self.mark_log_density(system, stars) + log_rate[..., None]
-        return jnp.where(system.valid, value, 0.0)
+        return self._planets("log_intensity", system, stars)[1]
 
     def log_prob(self, system, stars):
         """Log density of the planets of each star, shape B.
 
-        The sum of :meth:`log_intensity` over the planets, less :meth:`rate`.
-        It is the exact density of ``sample(..., stable=False)``, for planets
-        in any order. A factor on all rates that maximizes it over many stars
-        is the number of planets over the number expected. Systems drawn with
-        stable=True have another density, which is not known here. For their
-        single planets :meth:`log_intensity` holds.
+        It is the density of the separations, eccentricities, masses, radii and
+        types of ``sample(..., stable=False)``: the sum of their log rates over the
+        planets, less :meth:`rate`. The orientation of the orbits is left out. The
+        planets of one star share a plane, and the rates say nothing about it.
+
+        The planets have no order: with n planets, the density per ln(a),
+        eccentricity, Earth mass and Earth radius of each, integrated over all of
+        them and divided by n!, is the probability of n planets.
+
+        A factor on all rates that maximizes it over many stars is the number of
+        planets over the number expected. Systems drawn with stable=True have
+        another density, which is not known here, and nothing in a scene tells how
+        it was drawn. For their single planets :meth:`log_intensity` holds.
 
         Args:
             system: Scene or batched scene of capacity K.
@@ -849,9 +902,10 @@ class OccurrencePopulation(eqx.Module):
         Raises:
             PrecisionError: If x64 is disabled or the population, scene, or
                 hosts use a working precision other than float64.
+            ValueError: If the eccentricity distribution is absent.
         """
-        planets = self.log_intensity(system, stars).sum(axis=-1)
-        return planets - _of_star(self.rate(stars), system)
+        planets, _ = self._planets("log_prob", system, stars)
+        return planets.sum(axis=-1) - _of_star(self.rate(stars), system)
 
     def earth_like(self, system, stars):
         """Whether each planet is an exoEarth candidate, bool B + (K,).
@@ -871,13 +925,13 @@ class OccurrencePopulation(eqx.Module):
         """
 
         def one(scene, luminosity):
-            a_AU, _, bound = _bound_orbits(scene)
+            a_AU, _, _, bound = _bound_orbits(scene)
             radius = jnp.concatenate([p.Rp_Rearth for p in scene.planets])
             return bound & earth_like(a_AU, radius, luminosity)
 
         return _per_system(one, system, stars.luminosity_Lsun)
 
-    def hill_stable(self, system, stars):
+    def hill_stable(self, system):
         """Whether each planet keeps its distance from heavier ones, bool B + (K,).
 
         A planet stands if no heavier planet that stands is closer than
@@ -887,23 +941,22 @@ class OccurrencePopulation(eqx.Module):
         eccentricities are not used. Padded and unbound slots return False.
 
         This is a statement about a drawn system and changes nothing in it.
-        A yield counts every planet, flagged or not.
+        A yield counts every planet, flagged or not. The mass of the star is that of
+        the scene.
 
         Args:
             system: Scene or batched scene of capacity K.
-            stars: ``HostStars`` of length S matching the last batch axis, or
-                length one to broadcast a single host across B.
 
         Returns:
             Boolean flags, true for a planet that stands, shape ``B + (K,)``.
         """
 
-        def one(scene, star_mass):
-            a_AU, mass, bound = _bound_orbits(scene)
+        def one(scene):
+            a_AU, _, mass, bound = _bound_orbits(scene)
             hill_min = self.config.mutual_hill_min
-            return _standing(a_AU, mass, bound, star_mass, hill_min)
+            return _standing(a_AU, mass, bound, scene.star_mass_Msun, hill_min)
 
-        return _per_system(one, system, stars.mass_Msun)
+        return _per_system(one, system)
 
     def type_albedo(self, system, wavelength_nm):
         """Geometric albedo, B + (K,), at scalar wavelength_nm; padding is zero.

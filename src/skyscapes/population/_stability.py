@@ -16,7 +16,6 @@ from functools import cache
 from importlib import resources
 from typing import NamedTuple
 
-import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -35,11 +34,11 @@ def _too_close(a1, mass1, a2, mass2, star_mass_Msun, mutual_hill_min):
 
     The mutual Hill radius is ``(a1 + a2) / 2 * cbrt((m1 + m2) / (3 M))``, with
     planet masses in Earth masses here. Both sides are cubed, which saves the
-    root. Works on NumPy and JAX arrays.
+    root. A number that is none counts as too close. Works on NumPy and JAX arrays.
     """
     apart = abs(a1 - a2) / (a1 + a2)
     pair = (mass1 + mass2) * _MASS_RATIO / (3 * star_mass_Msun)
-    return apart**3 < (mutual_hill_min / 2) ** 3 * pair
+    return ~(apart**3 >= (mutual_hill_min / 2) ** 3 * pair)
 
 
 def _standing(a, mass_Mearth, present, star_mass_Msun, mutual_hill_min):
@@ -108,8 +107,8 @@ def _free_places():
         return _FreePlaces(*(data[name] for name in _FreePlaces._fields))
 
 
-def _check_made_for(x, occurrence, mutual_hill_min):
-    """Return x, or refuse rates and distances that the table was not made for."""
+def _made_for_other(occurrence, mutual_hill_min):
+    """The reason to refuse rates and distances that the table was not made for."""
     table = _free_places()
     message = (
         "Stable systems can be drawn for the rates of load_occurrence_table and "
@@ -130,10 +129,9 @@ def _check_made_for(x, occurrence, mutual_hill_min):
         # carry the rounding of the largest rate.
         made_for = like(made_for, ours)
         allowed = 1e-6 * made_for + 1e-9 * made_for.max()
-        return jnp.any(jnp.abs(ours - made_for) > allowed)
+        return ~jnp.all(jnp.abs(ours - made_for) <= allowed)
 
-    differs = jnp.stack([differ(*pair) for pair in pairs])
-    return eqx.error_if(x, jnp.any(differs), message)
+    return {message: jnp.any(jnp.stack([differ(*pair) for pair in pairs]))}
 
 
 def _star_mass_range():
@@ -143,11 +141,15 @@ def _star_mass_range():
 
 
 def _chance_at_star(star_mass_Msun):
-    """Chance that a place is free around one star, by separation and planet mass."""
+    """Chance that a place is free around one star, by separation and planet mass.
+
+    Between two stars of the table it is read along ``M**(-1/3)``, the length of a
+    Hill radius, in which it is nearly straight.
+    """
     table = _free_places()
     return interp_linear(
-        jnp.log(star_mass_Msun),
-        np.log(table.star_mass_Msun),
+        -(star_mass_Msun ** (-1 / 3)),
+        -(table.star_mass_Msun ** (-1 / 3)),
         like(table.chance, star_mass_Msun),
         axis=0,
         tail="clamp",

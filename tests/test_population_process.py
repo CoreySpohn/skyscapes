@@ -108,7 +108,7 @@ def marks(process):
     return host, scene
 
 
-@pytest.mark.parametrize("method", ["mark_log_density", "log_intensity"])
+@pytest.mark.parametrize("method", ["mark_log_density", "log_intensity", "log_prob"])
 def test_density_requires_float64_inputs(process, marks, method):
     """Fails if a narrow density input silently participates in x64 inference."""
     host, scenes = marks
@@ -146,8 +146,9 @@ def test_mark_marginals(process, marks):
     """Fails if the cell weights, isotropy or type probabilities drift.
 
     These planets are small, so the radius names the cell and the mass scatters
-    about the mean mass at that radius by a factor of 1.0403**(1/0.279) below
-    2.04 Earth masses and 1.146**(1/0.589) above.
+    about the mean mass at that radius by a factor of 10**(0.0403/0.279) below
+    2.04 Earth masses and 10**(0.146/0.589) above. The cut at 71.6 Earth masses is
+    3.8 widths above the heaviest.
 
     Five 8-bin chi-square tests use false-rejection probability 1e-4 each.
     N=1536 resolves order 4/sqrt(N)=0.102 marginal errors. Type counts
@@ -163,8 +164,8 @@ def test_mark_marginals(process, marks):
     mass = np.asarray(scene.dynamics.planets.mass_Msun[:, 0]) * Msun2kg / Mearth2kg
     radius = scene.planets[0].Rp_Rearth[:, 0]
     mean_mass = np.asarray(radius_to_mass(radius))
-    rocky, neptune = np.log(1.0403) / 0.279, np.log(1.146) / 0.589
-    scatter = np.log(mass / mean_mass) / np.where(mean_mass <= 2.04, rocky, neptune)
+    width = np.where(mean_mass <= 2.04, 0.0403 / 0.279, 0.146 / 0.589)
+    scatter = np.log10(mass / mean_mass) / width
     values = [
         (np.log(np.asarray(elem["a_AU"][:, 0])), np.log([0.5, 8.0])),
         (np.log(mean_mass), np.log([0.5, 8.0])),
@@ -200,7 +201,7 @@ def test_mark_density_normalization(process, marks):
     An importance estimate over a box in separation, eccentricity, angles and
     radius, and all masses, allows four measured standard errors on 1536 draws
     from an independent proposal. The proposal is uniform, and log-normal in
-    mass with a width of 0.2 about the mean mass, where the draws have 0.14.
+    mass with a width of 0.45 about the mean mass, where the draws have 0.33.
     """
     from hwoutils.constants import Mearth2kg, Msun2kg
     from orbix.system.charts import ClassicalChart
@@ -217,7 +218,7 @@ def test_mark_density_normalization(process, marks):
     proposal = rng.uniform(low, high, (1536, 7))
     a, e, inc, node, peri, mean, radius = proposal.T
     mean_mass = np.asarray(radius_to_mass(radius))
-    m = mean_mass * np.exp(0.2 * rng.standard_normal(1536))
+    m = mean_mass * np.exp(0.45 * rng.standard_normal(1536))
     orbit = FrameOrbit.from_classical(
         a[:, None],
         e[:, None],
@@ -265,7 +266,7 @@ def test_mark_density_normalization(process, marks):
         / (1 - np.cos(inc) ** 2)
     )
     weights = np.asarray(density * measure) * np.prod(high - low)
-    weights /= lognorm.pdf(m, 0.2, scale=mean_mass)
+    weights /= lognorm.pdf(m, 0.45, scale=mean_mass)
     known = (
         0.8
         / 2
@@ -475,14 +476,15 @@ def test_poisson_counts(process, worlds):
     covariance = np.cov(counts, rowvar=False)
     off_diagonal = ~np.eye(3, dtype=bool)
     assert np.all(abs(covariance[off_diagonal]) < 4 * 2 / np.sqrt(1024))
-    from hwoutils.constants import Mearth2kg, Msun2kg
+    from skyscapes.population import mass_to_radius
 
     a = (
         np.asarray(_read_a(scene))
         / np.sqrt(np.asarray(_hosts().luminosity_Lsun))[None, :, None]
     )
-    m = np.asarray(scene.dynamics.planets.mass_Msun) * Msun2kg / Mearth2kg
-    cell = 2 * (a >= 2).astype(int) + (m >= 2).astype(int)
+    # Small planets are in a cell by their radius, and its name is the mean mass.
+    large = np.asarray(scene.planets[0].Rp_Rearth) >= float(mass_to_radius(2.0))
+    cell = 2 * (a >= 2).astype(int) + large.astype(int)
     per_cell = np.stack(
         [np.sum((cell == i) & np.asarray(scene.valid), axis=-1) for i in range(4)],
         axis=-1,
@@ -713,31 +715,84 @@ def test_scale_of_the_rates_from_log_prob(process, worlds):
     N planets drawn and E expected. Its slope is zero at s = N/E and its
     curvature there is -N/s**2, so the error of s is one over the root of E
     where N = E. The slope is a difference of two sums of size E: allow a
-    rounding for each of the 6,000 planets and 3,072 systems.
+    rounding for each of the 6,000 planets and 3,072 systems. For systems without
+    a planet the slope is -E, also where all rates are zero.
     """
     from hwoutils.testing import ulps
 
     planets = int(worlds.valid.sum())
     expected = float(process.rate(_hosts()).sum()) * worlds.valid.shape[0]
 
-    def log_prob(scale):
-        scaled = eqx.tree_at(
-            lambda p: p.occurrence.rate, process, replace_fn=scale.__mul__
-        )
-        return scaled.log_prob(worlds, _hosts()).sum()
+    def log_prob(scale, systems):
+        rate = scale * process.occurrence.rate
+        scaled = eqx.tree_at(lambda p: p.occurrence.rate, process, rate)
+        return scaled.log_prob(systems, _hosts()).sum()
 
+    slope = jax.jit(jax.grad(log_prob))
     best = jnp.asarray(planets / expected)
-    slope = jax.jit(jax.grad(log_prob))(best)
-    curvature = jax.jit(jax.grad(jax.grad(log_prob)))(best)
-    assert abs(slope) < ulps(planets, expected)
+    assert abs(slope(best, worlds)) < ulps(planets, expected)
+    curvature = jax.jit(jax.grad(jax.grad(log_prob)))(best, worlds)
     np.testing.assert_allclose(-curvature, planets / best**2, rtol=1e-12)
-    # The value itself, from the planets one by one.
-    single = process.log_intensity(worlds, _hosts())
-    np.testing.assert_allclose(
-        process.log_prob(worlds, _hosts()),
-        np.where(worlds.valid, single, 0).sum(axis=-1) - 2.0,
-        rtol=1e-12,
+    none = eqx.tree_at(lambda s: s.valid, worlds, jnp.zeros_like(worlds.valid))
+    assert abs(slope(jnp.asarray(0.0), none) + expected) < ulps(3072, expected)
+
+
+def test_log_prob_sums_to_one(process):
+    """Fails if log_prob leaves out a factor of its density or states another measure.
+
+    The density per ln(a), eccentricity, mass and radius of each planet, integrated
+    over n planets without an order and summed over n, is one. The points come from a
+    law q that SciPy knows: ln(a) and e even in their cell and range, the radius even
+    in its logarithm, and the mass log-normal about the mean mass at that radius, cut
+    at 71.59 Earth masses. The orbits lie in any direction. Then exp(log_prob) is q
+    times r**n exp(-r) at every point, for a rate r = 1.5, and the sum up to 12
+    planets misses 1e-8. The points are read back from positions and velocities:
+    allow 1e-9 for each.
+    """
+    from math import lgamma
+
+    from scipy.stats import lognorm
+
+    from skyscapes.population import mass_to_radius, radius_to_mass
+
+    one_type = jax.tree.map(lambda x: x[:1], process.types)
+    types = replace(one_type, names=("Mars",))
+    table = OccurrenceTable([[1.5]], [0.5, 2.0], [0.5, 1.9])
+    one = replace(process, occurrence=table, types=types)
+    rng = np.random.default_rng(0)
+    shape = (13, 12)
+    low, high = (float(mass_to_radius(x)) for x in (0.5, 1.9))
+    radius = low * (high / low) ** rng.random(shape)
+    mean = np.asarray(radius_to_mass(radius))
+    width, top = 0.0403 / 0.279 * np.log(10), float(radius_to_mass(10.0))
+    mass = lognorm.ppf(
+        rng.random(shape) * lognorm.cdf(top, width, scale=mean), width, scale=mean
     )
+    log_q = (
+        -np.log(np.log(4.0) * 0.3 * np.log(high / low) * radius)
+        + lognorm.logpdf(mass, width, scale=mean)
+        - lognorm.logcdf(top, width, scale=mean)
+    )
+    marks = dict(
+        a_AU=0.5 * 4.0 ** rng.random(shape),
+        mass=mass,
+        radius=radius,
+        e=rng.uniform(0.1, 0.4, shape),
+        i_rad=np.arccos(rng.uniform(-1, 1, shape)),
+        W_rad=rng.uniform(0, 6, shape),
+        w_rad=rng.uniform(0, 6, shape),
+        M0_rad=rng.uniform(0, 6, shape),
+        type_index=np.zeros(shape, np.int32),
+    )
+    valid = np.arange(12) < np.arange(13)[:, None]
+    host = HostStars([0], [1.0], [1.0], [10.0], FlatStar(jnp.ones(1), jnp.zeros(1)))
+    star = jax.tree.map(lambda x: x[0], host.star)
+    systems = jax.vmap(lambda m, v: one._system(m, v, star, 1.0, 10.0))(
+        jax.tree.map(jnp.asarray, marks), jnp.asarray(valid)
+    )
+    log_ratio = np.asarray(one.log_prob(systems, host)) - (log_q * valid).sum(axis=1)
+    terms = [np.exp(x - lgamma(n + 1)) for n, x in enumerate(log_ratio)]
+    assert sum(terms) == pytest.approx(1, abs=1e-7)
 
 
 @pytest.mark.parametrize("side", [1, -1], ids=["as written", "mirrored"])
@@ -776,8 +831,7 @@ def test_hill_stable_goes_from_heavy_to_light(process, side):
             M0_rad=jnp.arange(7.0),
             valid=np.arange(7) < 6,
         )
-        host = HostStars([0], [star_mass], [1.0], [10.0], FlatStar(1.0, 0.0))
-        return process.hill_stable(scene, host)
+        return process.hill_stable(scene)
 
     expected = [False, True, False, True, False, True, False]
     np.testing.assert_array_equal(stands(1.0), expected)
@@ -924,27 +978,28 @@ def test_mark_density_equals_orbit_law(process):
 
     On a table of one cell and one type the density over all masses and radii
     integrates to the orbix orbit law, for any orbit. The cell reaches from
-    rocky planets over Neptunes to giants, 0.7 to 786 Earth masses. It is named
-    by the radius below 10 Earth radii and by the mass above, and some masses
-    and radii come from both. The midpoint rule has a step of 0.02 in both
-    logarithms, half the narrowest scatter, and the density jumps only halfway
-    between midpoints: at the ends of the cell, at 10 Earth radii, and at 2.04
-    Earth masses, where the relation bends. That leaves less than 1e-5.
+    rocky planets over Neptunes to giants, 0.7 to 788 Earth masses. It is named
+    by the radius below 10 Earth radii and by the mass above. A planet of 10 radii
+    lighter than 71.6 Earth masses, or a smaller one that is heavier, has no density.
+    The midpoint rule has a step h of 0.05 in both logarithms, and the density jumps
+    only halfway between midpoints: at the ends of the cell, at 10 Earth radii, and at
+    2.04 Earth masses, where the relation bends. The slope that ends there leaves an
+    error of h**2/24 over the width of the scatter, 0.17 or more: below 6e-4.
     """
     from orbix.system.laws import OrbitLaw
 
     from skyscapes.population import mass_to_radius, radius_to_mass
 
-    step = np.log(10 / float(mass_to_radius(2.04))) / 105
-    radius = 10 * np.exp(step * (np.arange(-160, 40) + 0.5))
+    step = np.log(10 / float(mass_to_radius(2.04))) / 42
+    radius = 10 * np.exp(step * (np.arange(-60, 50) + 0.5))
     split = float(radius_to_mass(10.0))
-    mass = split * np.exp(step * (np.arange(-300, 180) + 0.5))
-    ends = float(radius_to_mass(10 * np.exp(-120 * step))), split * np.exp(120 * step)
+    mass = split * np.exp(step * (np.arange(-140, 60) + 0.5))
+    ends = float(radius_to_mass(10 * np.exp(-48 * step))), split * np.exp(48 * step)
     table = OccurrenceTable([[0.7]], [0.5, 2.0], ends)
     types = PlanetTypes(
         names=("only",),
         radius_min_Rearth=jnp.array([0.0]),
-        radius_max_Rearth=jnp.array([100.0]),
+        radius_max_Rearth=jnp.array([1000.0]),
         a_min_AU=jnp.array([0.0]),
         a_max_AU=jnp.array([100.0]),
         weight=jnp.array([1.0]),
@@ -960,13 +1015,74 @@ def test_mark_density_equals_orbit_law(process):
         a_AU=priorities.LogUniform(0.5, 2.0),
     )
 
-    def integral(orbit):
-        def density(m, r):
-            planet = one.mark_build(host, orbit, m, r, 0, dust_free=True)
-            return jnp.exp(one.mark_log_density(planet, host)[0]) * m * r * step**2
+    def density(orbit, m, r):
+        planet = one.mark_build(host, orbit, m, r, 0, dust_free=True)
+        return jnp.exp(one.mark_log_density(planet, host)[0])
 
-        return jax.vmap(jax.vmap(density, (None, 0)), (0, None))(mass, radius).sum()
-
+    grid = jax.vmap(jax.vmap(density, (None, None, 0)), (None, 0, None))
     orbits = one.mark_read(scene)[0]
-    total = jax.jit(jax.vmap(integral))(orbits)
-    np.testing.assert_allclose(total, jnp.exp(law.log_prob(orbits)), rtol=1e-5)
+    found = jax.jit(jax.vmap(grid, (0, None, None)))(orbits, mass, radius)
+    total = (found * mass[:, None] * radius * step**2).sum(axis=(1, 2))
+    np.testing.assert_allclose(total, jnp.exp(law.log_prob(orbits)), rtol=6e-4)
+    assert not found[:, (mass < split)[:, None] != (radius < 10)].any()
+
+
+def test_a_draw_speaks_up(process):
+    """Fails if a draw goes on with a star or a rate that is none.
+
+    The values are only known when the compiled function runs, and only the radii of
+    the planets are read. A list without stars gives a batch without systems.
+    """
+
+    def radii(process, luminosity, dist_pc):
+        n = dist_pc.shape[0]
+        star = FlatStar(jnp.ones(n), jnp.zeros(n))
+        stars = HostStars(jnp.arange(n), jnp.ones(n), luminosity, dist_pc, star)
+        systems = process.sample(
+            jax.random.key(0), stars, 2, stable=False, dust_free=True
+        )
+        return systems.planets[0].Rp_Rearth
+
+    draw = eqx.filter_jit(radii)
+    good = jnp.array([1.0, 2.0, 3.0])
+    unknown = eqx.tree_at(
+        lambda p: p.occurrence.rate,
+        process,
+        process.occurrence.rate.at[0, 1].set(jnp.nan),
+    )
+    crowded = eqx.tree_at(
+        lambda p: p.config, process, replace(process.config, max_planets=1)
+    )
+    for args, message in (
+        (
+            (process, good.at[1].set(-1.0), good),
+            r"Star 1 \(counted from 0\) has a mass, a",
+        ),
+        (
+            (process, good, good.at[2].set(jnp.nan)),
+            r"Star 2 \(counted from 0\) has a mass",
+        ),
+        ((unknown, good, good), "rates that are negative or not a number"),
+        ((crowded, good, good), "more planets than max_planets = 1 slots"),
+    ):
+        with pytest.raises(eqx.EquinoxRuntimeError, match=message):
+            draw(*args)
+    assert draw(process, jnp.zeros(0), jnp.zeros(0)).shape == (2, 0, 12)
+
+
+def test_stars_that_are_none_are_refused(process, worlds):
+    """Fails if two stars share an ID, a mass is negative, or a system has two stars."""
+    one = jnp.ones(2)
+    star = FlatStar(one, 0 * one)
+    with pytest.raises(ValueError, match="star_id must be unique, and 4 is not"):
+        HostStars([4, 4], one, one, one, star)
+    for bad in (jnp.array([1.0, 0.0]), jnp.array([jnp.inf, 1.0])):
+        with pytest.raises(ValueError, match="mass_Msun must be finite and in"):
+            HostStars([4, 5], bad, one, one, star)
+    system = jax.tree.map(lambda x: x[0, 0], worlds)
+    with pytest.raises(
+        ValueError, match="One system has one star, and HostStars holds 3"
+    ):
+        process.earth_like(system, _hosts())
+    with pytest.raises(ValueError, match="max_planets"):
+        PopulationConfig(max_planets=0)

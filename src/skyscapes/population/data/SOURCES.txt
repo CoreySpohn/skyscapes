@@ -10,12 +10,6 @@ NominalOcc_Mass.csv.gz, NominalOcc_Radius.csv.gz
     The copy of the radius table in the ExoVista clone it was taken from differs in
     modification date from the mass table (a local re-export); the values are used as given.
 
-planetbins.dat
-    ExoVista src/exovista/data/planetbins.dat: radius bin edges and, for each radius
-    bin, the stellar-flux edges (in Earth units) of the sub-bins that the occurrence
-    grid is split on. sha256 2d91c81da273c3a787c0981829d52039ca4006578d5a4668bb757231c9dd15aa
-    of the original; this copy has a final newline added.
-
 albedo_list.csv
     ExoVista src/exovista/data/albedo_list.csv: the planet types, their radius and
     scaled-semi-major-axis ranges, selection weights and the exoEarth-candidate flag.
