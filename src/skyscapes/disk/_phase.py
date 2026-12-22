@@ -16,7 +16,8 @@ def henyey_greenstein(cos_phi: Array, g: Array) -> Array:
         Phase function value, same shape as ``cos_phi``.
     """
     one_minus_g2 = 1.0 - g * g
-    # Explicit x * sqrt(x) is faster than pow(x, 1.5) on CPU.
     inner = 1.0 + g * g - 2.0 * g * cos_phi
-    denom = inner * jnp.sqrt(inner)
-    return one_minus_g2 / (4.0 * jnp.pi * denom)
+    # Keep the power. Compiled for a CPU by JAX 0.12, a division by x * sqrt(x) can
+    # return wrong values without an error when a sum over an axis of length one
+    # follows (https://github.com/openxla/xla/issues/49836).
+    return one_minus_g2 / (4.0 * jnp.pi) * inner**-1.5
