@@ -168,7 +168,9 @@ def test_header_is_host_data_beside_a_batchable_scene(scene_file):
     through ``exovista_header`` as plain Python data; two scenes loaded from
     files that differ only in header values (RA, DEC, TEFF, a target id) have
     equal structure, so they batch, and the batch keeps each file's sky
-    position. The tolerance is exact equality.
+    position. The dates and stored contrasts are exact. At the knots the
+    product of the two tables allows four float32 roundings for storage,
+    photon conversion and multiplication.
     """
     a = scene_file(header={"RA": 10.0, "DEC": -5.0, "TEFF": 5000.0, "STARID": 1})
     b = scene_file(header={"RA": 200.0, "DEC": 40.0, "TEFF": 6000.0, "STARID": 2})
@@ -199,6 +201,18 @@ def test_header_is_host_data_beside_a_batchable_scene(scene_file):
     dates = (np.array([0.0, 30.0])[:, None] + cadence) * (yr2s / d2s)
     expected = [np.array([1.0, 2.0, 3.0], dtype=np.float32) * np.float32(1e-10)]
     reads = batch.contrasts(600.0, dates)
+    flux = batch.planet_flux_densities(600.0, dates)
+    expected_flux = np.array([1, 4, 9]) * 1e-10 * Jy / (h * 600.0)
+    np.testing.assert_allclose(
+        flux[:, 0],
+        np.broadcast_to(expected_flux, dates.shape),
+        rtol=float(roundoff(1.0, n_ops=4, dtype=np.float32)),
+        atol=0,
+    )
+    rule = Quadrature.build([Band(610.0, 640.0)], order=2)
+    np.testing.assert_array_equal(
+        batch.sources(rule, batch.resolution(rule), dates).times_d, dates
+    )
     for row, clock, scene, other in zip(
         reads, dates, scenes, reversed(scenes), strict=True
     ):

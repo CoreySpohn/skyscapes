@@ -27,7 +27,7 @@ from orbix.system import Body, Ephemeris, SkyFrame
 from orbix.system import System as DynamicsSystem
 
 from .._repr import indent
-from .._sample_time import SampledSystem, with_sample_origin
+from .._sample_time import SampledSystem
 from .._tables import ProductTable, is_table
 from ..disk import AbstractDisk
 from ..geometry import _from_ephemeris, _observables
@@ -169,13 +169,9 @@ def _batch_method(method):
         bound.apply_defaults()
         options = dict(bound.arguments)
         options.pop("self")
-        time = options.pop("time_d")
-        if isinstance(self.dynamics, SampledSystem):
-            # The whole batch can arrive as host dates on a common clock.
-            # Center each row before vmap moves those dates to the device.
-            time = self.dynamics.sample_origin.relative(time)
-            self = with_sample_origin(self, None)
-        time = jnp.asarray(time)
+        # Only the sampled tables and orbits use dates relative to their
+        # first sample. Planet spin and source timestamps use scene days.
+        time = jnp.asarray(options.pop("time_d"))
         paired = time.ndim != 1
         if paired and time.shape[:-1] != self.batch_shape:
             raise ValueError("time_d must have shape (T,) or B + (T,)")
