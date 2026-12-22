@@ -5,7 +5,6 @@ from dataclasses import replace
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-import numpy as np
 from hwoutils.constants import d2s
 from hwoutils.leaves import is_concrete
 from hwoutils.precision import require_float64
@@ -13,7 +12,7 @@ from jax import Array
 from numpy.polynomial.legendre import leggauss
 from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule
-from optixstuff.spectral import Quadrature, Resolution, gauss_legendre_cells
+from optixstuff.spectral import Quadrature, Resolution
 
 from ._tables import is_table
 from .disk._cells import integrate_disk
@@ -66,34 +65,16 @@ def _resolve(scene, rule, times_s, tables, calibration=()):
     nodes, weights, band = rule.nodes_nm, rule.weights_nm, rule.band
     if not tables:
         return Quadrature((band,), nodes[None], weights[None]), Resolution()
+    if rule.pieces is None:
+        raise ValueError(
+            "A tabulated spectrum needs a full rule with pieces from "
+            "BandRule.from_band. Read the light on the full rule, then use "
+            "coarse = rule.coarse(n) and coarse.condense on the full values."
+        )
     if not is_concrete(rule):
         raise ValueError("Close over a fixed BandRule for a tabulated spectrum")
-
-    # A Gauss piece has equal first and last weights. Its weights sum to
-    # its width. Verify the entire piece before using its local polynomials.
-    x, w = np.asarray(nodes), np.asarray(weights)
-    edges = band.low_nm + np.cumsum(w)
-    edges[-1] = band.high_nm
-    tol = 32 * np.spacing(band.high_nm)
-    pieces = []
-    start, lo = 0, band.low_nm
-    while start < x.size:
-        for stop in range(start + 1, x.size + 1):
-            if w[stop - 1] != w[start] or w[start] <= 0:
-                continue
-            hi = edges[stop - 1]
-            points, mass = gauss_legendre_cells((lo, hi), stop - start)
-            if np.all(np.abs(points - x[start:stop]) <= tol) and np.all(
-                np.abs(mass - w[start:stop]) <= tol
-            ):
-                pieces.append((lo, hi, stop - start))
-                start, lo = stop, hi
-                break
-        else:
-            raise ValueError("A table needs Gauss pieces from BandRule.from_band")
-
     with jax.ensure_compile_time_eval():
-        quad = Quadrature((band,), nodes[None], weights[None], (pieces,))
+        quad = Quadrature((band,), nodes[None], weights[None], (rule.pieces,))
         rules = (quad, *(Quadrature.build((b,)) for b in calibration))
         return quad, Resolution.build(rules, *tables)
 
@@ -105,6 +86,8 @@ def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
     time mean. Zero duration gives an instantaneous read. Split the window
     to resolve motion blur. For tables close over a fixed BandRule.from_band
     so the host can integrate each spectrum against the response polynomial.
+    For a coarse rule, use ``coarse.condense(result.flux, axis=1)`` on the
+    result of this read with the full rule.
     """
     tables = tuple(r.table for r in scene.spectral_reads() if r.path != "local_zodi")
     quad, resolution = _resolve(scene, rule, (start_s, stop_s), tables)
