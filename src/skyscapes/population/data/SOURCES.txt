@@ -26,7 +26,23 @@ albedo_spectra.npz
     Geometric albedo spectra of the planet types of albedo_list.csv on a 1 nm grid
     from 301 to 1999 nm, linearly interpolated by tools/build_albedo_table.py
     within the wavelength range shared by all 15 source files in
-    ExoVista src/exovista/data/geometric_albedo_files/.
+    ExoVista src/exovista/data/geometric_albedo_files/ (ExoVista commit 11cff79).
+    sha256 of the source files:
+      Archean_Earth.txt             e1a39268ebc9718da84f04dd04744cf09c0fb639040db2ee1b6883f5a4b4f708
+      Earth.txt                     c8ebcb99a2d21cf08dc709f4752fc599b350d2e40b9016803615e9e5913de662
+      Hazy_Archean_Earth.txt        1cf947d062af0eb56302cbf1fb9f3c24e0fe36ef3dd8e1ea10fd94405e5efd41
+      Proterozoic_Earth-hi_o2.txt   3f0e4684fe1ee386822bf5616471d51c27edfeebff0be4a64ce486a77dbc9239
+      Proterozoic_Earth-lo_o2.txt   5595c05196b19745adbdda58e453b8c0a5dd42d5bd9085394303a073216c0a46
+      Venus.txt                     40d889b923610ab8a2bf0ef0dc0de35b7e0ac72163914f7a516995d1912177aa
+      Mars.txt                      13159bedff97b661872bba58d239b1f3880397eed9720a21a07bea37ac4db60e
+      Early_Mars.txt                cfcb5503fa627dc6d80d7e22c484268968e5ca03bc39df3870b5d2f5c609f44a
+      Jupiter.txt                   de2ba3675efb456761fadec89db1c22587e2243946e4c356127ab95d206f0394
+      Saturn.txt                    18d75acaf5e5decda75d73d955c86e3d23b27434d4d6d48fb303e502c09a620c
+      Uranus.txt                    bbbe9e8feb7cc6121f2c1cc3171630a1a1ecd5d508a0a752aa835f9d7dfb7c24
+      Neptune.txt                   b0051cb6d8012f3986312fc093b0505ff27e597db065f68f55ac3a26629592a1
+      Warm_Neptune_1AU_Clouds.txt   b0b922516b0148027b56578eff2aef85979516269eb091fca453d0ec41988b96
+      Warm_Neptune_1AU_NoClouds.txt bae0ecda93e2ae9c111f52e976ba20f3f0e16943649a7daf3aa8480b017286e4
+      Warm_Neptune_2AU.txt          8020531f0c63d91361f0b41f188283fc491425ff13da7cf7f4e69aef363fbb8b
 
 ExoVista is distributed under the NASA Open Source Agreement 1.3; the tables are
 public and are used here with that attribution.
