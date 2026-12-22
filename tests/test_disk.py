@@ -647,10 +647,10 @@ def test_exovista_disk_spline_operator_is_the_interpax_spline():
 
 
 def test_exovista_disk_render_equals_the_stored_spline_render():
-    """Fails if deriving the spline on use changes today's values.
+    """Fails if the disk extrapolates or misreads the spline within its knots.
 
     Reference: the full interpax spline evaluated per wavelength, then the same
-    bilinear sampling (extrapolating polynomially outside the knots).
+    bilinear sampling, including both endpoints.
     Allow 32 operations for the five-term coefficient sum, cubic Horner
     evaluation, bilinear weights and radiance scaling in both orders.
     """
@@ -658,11 +658,23 @@ def test_exovista_disk_render_equals_the_stored_spline_render():
     stored = interpax.CubicSpline(disk.wavelengths_nm, disk.contrast_cube, axis=0)
     east = jnp.array([0.02, -0.05, 0.1])
     north = jnp.array([0.0, 0.07, -0.04])
-    wave = jnp.array([430.0, 450.0, 499.0, 580.0, 640.0, 760.0, 780.0])
+    wave = jnp.array([450.0, 499.0, 580.0, 640.0, 760.0])
     star = FlatStar(2.5e9)
-    actual = disk._photon_radiance_at(
-        wave, 0.0, east, north, star=star, dist_pc=10.0, **FACE_ON
-    )
+
+    def read(wavelength):
+        return disk._photon_radiance_at(
+            wavelength, 0.0, east, north, star=star, dist_pc=10.0, **FACE_ON
+        )
+
+    with pytest.raises(
+        eqx.EquinoxRuntimeError, match="ExovistaDisk cannot extrapolate"
+    ):
+        read(jnp.array([430.0, 450.0]))
+    with pytest.raises(
+        eqx.EquinoxRuntimeError, match="ExovistaDisk cannot extrapolate"
+    ):
+        eqx.filter_jit(read)(jnp.array([760.0, 780.0]))
+    actual = read(wave)
     grid = disk.native_grid
     pixels = grid.unit_to_pixel(*grid.orientation.sky_to_detector(east, north))
     expected = []

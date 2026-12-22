@@ -40,7 +40,14 @@ from skyscapes.physical_model import (
     SumPhysicalModel,
     TimeSeriesPhysicalModel,
 )
-from skyscapes.scene import BlackbodyStar, Planet, PrecomputedZodi, Scene, Star
+from skyscapes.scene import (
+    BlackbodyStar,
+    FlatStar,
+    Planet,
+    PrecomputedZodi,
+    Scene,
+    Star,
+)
 from tests.test_physical_model_exojax import make_physical_model
 
 DATA = Path(__file__).parent / "data"
@@ -644,6 +651,17 @@ def test_a_composite_derives_its_knots_from_its_components():
     swapped = eqx.tree_at(lambda m: m.components[0], total, other)
     np.testing.assert_array_equal(swapped.knots.nm, [455.0, 610.0, 660.0])
     assert swapped.knot_digest != total.knot_digest
+
+    # A wider component must not authorize extrapolation of the narrower one.
+    second = GridPhysicalModel(
+        [500.0, 600.0, 750.0], other.phase_angle_deg, other.contrast_grid
+    )
+    combined = SumPhysicalModel((other, second))
+    np.testing.assert_array_equal(combined.knots.nm, [500.0, 600.0, 610.0, 660.0])
+    with pytest.raises(ValueError, match="leaves the table"):
+        _scene(FlatStar(1.0), (combined,)).resolution(
+            Quadrature.build([Band(650.0, 700.0)])
+        )
 
 
 @pytest.mark.parametrize("scalar_time", [False, True], ids=["array", "scalar"])

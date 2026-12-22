@@ -15,6 +15,7 @@ from __future__ import annotations
 import functools
 
 import equinox as eqx
+import jax.numpy as jnp
 import numpy as np
 from hwoutils.conversions import wavenumber_cm_to_nm
 from hwoutils.leaves import HostGrid
@@ -35,6 +36,25 @@ between knots. A smooth factor (a Planck spectrum, a phase-free gray albedo) is
 not a polynomial; counting it as a cubic puts enough points on cells as narrow
 as a tabulated grid's for its error to sit at round-off.
 """
+
+
+def checked_wavelength(wave, knots: Knots, source: str):
+    """Reject a query outside the static wavelength grid, including under jit.
+
+    Args:
+        wave: Query wavelengths in nm.
+        knots: Static wavelength grid of the table.
+        source: Name of the tabulated model.
+
+    Returns:
+        Query wavelengths in nm, checked before use.
+    """
+    low, high = float(knots.nm[0]), float(knots.nm[-1])
+    return eqx.error_if(
+        wave,
+        jnp.any((wave < low) | (wave > high)),
+        f"{source} cannot extrapolate. Use wavelengths from {low:g} to {high:g} nm.",
+    )
 
 
 # Keyed by the grid's digest; an entry is one knot array, about 14 MB per grid at

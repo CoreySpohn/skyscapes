@@ -15,6 +15,7 @@ from jaxtyping import Array
 from optixstuff.grids import PixelGrid
 from optixstuff.spectral import Knots, as_knots
 
+from .._tables import checked_wavelength
 from .base import AbstractDisk, check_sky_grid
 
 _cached_operator = functools.lru_cache(maxsize=16)(not_a_knot_operator)
@@ -26,6 +27,7 @@ class ExovistaDisk(AbstractDisk):
     contrast_cube holds F_pixel/Phi_star, shape (n_wave, ny, nx). Since
     F_pixel = L * Omega_native and Omega_native = native_grid.cell_area("sr");
     L = contrast_cube * Phi_star / Omega_native.
+    Wavelengths outside the stored knots are refused.
     Spatial sampling is bilinear, with zero extension of the native samples.
     There is no target pixel area factor. Geometry is baked into the cube;
     system angles are ignored. ``flux_scale`` is a dimensionless factor on the
@@ -128,6 +130,8 @@ class ExovistaDisk(AbstractDisk):
             rows = operator[index]
             # The spline weights are shared by every pixel. Combine the
             # knot planes once before the linear spatial interpolation.
+            # The wavelength is checked before mapping. Asking PPoly to mask
+            # invalid queries here would add a default-precision NaN.
             polynomial = interpax.PPoly.construct_fast(rows[:, None], segment, True)
             weights = polynomial(wave).reshape(-1)
             plane = jnp.einsum("m,myx->yx", weights, cube.astype(dtype))
@@ -136,6 +140,7 @@ class ExovistaDisk(AbstractDisk):
             )
 
         wave = jnp.asarray(wavelength_nm, dtype=dtype)
+        wave = checked_wavelength(wave, self.knots, "ExovistaDisk")
         contrast = jax.vmap(at_wavelength)(wave.reshape(-1))
         contrast = contrast.reshape(wave.shape + east.shape)
         flux = star.photon_flux_density(wave, time_d, dist_pc=dist_pc)

@@ -12,6 +12,7 @@ from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 
 from .._dtype import _working_dtype
+from .._tables import checked_wavelength
 from .base import AbstractPhysicalModel
 
 
@@ -21,6 +22,9 @@ class GridPhysicalModel(AbstractPhysicalModel):
     Distance and planet radius are ignored -- the grid already encodes
     a flux ratio. The wavelength grid is a static ``Knots``, so the table's
     operator is built for it on the host and no fit can move it.
+
+    Queries must lie inside both grid axes. Within the phase grid, optional
+    phase bounds hold the endpoint spectra constant beyond the sampled angles.
 
     The contrast cube is a declared bulk field: ExoVista planet contrast
     cubes are float32 on disk, and a float32 cube stays float32 under x64;
@@ -83,9 +87,18 @@ class GridPhysicalModel(AbstractPhysicalModel):
         )
         wl_arr_scalar = jnp.asarray(wavelength_nm, dtype=dtype)
         phase_deg = jnp.rad2deg(jnp.asarray(phase_angle_rad, dtype=dtype))
-        phase_deg_x = phase_deg % jnp.asarray(360.0, dtype=phase_deg.dtype)
+        wl_arr_scalar = checked_wavelength(
+            wl_arr_scalar, self.knots, "GridPhysicalModel"
+        )
         wavelengths_nm = self.knots.array(dtype)
         phase_angle_deg = self.phase_angle_deg.astype(dtype)
+        phase_deg = eqx.error_if(
+            phase_deg,
+            jnp.any(
+                (phase_deg < phase_angle_deg[0]) | (phase_deg > phase_angle_deg[-1])
+            ),
+            "GridPhysicalModel cannot extrapolate. Use phases within phase_angle_deg.",
+        )
         contrast_grid = self.contrast_grid.astype(dtype)
 
         def per_planet(grid_k, phase_row, bounds):
@@ -107,11 +120,11 @@ class GridPhysicalModel(AbstractPhysicalModel):
                 phase_axis,
                 grid_k,
                 method="linear",
-                extrap=True,
+                extrap=False,
             )
 
         return jax.vmap(per_planet)(
-            contrast_grid, phase_deg_x, None if bounds is None else bounds.astype(dtype)
+            contrast_grid, phase_deg, None if bounds is None else bounds.astype(dtype)
         )
 
     def __repr__(self) -> str:

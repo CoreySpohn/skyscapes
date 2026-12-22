@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import equinox as eqx
 import jax.numpy as jnp
 import pytest
 
@@ -102,3 +103,20 @@ def test_grid_handles_x64_query_against_float32_cube():
     # Result follows the promoted dtype (float64).
     assert result.dtype == jnp.float64
     assert jnp.allclose(result, 0.1, rtol=1e-5)
+
+
+def test_grid_refuses_extrapolation():
+    """Fails if a falling contrast grid can produce negative light on either axis."""
+    model = GridPhysicalModel(
+        [500.0, 600.0], [0.0, 90.0], jnp.array([[[5.0, 3.0], [3.0, 1.0]]])
+    )
+
+    def read(wave, phase):
+        return model.contrast(phase, jnp.ones_like(phase), wave, jnp.ones(1))
+
+    compiled = eqx.filter_jit(read)
+    assert compiled(jnp.asarray(600.0), jnp.array([[jnp.pi / 2]]))[0, 0] == 1.0
+    with pytest.raises(eqx.EquinoxRuntimeError, match="Use wavelengths"):
+        compiled(jnp.asarray(700.0), jnp.array([[jnp.pi / 2]]))
+    with pytest.raises(eqx.EquinoxRuntimeError, match="Use phases"):
+        compiled(jnp.asarray(600.0), jnp.array([[jnp.pi]]))

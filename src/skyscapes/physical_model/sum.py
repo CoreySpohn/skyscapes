@@ -15,7 +15,7 @@ class SumPhysicalModel(AbstractPhysicalModel):
     star. Their parameters remain differentiable PyTree leaves. Contrast is
     the summed observer flux divided by the stellar flux.
 
-    The sum declares the union of its components' knots. When any component
+    The sum merges knots within the common wavelength range. When a component
     is tabulated, the summed flux is integrated as one table on that union;
     otherwise each component keeps its own node form (contrast or flux).
 
@@ -32,7 +32,7 @@ class SumPhysicalModel(AbstractPhysicalModel):
 
     @property
     def knots(self) -> Knots | None:
-        """Union of the tabulated components' knots, or None when none is.
+        """Merged knots on the shared domain, or None for analytic components.
 
         Derived from the components on every read, never stored, so replacing
         a component's grid cannot leave a stale copy here.
@@ -40,7 +40,14 @@ class SumPhysicalModel(AbstractPhysicalModel):
         grids = [c.knots for c in self.components if c._tabulated]
         if not grids:
             return None
-        return grids[0].union(*grids[1:])
+        if len(grids) == 1:
+            return grids[0]
+        low = max(grid.nm[0] for grid in grids)
+        high = min(grid.nm[-1] for grid in grids)
+        if low >= high:
+            raise ValueError("Use planet spectra with overlapping wavelength ranges")
+        merged = grids[0].union(*grids[1:]).nm
+        return Knots(np.unique(np.clip(merged, low, high)))
 
     @property
     def spectral_degree(self) -> int:
@@ -57,7 +64,7 @@ class SumPhysicalModel(AbstractPhysicalModel):
         return "sum of " + " and ".join(methods)
 
     def spectral_breaks_nm(self) -> np.ndarray:
-        """Union of all component spectral breaks [nm].
+        """Component spectral breaks on the common wavelength range [nm].
 
         Returns:
             1-D array of the union of the component wavelength breaks [nm]:
