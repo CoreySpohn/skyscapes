@@ -1,5 +1,7 @@
 """Absolute photometry, finite windows and padded survey scenes."""
 
+from dataclasses import replace
+
 import equinox as eqx
 import ineedvalidation as vv
 import jax
@@ -7,6 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.constants import GM_SUN_AU3_PER_D2, Rearth2AU, d2s
+from hwoutils.epoch import Epoch
 from hwoutils.testing import ulps
 from optixstuff import Pointing
 from optixstuff.grids import PixelGrid
@@ -135,6 +138,7 @@ def test_padded_derivative():
 @pytest.mark.medium(reason="compile the population sampler and both mapped sky axes")
 def test_dust_and_pointing(process):
     """Two identical stars have distinct sky positions and a 3:1 dust ratio."""
+    process = replace(process, epoch=Epoch(2461000.5))
     stars = HostStars(
         jnp.array([17, 23]),
         jnp.ones(2),
