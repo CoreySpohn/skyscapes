@@ -9,25 +9,27 @@ import pytest
 from hwoutils.constants import GM_SUN_AU3_PER_D2, Rearth2AU, d2s
 from hwoutils.testing import ulps
 from optixstuff.grids import PixelGrid
+from optixstuff.light import BandRule
+from optixstuff.spectral import Band
 
 from skyscapes.disk import AYOExozodi
-from skyscapes.light import Scene
+from skyscapes.light import background, cell_flux, place, sources
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.population import HostStars
-from skyscapes.scene import FlatStar, LeinertZodi, Planet
-from skyscapes.scene import Scene as System
+from skyscapes.scene import FlatStar, LeinertZodi, Planet, PrecomputedZodi, Scene, Star
 from tests import test_population_process as population_tests
+from tests.test_parametric_disk import ported_disk
 
 process = population_tests.process
 pytestmark = pytest.mark.float64_only(reason="window photometry and orbit derivatives")
-NODES = jnp.array([530.0, 570.0])
+RULE = BandRule.from_band(Band(495.0, 605.0), order=2)
 PERIOD = 21.0
 AXIS = (GM_SUN_AU3_PER_D2 * (PERIOD / (2 * np.pi)) ** 2) ** (1 / 3)
 
 
 def orbit(valid, inclination):
     count = len(valid)
-    return System.from_classical(
+    return Scene.from_classical(
         FlatStar(1e6, 0.001),
         Planet(jnp.ones(count), LambertianPhysicalModel(jnp.full(count, 0.3))),
         star_mass_Msun=1.0,
@@ -47,28 +49,32 @@ def orbit(valid, inclination):
 def test_window():
     """Independent circular orbit and dense phase integral over two days.
 
-    A midpoint misses 1.5 percent of the radius. At inclination 0.8 the
-    spectral flux is also time dependent, even on this circular orbit.
+    A dark planet traces the plain mean. At inclination 0.8 the centroid
+    of reflected light departs from it even on a circular orbit. The bound
+    allows for time quadrature and the dense trapezoid reference.
     """
-    sky = Scene(orbit([True], 0.8))
+    sky = orbit([True], 0.8)
     times = jnp.array([0.0, 1.0, 7.0]) * d2s
 
     def read(start):
-        return sky.sources(NODES, start, start + 2 * d2s)
+        return sources(sky, RULE, start, start + 2 * d2s)
 
+    dark = eqx.tree_at(lambda s: s.planets[0].flux_scale, sky, jnp.zeros(1))
+    center = sources(dark, RULE, -d2s, d2s).offset_arcsec[1]
+    np.testing.assert_allclose(center, [0, AXIS / 10 * np.sinc(2 / PERIOD)], atol=1e-15)
     mapped = eqx.filter_jit(jax.vmap(read))(times)
     assert mapped.names == ("star", "planet[0]")
     for i, start in enumerate(times):
         phase = 2 * np.pi * (float(start) / d2s + 1) / PERIOD
-        radius = AXIS / 10 * np.sinc(2 / PERIOD)
-        expected = radius * np.array([np.sin(phase) * np.cos(0.8), np.cos(phase)])
         angle = phase + np.linspace(-1, 1, 32769) * 2 * np.pi / PERIOD
         beta = np.arccos(np.sin(angle) * np.sin(0.8))
         lambert = (np.sin(beta) + (np.pi - beta) * np.cos(beta)) / np.pi
+        positions = AXIS / 10 * np.array([np.sin(angle) * np.cos(0.8), np.cos(angle)])
+        expected = np.trapezoid(positions * lambert, axis=1) / np.trapezoid(lambert)
         flux = 1e6 * 0.3 * (Rearth2AU / AXIS) ** 2 * np.trapezoid(lambert, dx=1 / 32768)
         for result in (read(start), jax.tree.map(lambda x, i=i: x[i], mapped)):
             np.testing.assert_array_equal(result.diameter_arcsec, [0.001, 0])
-            np.testing.assert_allclose(result.offset_arcsec[1], expected, rtol=1e-11)
+            np.testing.assert_allclose(result.offset_arcsec[1], expected, rtol=2e-8)
             np.testing.assert_allclose(result.flux[0], 1e6, rtol=float(ulps(8, 1.0)))
             np.testing.assert_allclose(result.flux[1], flux, rtol=2e-8)
 
@@ -86,14 +92,14 @@ def test_padded_derivative():
             system,
             (a, albedo),
         )
-        return Scene(moved).sources(NODES, 0.0, d2s)
+        return sources(moved, RULE, 0.0, d2s)
 
     params = jnp.array([[AXIS, jnp.nan], [0.3, jnp.nan]])
     result = read(params)
     np.testing.assert_array_equal(result.present, [True, True, False])
     np.testing.assert_array_equal(result.flux[-1], 0)
     np.testing.assert_array_equal(result.offset_arcsec[-1], 0)
-    plain = Scene(orbit([True], 0.7)).sources(NODES, 0.0, d2s)
+    plain = sources(orbit([True], 0.7), RULE, 0.0, d2s)
     np.testing.assert_allclose(result.flux[:2], plain.flux, rtol=float(ulps(64, 1.0)))
 
     def loss(p):
@@ -129,42 +135,105 @@ def test_dust_and_pointing(process):
         FlatStar(1.0e6, 0.001),
     )
 
+    dust = ported_disk("grater", 16, g_HG_grid=(0.5, 0.5, 0.5))
+
     def draw(key):
-        return Scene.sample(
-            process,
-            key,
-            stars,
-            2,
-            ra_deg=jnp.array([120.0, 210.0]),
-            dec_deg=jnp.array([-20.0, 50.0]),
-            disk=AYOExozodi(jnp.array([1.0, 3.0])),
-            local_zodi=LeinertZodi(),
-            ayo_inner_radius_AU=0.03,
+        systems = process.sample(key, stars, 2, dust_free=True)
+
+        def attach(system, ra, dec, scale):
+            disk = eqx.tree_at(lambda d: d.flux_scale, dust, scale)
+            return place(system, ra, dec, disk, LeinertZodi())
+
+        return jax.vmap(jax.vmap(attach), in_axes=(0, None, None, None))(
+            systems,
+            jnp.array([120.0, 210.0]),
+            jnp.array([-20.0, 50.0]),
+            jnp.array([1.0, 3.0]),
         )
 
-    batch = eqx.filter_jit(draw)(jax.random.key(7))
-    np.testing.assert_array_equal(batch.star_id, [[17, 23], [17, 23]])
-    cells = PixelGrid.regular((2, 2), 0.02, "arcsec")
+    batch = eqx.filter_jit(draw)(jax.random.key(0))
+    cells = PixelGrid.regular((2, 2), 0.055, "arcsec")
 
     def light(scene):
         return (
-            scene.sources(NODES, 0.0, 0.0),
-            scene.cell_flux(NODES, 0.0, cells, 45.0),
-            scene.background(NODES, 0.0),
-            scene.background(NODES, 90 * d2s),
+            sources(scene, RULE, 0.0, 0.0),
+            cell_flux(scene, RULE, 0.0, cells, 45.0),
+            background(scene, RULE, 0.0),
+            background(scene, RULE, 90 * d2s),
         )
 
     points, disk, first, last = eqx.filter_jit(jax.vmap(jax.vmap(light)))(batch)
-    np.testing.assert_array_equal(points.present[..., 1:], batch.system.valid)
-    assert np.unique(batch.system.valid.sum(-1)).size > 1
+    np.testing.assert_array_equal(points.present[..., 1:], batch.valid)
+    assert np.unique(batch.valid.sum(-1)).size > 1
     assert np.all(disk > 0) and np.all(np.isfinite(first + last))
-    np.testing.assert_allclose(disk[:, 1], 3 * disk[:, 0], rtol=float(ulps(64, 1.0)))
+
+    # Hosts have different drawn inclinations. Compare each at its own angles.
+    def unit(scene):
+        unscaled = eqx.tree_at(lambda s: s.disk, scene, dust)
+        return cell_flux(unscaled, RULE, 0.0, cells, 45.0)
+
+    reference = eqx.filter_jit(jax.vmap(jax.vmap(unit)))(batch)
+    np.testing.assert_allclose(disk[:, 0], reference[:, 0], rtol=1e-11)
+    np.testing.assert_allclose(disk[:, 1], 3 * reference[:, 1], rtol=1e-11)
     assert np.all(first[:, 0] != first[:, 1]) and np.all(first != last)
     single = jax.tree.map(lambda x: x[0, 1], batch)
-    direct = single.cell_flux(NODES, 0.0, cells, 45.0)
-    np.testing.assert_allclose(direct, disk[0, 1], rtol=float(ulps(64, 1.0)))
+    direct = cell_flux(single, RULE, 0.0, cells, 45.0)
+    np.testing.assert_allclose(direct, disk[0, 1], rtol=float(ulps(256, 1.0)))
     np.testing.assert_allclose(
         last[0, 1],
-        LeinertZodi().photon_radiance(NODES, single.system.sky_frame, 90.0),
+        LeinertZodi().photon_radiance(RULE.nodes_nm, single.sky_frame, 90.0),
         rtol=float(ulps(256, 1.0)),
     )
+
+
+@vv.case("stellar-photometry", "code-verification")
+@pytest.mark.medium(
+    reason="reduce stellar and foreground tables and compile all three reads"
+)
+def test_tabulated_light():
+    """A narrow line between nodes must survive a piecewise linear response.
+
+    Simpson integration per knot interval is exact for the quadratic product.
+    """
+    knots = np.array([495.0, 510.0, 511.0, 512.0, 550.0, 605.0])
+    values = jnp.array([1.0, 1.0, 10.0, 1.0, 2.0, 1.0])
+    star = Star(
+        wavelengths_nm=knots,
+        times_d=jnp.zeros(1),
+        flux_density_jy=values[:, None],
+        interpolation_method="linear",
+    )
+    disk = AYOExozodi(inner_radius_AU=0.1)
+    base = place(orbit([True], 0.8), 120.0, -20.0, disk, PrecomputedZodi(knots, values))
+    sky = eqx.tree_at(lambda s: s.star, base, star)
+    rule = BandRule.from_band(RULE.band, order=2, breaks_nm=(550.0,))
+    grid = PixelGrid.regular((1, 1), 0.04, "arcsec")
+
+    def read(scene, rule):
+        return (
+            sources(scene, rule, 0.0, 0.0).flux,
+            cell_flux(scene, rule, 0.0, grid, 0.0)[:, 0, 0],
+            background(scene, rule, 0.0),
+        )
+
+    def response(x):
+        return 1 + jnp.abs(x - 550.0) / 55
+
+    x = np.sort(np.r_[knots, (knots[:-1] + knots[1:]) / 2])
+    weights = np.zeros_like(x)
+    for i, width in enumerate(np.diff(knots)):
+        weights[2 * i : 2 * i + 3] += width * np.array([1, 4, 1]) / 6
+    line = star.photon_flux_density(x, 0.0, dist_pc=10.0)
+    truth = (weights * response(x)) @ line
+    foreground = (weights * response(x)) @ np.interp(x, knots, values)
+    smooth, cells, _ = read(base, rule)
+    w = rule.weights_nm * response(rule.nodes_nm)
+    for flux, dust, zodi in (
+        read(sky, rule),
+        eqx.filter_jit(lambda s: read(s, rule))(sky),
+    ):
+        np.testing.assert_allclose(flux @ w, truth * smooth[:, 0] / 1e6, rtol=1e-12)
+        np.testing.assert_allclose(dust @ w, truth * cells[0] / 1e6, rtol=1e-12)
+        np.testing.assert_allclose(zodi @ w, foreground, rtol=1e-12)
+    with pytest.raises(ValueError, match="fixed BandRule"):
+        eqx.filter_jit(read)(sky, rule)

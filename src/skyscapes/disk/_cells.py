@@ -1,10 +1,11 @@
 """Integrals of disk radiance in detector coordinates."""
 
+from math import ceil
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 from hwoutils.constants import arcsec2rad
-from hwoutils.conversions import au_to_arcsec
 from numpy.polynomial.legendre import leggauss
 from optixstuff.grids import SkyOrientation
 
@@ -14,9 +15,9 @@ from .composite import CompositeDisk
 
 
 def _edge(x, y, dx, dy, radius):
-    """Flux of log(r/R) * (x,y)/r^2 outside the hole, along directed edges.
+    """Outside the hole, div(log(r/R) * (x, y) / r^2) = 1/r^2.
 
-    Its divergence is 1/r^2 outside and zero inside. In coordinates along
+    Inside the hole the field is zero. In coordinates along
     the edge the integral is h log(r/R) du / r^2, h the signed distance to
     its line. Integrate from the circle crossing to each endpoint. A sinh
     substitution resolves close approaches even on very large cells.
@@ -40,7 +41,7 @@ def _edge(x, y, dx, dy, radius):
     return h * scale * (primitive(along + length) - primitive(along))
 
 
-def integrate_disk(system, nodes, time_d, cells, roll_deg, inner_radius_AU):
+def integrate_disk(system, nodes, time_d, cells, roll_deg, star):
     """Sum disk components in photons/s/m^2/nm, sharing each cell boundary."""
     disk = system.disk
     if disk is None:
@@ -53,17 +54,14 @@ def integrate_disk(system, nodes, time_d, cells, roll_deg, inner_radius_AU):
                 time_d,
                 cells,
                 roll_deg,
-                inner_radius_AU,
+                star,
             )
             for component in disk.components
         )
 
     ny, nx = cells.shape
     if isinstance(disk, AYOExozodi):
-        limb = system.star.angular_diameter_arcsec(system.dist_pc) / 2
-        radius = limb
-        if inner_radius_AU is not None:
-            radius = jnp.maximum(limb, au_to_arcsec(inner_radius_AU, system.dist_pc))
+        radius = disk._edge_arcsec(star, system.dist_pc)
         radius = eqx.error_if(
             radius,
             ~jnp.isfinite(radius) | (radius <= 0),
@@ -76,49 +74,61 @@ def integrate_disk(system, nodes, time_d, cells, roll_deg, inner_radius_AU):
         vertical = _edge(x[:-1], y[:-1], b, d, radius)
         total = jnp.diff(vertical, axis=1) - jnp.diff(horizontal, axis=0)
         area = jnp.sign(a * d - b * c) * total * arcsec2rad**2
-        spectrum = system.photon_radiance_at(nodes, time_d, 1.0, 0.0)
-        return spectrum[:, None, None] * area
+        spectrum = disk._coefficient(nodes, time_d, star, system.dist_pc)
+        return disk.flux_scale * spectrum[:, None, None] * area
 
-    # Compare two tensor rules on each patch. Refine the largest absolute
-    # discrepancies so that faint wings cannot consume the whole budget.
-    # A fixed number of splits keeps the reverse pass and vmap rectangular.
     toward = SkyOrientation(roll_deg)
-    low, high = 4, 8
-    offsets, weights = [], []
-    for order in (low, high):
-        points, w = leggauss(order)
-        offsets.append(jnp.stack(jnp.meshgrid(points, points)).reshape(2, -1) / 2)
-        weights.append(jnp.outer(w, w).ravel() / 4)
-    delta = jnp.concatenate(offsets, axis=1)
-
-    def integrate(centers, side):
-        @jax.checkpoint
-        def read(center):
-            x, y = cells.pixel_to_unit(*(center[:, None] + side * delta))
-            east, north = toward.detector_to_sky(x, y)
-            values = system.photon_radiance_at(nodes, time_d, east, north)
-            coarse = values[:, : low**2] @ weights[0]
-            fine = values[:, low**2 :] @ weights[1]
-            return fine * side**2, jnp.max(jnp.abs(fine - coarse))
-
-        return jax.lax.map(read, centers, batch_size=min(32, len(centers)))
-
     count = ny * nx
-    budget = min(count, max(32, (count + 31) // 32))
     centers = jnp.indices(cells.shape, dtype=nodes.dtype)[::-1].reshape(2, -1).T
-    flux, error = integrate(centers, 1.0)
-    selected = jax.lax.top_k(error, budget)[1]
-    quarter = jnp.array([[-1, -1], [1, -1], [-1, 1], [1, 1]]) / 4
 
-    def split(_, carry):
-        total, parent, pixels, previous, side = carry
-        children = (parent[:, None, :] + quarter * side).reshape(-1, 2)
-        values, error = integrate(children, side / 2)
-        change = values.reshape(budget, 4, -1).sum(1) - previous
-        total = total.at[pixels].add(change)
-        keep = jax.lax.top_k(error, budget)[1]
-        return total, children[keep], pixels[keep // 4], values[keep], side / 2
+    def tensor(parts, order):
+        points, weights = leggauss(order)
+        bins = jnp.arange(parts)[:, None]
+        offsets = ((bins + (points + 1) / 2) / parts - 0.5).ravel()
+        w = jnp.tile(weights / (2 * parts), parts)
+        delta = jnp.stack(jnp.meshgrid(offsets, offsets)).reshape(2, -1)
+        return delta, jnp.outer(w, w).ravel()
 
-    initial = flux, centers[selected], selected, flux[selected], 1.0
-    flux, *_ = jax.lax.fori_loop(0, 5, split, initial)
+    def read(center, delta):
+        x, y = cells.pixel_to_unit(*(center[:, None] + delta))
+        east, north = toward.detector_to_sky(x, y)
+        return system.photon_radiance_at(nodes, time_d, east, north, star=star)
+
+    low, w3 = tensor(1, 3)
+    high, w4 = tensor(1, 4)
+    delta = jnp.concatenate((low, high), axis=1)
+
+    @jax.checkpoint
+    def compare(center):
+        values = read(center, delta)
+        coarse = values[:, :9] @ w3
+        flux = values[:, 9:] @ w4
+        return flux, jnp.max(jnp.abs(flux - coarse))
+
+    # Refine the worst eighth, with enough slots for a ring on a small grid.
+    # Keep a fixed fine grid within a call. A coarse field needs more
+    # subdivisions per cell to resolve the same angular structure.
+    parts = min(24, max(4, ceil(128 / max(nx, ny))))
+    fine, weights = tensor(parts, 4)
+    batch = max(1, 4096 // weights.size)
+
+    @jax.checkpoint
+    def refine(center):
+        return read(center, fine) @ weights
+
+    budget = max(128, (count + 7) // 8)
+    if count <= budget:
+        flux = jax.lax.map(refine, centers, batch_size=min(count, batch))
+    else:
+        flux, error = jax.lax.map(compare, centers, batch_size=64)
+        ranked, indices = jax.lax.top_k(error, budget + 1)
+        selected = indices[:-1]
+        refined = jax.lax.map(refine, centers[selected], batch_size=batch)
+        # At a tie with the first omitted cell the correction and its
+        # slope vanish. Above twice the cutoff use the full correction.
+        cut = ranked[-1]
+        width = jnp.maximum(cut, jnp.finfo(error.dtype).eps * jnp.max(jnp.abs(flux)))
+        t = jnp.clip((ranked[:-1] - cut) / jnp.where(width > 0, width, 1), 0, 1)
+        blend = t * t * (3 - 2 * t)
+        flux = flux.at[selected].add(blend[:, None] * (refined - flux[selected]))
     return flux.T.reshape(nodes.size, ny, nx) * cells.cell_area("sr")

@@ -1,19 +1,24 @@
 """Light at the telescope before throughput or band weights."""
 
+from dataclasses import replace
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 from hwoutils.constants import d2s
-from hwoutils.leaves import as_float_leaf, optional
+from hwoutils.leaves import is_concrete
 from hwoutils.precision import require_float64
 from jax import Array
 from numpy.polynomial.legendre import leggauss
 from optixstuff.grids import PixelGrid
-from orbix.system import SkyFrame
+from optixstuff.light import BandRule
+from optixstuff.spectral import Quadrature, Resolution, gauss_legendre_cells
 
+from ._tables import is_table
 from .disk._cells import integrate_disk
-from .scene import Scene as System
-from .scene._system_batch import _per_planet
+from .scene import Scene
+from .scene.star import _NodeStar
 
 
 class Sources(eqx.Module):
@@ -32,163 +37,138 @@ class Sources(eqx.Module):
     flux: Array
 
 
-class Scene(eqx.Module):
-    """A photometric system on its own epoch, optionally with a survey ID.
+def place(system: Scene, ra_deg, dec_deg, disk, local_zodi) -> Scene:
+    """Place one drawn system on the sky with its dust and local foreground.
 
-    Wrap a skyscapes.scene.Scene. Reads take one system, a vector of
-    wavelengths in nm, and scalar times in seconds from its epoch.
-    Map over stacked systems with jax.vmap. Field objects require an
-    observer and cannot be included in these observer-free reads.
-
-    An AYO disk needs a central hole because its projected inverse-square
-    law has infinite total flux at the origin. Supply its inner radius in
-    AU for a point star. For a resolved star the visible disk starts at
-    the larger of the stellar limb and the specified inner radius.
+    Map over hosts and worlds with explicit axes for shared spectral tables.
+    The key of the sky mapping identifies the host.
     """
-
-    system: System
-    star_id: Array | None = None
-    ayo_inner_radius_AU: Array | None = eqx.field(
-        default=None, converter=optional(as_float_leaf)
+    if system.batch_shape:
+        raise ValueError("Map place over individual systems")
+    frame = replace(system.sky_frame, ra_deg=ra_deg, dec_deg=dec_deg)
+    return eqx.tree_at(
+        lambda s: (s.dynamics.frame, s.disk, s.local_zodi),
+        system,
+        (frame, disk, local_zodi),
+        is_leaf=lambda x: x is None,
     )
 
-    def __check_init__(self):
-        """Reject light that cannot be located without an observer."""
-        if self.system.requires_observer:
-            raise ValueError("Field sources and galaxies need an observer")
 
-    @classmethod
-    def sample(
-        cls,
-        population,
-        key,
-        stars,
-        n_worlds,
-        *,
-        ra_deg,
-        dec_deg,
-        disk,
-        local_zodi,
-        ayo_inner_radius_AU=None,
-    ) -> "Scene":
-        """Draw planets and install the supplied dust and pointing on every host.
+def _resolve(scene, rule, times_s, tables, calibration=()):
+    """Build the one-band view and reuse cached knot operators on the host."""
+    if not isinstance(rule, BandRule):
+        raise TypeError("Supply a BandRule with nodes and weights in nm")
+    require_float64("Scene light", scene, rule, times_s)
+    if scene.requires_observer:
+        raise ValueError("Field sources and galaxies need an observer")
+    if scene.batch_shape or any(jnp.ndim(t) for t in times_s):
+        raise ValueError("Map over systems or times")
+    nodes, weights, band = rule.nodes_nm, rule.weights_nm, rule.band
+    if not tables:
+        return Quadrature((band,), nodes[None], weights[None]), Resolution()
+    if not is_concrete(rule):
+        raise ValueError("Close over a fixed BandRule for a tabulated spectrum")
 
-        Use an OccurrencePopulation and HostStars. The returned axes are
-        (world, host). Scalar dust leaves are shared, vectors have one value
-        per host. For tables supply both leading axes explicitly. Use None
-        for an absent component. The planet law and its host keys are unchanged.
-        """
-        systems = population.sample(key, stars, n_worlds, dust_free=True)
-        shape = systems.batch_shape
+    # A Gauss piece has equal first and last weights. Its weights sum to
+    # its width. Verify the entire piece before using its local polynomials.
+    x, w = np.asarray(nodes), np.asarray(weights)
+    edges = band.low_nm + np.cumsum(w)
+    edges[-1] = band.high_nm
+    tol = 32 * np.spacing(band.high_nm)
+    pieces = []
+    start, lo = 0, band.low_nm
+    while start < x.size:
+        for stop in range(start + 1, x.size + 1):
+            if w[stop - 1] != w[start] or w[start] <= 0:
+                continue
+            hi = edges[stop - 1]
+            points, mass = gauss_legendre_cells((lo, hi), stop - start)
+            if np.all(np.abs(points - x[start:stop]) <= tol) and np.all(
+                np.abs(mass - w[start:stop]) <= tol
+            ):
+                pieces.append((lo, hi, stop - start))
+                start, lo = stop, hi
+                break
+        else:
+            raise ValueError("A table needs Gauss pieces from BandRule.from_band")
 
-        def expand(x):
-            if jnp.ndim(x) < 2:
-                return jnp.broadcast_to(x, shape)
-            return jnp.broadcast_to(x, shape + x.shape[2:])
+    with jax.ensure_compile_time_eval():
+        quad = Quadrature((band,), nodes[None], weights[None], (pieces,))
+        rules = (quad, *(Quadrature.build((b,)) for b in calibration))
+        return quad, Resolution.build(rules, *tables)
 
-        def place(system, star_id, ra, dec, dust, zodi, radius):
-            frame = SkyFrame(system.dist_pc, system.epoch, ra, dec)
-            dynamics = eqx.tree_at(lambda d: d.frame, system.dynamics, frame)
-            placed = System(
-                system.star,
-                system.planets,
-                dynamics,
-                disk=dust,
-                local_zodi=zodi,
-                midplane_inc_deg=system.midplane_inc_deg,
-                midplane_position_angle_deg=system.midplane_position_angle_deg,
-                valid=system.valid,
-                body_index=system.body_index,
-            )
-            return cls(placed, star_id, radius)
 
-        sky = (stars.star_id, ra_deg, dec_deg, disk, local_zodi, ayo_inner_radius_AU)
-        return jax.vmap(jax.vmap(place))(systems, *jax.tree.map(expand, sky))
+def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
+    """Mean flux and band photon centroid over seconds from the scene epoch.
 
-    def _nodes(self, nodes_nm, *times_s):
-        nodes = as_float_leaf(nodes_nm)
-        require_float64("Scene light", self, nodes, times_s)
-        if self.system.batch_shape or any(jnp.ndim(t) for t in times_s):
-            raise ValueError("Use vmap over systems or times")
-        if nodes.ndim != 1 or not nodes.size:
-            raise ValueError("nodes_nm must be a nonempty vector")
-        return nodes
+    Five Gauss times share one orbital solve. A dark planet gets the plain
+    time mean. Zero duration gives an instantaneous read. Split the window
+    to resolve motion blur. For tables close over a fixed BandRule.from_band
+    so the host can integrate each spectrum against the response polynomial.
+    """
+    tables = tuple(r.table for r in scene.spectral_reads() if r.path != "local_zodi")
+    quad, resolution = _resolve(scene, rule, (start_s, stop_s), tables)
+    duration = eqx.error_if(
+        jnp.asarray(stop_s - start_s), stop_s < start_s, "Reversed source window"
+    )
+    points, weights = leggauss(5)
+    times = (start_s + duration * jnp.asarray((points + 1) / 2)) / d2s
+    mean = jnp.asarray(weights / 2)
+    eph = scene.ephemeris(times)
+    offsets = scene.positions(times, ephemeris=eph)
+    star, scale, planets = scene._node_star_and_planets(quad, resolution, times, eph)
+    flux = planets[0]
+    light = jnp.einsum("q,qkt->kt", rule.weights_nm, flux) * mean
+    total = light.sum(axis=-1, keepdims=True)
+    fraction = jnp.where(total == 0, mean, light / jnp.where(total == 0, 1, total))
+    center = jnp.einsum("akt,kt->ka", offsets, fraction)
+    diameter = scene.star.angular_diameter_arcsec(scene.dist_pc)
+    return Sources(
+        ("star", *(f"planet[{i}]" for i in range(scene.n_planets))),
+        jnp.concatenate((jnp.ones(1, bool), scene.valid)),
+        jnp.vstack((jnp.zeros(2), jnp.where(scene.valid[:, None], center, 0))),
+        jnp.concatenate(
+            (diameter[None], jnp.zeros_like(scene.valid, dtype=diameter.dtype))
+        ),
+        jnp.vstack((scale * (star[0] @ mean), (flux @ mean).T)),
+    )
 
-    def sources(self, nodes_nm, start_s, stop_s) -> Sources:
-        """Average each offset and spectrum over a uniform exposure.
 
-        Five Gauss points share one orbital solve. A zero duration is an
-        instantaneous read. These are separate time averages. Subdivide
-        the exposure if motion across the PSF matters.
-        """
-        nodes = self._nodes(nodes_nm, start_s, stop_s)
-        system = self.system
-        duration = eqx.error_if(
-            jnp.asarray(stop_s - start_s), stop_s < start_s, "Reversed source window"
+def cell_flux(
+    scene: Scene, rule: BandRule, time_s, cells: PixelGrid, roll_deg
+) -> Array:
+    """Integrate disk photons/s/m^2/nm on detector cells, shape (Q, ny, nx).
+
+    Roll is the angle of +y from north through east. East is left at zero
+    roll. For large surveys map with lax.map and reduce each cube in the body.
+    """
+    if cells.unit != "arcsec" or cells.orientation is not None:
+        raise ValueError("Use a detector grid in arcsec without a sky orientation")
+    star = scene.star
+    tables = (star,) if scene.disk is not None and is_table(star) else ()
+    bands = scene.calibration_bands() if tables else ()
+    quad, resolution = _resolve(scene, rule, (time_s, roll_deg), tables, bands)
+    time_d = time_s / d2s
+    if tables:
+        values = star._node_flux_density(
+            quad, resolution, time_d, dist_pc=scene.dist_pc
         )
-        points, weights = leggauss(5)
-        times = (start_s + duration * jnp.asarray((points + 1) / 2)) / d2s
-        mean = jnp.asarray(weights / 2)
-        star = system.star
-        stellar = jax.vmap(
-            lambda t: star.photon_flux_density(nodes, t, dist_pc=system.dist_pc)
-        )(times)
-        diameter = star.angular_diameter_arcsec(system.dist_pc)
-        valid = system.valid
-        # A final mask cannot undo NaN gradients from unused model parameters.
-        groups = []
-        start = 0
-        for planet in system.planets:
-            count = planet.n_planets
-            present = valid[start : start + count]
-
-            def fill(path, x, count=count, present=present):
-                if not count or not _per_planet(path, x, count):
-                    return x
-                mask = present.reshape((count,) + (1,) * (x.ndim - 1))
-                # Keep a physical row for parameters such as temperature.
-                first = x[jnp.argmax(present)]
-                fallback = jnp.where(jnp.isfinite(x), x, jnp.ones_like(x))
-                idle = jnp.where(present.any(), first, fallback)
-                return jnp.where(mask, x, jax.lax.stop_gradient(idle))
-
-            groups.append(jax.tree_util.tree_map_with_path(fill, planet))
-            start += count
-        system = eqx.tree_at(lambda s: s.planets, system, tuple(groups))
-        eph = system.ephemeris(times)
-        offsets = system.positions(times, ephemeris=eph)
-        planets = jax.vmap(
-            lambda w: system.planet_flux_densities(w, times, ephemeris=eph)
-        )(nodes)
-        return Sources(
-            ("star", *(f"planet[{i}]" for i in range(system.n_planets))),
-            jnp.concatenate((jnp.ones(1, bool), valid)),
-            jnp.vstack(
-                (jnp.zeros(2), jnp.where(valid[:, None], (offsets @ mean).T, 0))
-            ),
-            jnp.concatenate((diameter[None], jnp.zeros_like(valid, dtype=nodes.dtype))),
-            jnp.vstack(
-                (mean @ stellar, jnp.where(valid[:, None], (planets @ mean).T, 0))
-            ),
+        star = _NodeStar(
+            values[0, :, 0],
+            star.angular_diameter_arcsec(scene.dist_pc),
+            getattr(star, "luminosity_Lsun", None),
+            star.flux_scale,
+            scene._calibration(resolution, bands, scene.dist_pc),
+            bands,
         )
+    return integrate_disk(scene, rule.nodes_nm, time_d, cells, roll_deg, star)
 
-    def cell_flux(self, nodes_nm, time_s, cells: PixelGrid, roll_deg) -> Array:
-        """Integrate disk photons/s/m^2/nm on detector cells, shape (Q, ny, nx).
 
-        The grid is in arcsec. Roll is the angle of +y from north through
-        east, with east to the left at zero roll. Only the disk enters here.
-        """
-        nodes = self._nodes(nodes_nm, time_s, roll_deg)
-        if cells.unit != "arcsec" or cells.orientation is not None:
-            raise ValueError("Use a detector grid in arcsec without a sky orientation")
-        return integrate_disk(
-            self.system, nodes, time_s / d2s, cells, roll_deg, self.ayo_inner_radius_AU
-        )
-
-    def background(self, nodes_nm, time_s) -> Array:
-        """Return local zodiacal radiance (Q,) in photons/s/m^2/nm/sr."""
-        nodes = self._nodes(nodes_nm, time_s)
-        zodi = self.system.local_zodi
-        if zodi is None:
-            return jnp.zeros_like(nodes)
-        return zodi.photon_radiance(nodes, self.system.sky_frame, time_s / d2s)
+def background(scene: Scene, rule: BandRule, time_s) -> Array:
+    """Local zodiacal radiance (Q,) in photons/s/m^2/nm/sr at the given date."""
+    zodi = scene.local_zodi
+    tables = (zodi,) if is_table(zodi) else ()
+    quad, resolution = _resolve(scene, rule, (time_s,), tables)
+    if zodi is None:
+        return jnp.zeros_like(rule.nodes_nm)
+    return zodi.node_radiance(quad, resolution, scene.sky_frame, time_s / d2s)[0]

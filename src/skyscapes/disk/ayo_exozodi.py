@@ -5,13 +5,12 @@ from __future__ import annotations
 import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.constants import AB_ZERO_POINT_JY
-from hwoutils.conversions import arcsec_to_au, jy_to_photons_per_nm_per_m2
-from hwoutils.leaves import as_float_leaf
+from hwoutils.constants import arcsec2rad
+from hwoutils.conversions import arcsec_to_au, au_to_arcsec
+from hwoutils.leaves import as_float_leaf, is_concrete, optional
 from hwoutils.precision import like
 from jaxtyping import Array
 from zodi.exozodi import MAG_1ZODI_V_ARCSEC2, exozodi_flux_ratio_v
-from zodi.units import intensity_from_ab_mag_arcsec2, power_to_photon_intensity
 
 from .._dtype import _working_dtype
 from .base import AbstractDisk
@@ -34,8 +33,8 @@ class AYOExozodi(AbstractDisk):
     V this is Eq. C4 with ``F0V * 10**(-0.4 * MV)`` replaced by the star's
     own flux, and at other wavelengths the exozodi colour follows the star
     (the grey-scatterer assumption of the ETC calibration task group). The
-    flux enters through the star's absolute AB magnitude at lambda, passed
-    to ``zodi.exozodi.exozodi_flux_ratio_v``. A star with a flat AB spectrum
+    flux multiplies the zero-magnitude response from
+    ``zodi.exozodi.exozodi_flux_ratio_v``. A star with a flat AB spectrum
     and absolute magnitude 4.83 (a solar twin in this convention) gives one
     zodi of exactly x AB mag arcsec^-2 at 1 AU: x is an AB surface brightness
     at the observing wavelength, and MV_sun = 4.83 is applied in that AB
@@ -49,13 +48,14 @@ class AYOExozodi(AbstractDisk):
     ``dist_pc * hypot(east, north)`` from the star, not the orbital radius, so
     the disk is face-on symmetric and ignores time (beyond the star's own
     variation), the scene midplane angles and the stellar luminosity. The
-    scalar law is singular at zero separation: sample it away from the star
-    pixel.
+    visible disk begins at the larger of the stellar limb and the specified
+    inner radius. A point star needs an explicit radius for a finite integral.
 
     Attributes:
         level_zodis: Exozodi level, in zodis.
         surface_brightness_mag_arcsec2: Surface brightness of one zodi at
             the EEID of a solar twin, in mag arcsec^-2.
+        inner_radius_AU: Positive inner radius in AU, or None for the limb.
         flux_scale: Dimensionless factor on the radiance, default one; see
             :class:`~skyscapes.disk.AbstractDisk`.
     """
@@ -65,6 +65,37 @@ class AYOExozodi(AbstractDisk):
         default=MAG_1ZODI_V_ARCSEC2, converter=as_float_leaf
     )
     flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
+    inner_radius_AU: Array | None = eqx.field(
+        default=None, converter=optional(as_float_leaf), kw_only=True
+    )
+
+    def __check_init__(self):
+        """Require a physical edge when supplied."""
+        radius = self.inner_radius_AU
+        if radius is not None and is_concrete(radius):
+            value = np.asarray(radius)
+            if not np.all(np.isfinite(value) & (value > 0)):
+                raise ValueError("inner_radius_AU must be finite and positive")
+
+    def _edge_arcsec(self, star, dist_pc):
+        """The visible edge includes occultation by the stellar disk."""
+        limb = star.angular_diameter_arcsec(dist_pc) / 2
+        if self.inner_radius_AU is None:
+            return limb
+        return jnp.maximum(limb, au_to_arcsec(self.inner_radius_AU, dist_pc))
+
+    def _coefficient(self, wave, time_d, star, dist_pc):
+        """Unmasked radiance times squared separation in arcsec, before scaling."""
+        host = star.photon_flux_density(wave, time_d, dist_pc=dist_pc)
+        # Factor out the host flux at 10 pc. Effective spectral values can
+        # vanish or be signed, so do not take their logarithm.
+        ratio = exozodi_flux_ratio_v(
+            like(self.level_zodis, wave),
+            like(0.0, wave),
+            arcsec_to_au(1.0, like(dist_pc, wave)),
+            mag_1zodi=like(self.surface_brightness_mag_arcsec2, wave),
+        )
+        return host * (like(dist_pc, wave) / 10.0) ** 2 * ratio / arcsec2rad**2
 
     def spectral_breaks_nm(self) -> np.ndarray:
         """The analytic law has no wavelength breaks of its own.
@@ -104,26 +135,8 @@ class AYOExozodi(AbstractDisk):
         wave = jnp.asarray(wavelength_nm, dtype=dtype)
         east = jnp.asarray(east_arcsec, dtype=dtype)
         north = jnp.asarray(north_arcsec, dtype=dtype)
-        separation = jnp.hypot(east, north)
-        host = star.photon_flux_density(wave, time_d, dist_pc=dist_pc)
-        host = (
-            jnp.asarray(host, dtype=dtype) * (jnp.asarray(dist_pc, dtype) / 10.0) ** 2
-        )
-        trailing = (1,) * separation.ndim
-        wave = wave.reshape(wave.shape + trailing)
-        host = host.reshape(host.shape + trailing)
-        zero_flux = jy_to_photons_per_nm_per_m2(like(AB_ZERO_POINT_JY, wave), wave)
-        abs_mag = -2.5 * jnp.log10(host / zero_flux)
-        magnitude = self.surface_brightness_mag_arcsec2
-        if hasattr(magnitude, "dtype"):
-            magnitude = like(magnitude, wave)
-        # The zodi law evaluates a plain host magnitude's attenuation before
-        # multiplying by device arrays. Preserve that host calculation.
-        ratio = exozodi_flux_ratio_v(
-            like(self.level_zodis, wave),
-            abs_mag,
-            arcsec_to_au(separation, like(dist_pc, wave)),
-            mag_1zodi=magnitude,
-        )
-        intensity = intensity_from_ab_mag_arcsec2(like(0.0, wave), wave) * ratio
-        return power_to_photon_intensity(intensity, wave) / 1000.0
+        r2 = east**2 + north**2
+        visible = r2 >= self._edge_arcsec(star, dist_pc) ** 2
+        coeff = self._coefficient(wave, time_d, star, dist_pc)
+        value = coeff.reshape(wave.shape + (1,) * r2.ndim) / jnp.where(visible, r2, 1)
+        return jnp.where(visible, value, 0)
