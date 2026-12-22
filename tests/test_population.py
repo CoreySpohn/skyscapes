@@ -11,22 +11,28 @@ import priorities
 import pytest
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
+from optixstuff.light import BandRule
+from optixstuff.spectral import Band
 
 import skyscapes
+from skyscapes.light import place, sources
 from skyscapes.population import (
     HostStars,
     OccurrencePopulation,
     PopulationConfig,
+    _stability,
+    _tables,
     draw_population,
     earth_like,
     load_occurrence_table,
     load_planet_types,
     mass_to_radius,
+    occurrence_table_from_grid,
     radius_to_mass,
     sky_elements,
 )
 from skyscapes.scene import FlatStar
-from tools import build_albedo_table
+from tools import build_albedo_table, build_free_places
 
 N_STARS = 8
 LUMINOSITY = jnp.linspace(0.3, 1.4, N_STARS)
@@ -110,21 +116,26 @@ def test_grid_holds_the_published_earth_like_planets(tables, published_earth_lik
 DRAWN = 40_000
 
 
-@pytest.fixture(scope="module")
-def drawn(population):
+STAR_MASS = np.array([0.5, 1.0, 1.4])
+
+
+@pytest.fixture(scope="module", params=[False, True], ids=["on their own", "stable"])
+def drawn(population, request):
     """Planets of 40,000 stars of each of 0.5, 1.0 and 1.4 solar masses.
 
-    Scaled separations [AU], masses, radii and which slots hold a planet, with
-    shape (stellar mass, star, slot).
+    The way they were drawn; then scaled separations [AU], masses, radii and
+    which slots hold a planet, with shape (stellar mass, star, slot).
     """
-    mass = jnp.repeat(jnp.array([0.5, 1.0, 1.4]), DRAWN)
+    mass = jnp.repeat(jnp.asarray(STAR_MASS), DRAWN)
     stars = _stars(mass, mass**4)
 
     @eqx.filter_jit
     def draw(population, key):
+        cumulative = population._cumulative_rates()
+
         def one(star):
             marks, valid, crowded = population._draw_star(
-                jax.random.fold_in(key, star.star_id), star
+                jax.random.fold_in(key, star.star_id), star, cumulative, request.param
             )
             a_scaled = marks["a_AU"] / jnp.sqrt(star.luminosity_Lsun)
             return (a_scaled, marks["mass"], marks["radius"], valid), crowded
@@ -133,25 +144,40 @@ def drawn(population):
 
     planets, crowded = draw(population, jax.random.key(0))
     assert not crowded.any()
-    return tuple(np.asarray(x).reshape(3, DRAWN, -1) for x in planets)
+    return request.param, *(np.asarray(x).reshape(3, DRAWN, -1) for x in planets)
 
 
 def test_draws_have_the_published_rates(population, drawn, published_earth_like):
     """Fails if a draw loses planets: a removal of close pairs leaves 0.187.
 
-    The counts allow four standard errors: 0.010 for the 0.245 Earth-like
-    planets of a star, and 0.066 for all 11.006.
+    The counts of each stellar mass allow four standard errors: 0.010 for the
+    0.245 Earth-like planets of a star, and 0.066 or less for all 11.006, with
+    another 0.5 percent for the table that stable systems are drawn with. Planets
+    on their own are Poisson: their variance is their mean. In stable systems no
+    two planets are too close, and their number varies less.
     """
-    a, _, radius, valid = drawn
+    stable, a, mass, radius, valid = drawn
     planets = valid.sum(axis=-1)
     earths = (valid & np.asarray(earth_like(a, radius, 1.0))).sum(axis=-1)
     total = float(population.occurrence.rate.sum())
     for i in range(3):
         noise = np.sqrt(published_earth_like / DRAWN)
         assert abs(earths[i].mean() - published_earth_like) < 4 * noise
-        assert abs(planets[i].mean() - total) < 4 * np.sqrt(total / DRAWN)
+        allowed = 4 * planets[i].std() / np.sqrt(DRAWN) + 0.005 * total * stable
+        assert abs(planets[i].mean() - total) < allowed
         spread = np.sqrt(2 / DRAWN + 1 / (total * DRAWN))
-        assert abs(planets[i].var() / total - 1) < 4 * spread
+        if stable:
+            assert planets[i].var() < 0.7 * total
+        else:
+            assert abs(planets[i].var() / total - 1) < 4 * spread
+    too_close = 0
+    for step in range(1, planets.max()):
+        a_in, a_out = a[..., :-step], a[..., step:]
+        pair_mass = (mass[..., :-step] + mass[..., step:]) / 332946.0
+        hill = np.cbrt(pair_mass / (3 * STAR_MASS[:, None, None])) * (a_in + a_out) / 2
+        both = valid[..., :-step] & valid[..., step:]
+        too_close += (both & (np.abs(a_out - a_in) < 6 * hill)).sum()
+    assert too_close == 0 if stable else too_close > 0
 
 
 def test_scatter_leaves_what_was_published(drawn, published_by_radius):
@@ -161,32 +187,137 @@ def test_scatter_leaves_what_was_published(drawn, published_by_radius):
     Inside 0.3 AU they fall by a factor of 5 at 3.4 Earth radii, so a scatter in
     radius of 15 percent would double the planets just above. No planet is
     smaller than the smallest in the file. Counts of the 120,000 stars allow four
-    standard errors and 1 percent for the cells of the grid. From 7.5 Earth radii
-    the grid also holds giants of small radius, up to 4 percent, so the boxes end
+    standard errors and 1 percent for the cells of the grid, and another 1 percent
+    for the table that stable systems are drawn with. From 7.5 Earth radii the
+    grid also holds giants of small radius, up to 4 percent, so the boxes end
     there. Above 150 Earth masses all planets are named by their mass, and the
     scatter of their radii about the mean is 7.37 percent.
     """
-    a, mass, radius, valid = (x.ravel() for x in drawn)
-    a, mass, radius = a[valid], mass[valid], radius[valid]
+    stable, *planets, valid = drawn
+    a, mass, radius = (x[valid] for x in planets)
     stars = 3 * DRAWN
+
+    def allowed(expected):
+        return 4 * np.sqrt(expected) + 0.01 * (1 + stable) * expected
+
     assert radius.min() > 0.4982
     for a_range in ((0.06, 0.3), (0.3, 3.0), (3.0, 28.0)):
         for r_range in ((0.5, 1.4), (1.4, 3.0), (3.5, 4.5), (4.5, 7.5)):
             inside = (a >= a_range[0]) & (a < a_range[1])
             inside &= (radius >= r_range[0]) & (radius < r_range[1])
             expected = published_by_radius(a_range, r_range) * stars
-            allowed = 4 * np.sqrt(expected) + 0.01 * expected
-            assert abs(inside.sum() - expected) < allowed, (a_range, r_range)
+            off = abs(inside.sum() - expected)
+            assert off < allowed(expected), (a_range, r_range)
     occ, _, _, m_low, m_high = _published("NominalOcc_Mass.csv.gz")
     heavy = np.sqrt(m_low * m_high) > 300
     expected = occ[heavy].sum() * stars
-    allowed = 4 * np.sqrt(expected) + 0.01 * expected
-    assert abs((mass > m_low[heavy].min()).sum() - expected) < allowed
+    assert abs((mass > m_low[heavy].min()).sum() - expected) < allowed(expected)
     giant = mass > 150
     scatter = np.log(radius[giant] / np.asarray(mass_to_radius(mass[giant])))
     assert scatter.std() == pytest.approx(
         np.log(1.0737), rel=4 / np.sqrt(2 * giant.sum())
     )
+
+
+def test_a_drawn_system_can_be_placed(population):
+    """Fails if a system drawn either way keeps planets too close or has no light.
+
+    The reads go through the scene: a stable system has only planets that
+    stand, and each planet drawn on its own is there with its light, standing or
+    not. Eight stars of 0.5 to 2 solar masses hold about 88 planets.
+    """
+    mass = jnp.linspace(0.5, 2.0, 8)
+    stars = _stars(mass, mass**3.5)
+    rule = BandRule.from_band(Band(500.0, 600.0), order=2)
+
+    @eqx.filter_jit
+    def draw(population, stable):
+        systems = population.sample(
+            jax.random.key(0), stars, 1, stable=stable, dust_free=True
+        )
+        systems = jax.tree.map(lambda x: x[0], systems)
+
+        def read(system):
+            placed = place(system, 120.0, -20.0, None, None)
+            return placed.ra_deg, sources(placed, rule, 0.0, 0.0)
+
+        ra_deg, light = jax.vmap(read)(systems)
+        return systems.valid, population.hill_stable(systems, stars), ra_deg, light
+
+    for stable in (False, True):
+        valid, stands, ra_deg, light = draw(population, stable)
+        assert valid.sum() > 50
+        assert (valid & ~stands).any() != stable
+        np.testing.assert_array_equal(ra_deg, 120.0)
+        np.testing.assert_array_equal(light.present[:, 1:], valid)
+        np.testing.assert_array_equal((light.flux[:, 1:] > 0).all(axis=-1), valid)
+
+
+def test_stable_systems_that_cannot_be_drawn_are_refused(population, monkeypatch):
+    """Fails if the table is used for a star, rates or a distance it does not hold.
+
+    Around a star of 0.3 solar masses no place is free for the lightest planets.
+    The refusals come out of a compiled function, and the star is named by its
+    place in the list. Planets on their own can be drawn for all of these.
+    """
+
+    def valid(population, stars, stable):
+        return population.sample(
+            jax.random.key(0), stars, 1, stable=stable, dust_free=True
+        ).valid
+
+    draw = eqx.filter_jit(valid)
+    stars = _stars(jnp.array([1.0, 1.4, 0.3, 0.1]), jnp.ones(4))
+    good = _stars(jnp.ones(4), jnp.ones(4))
+    fewer = eqx.tree_at(
+        lambda p: p.occurrence.rate, population, 0.99 * population.occurrence.rate
+    )
+    closer = eqx.tree_at(
+        lambda p: p.config.mutual_hill_min, population, jnp.asarray(5.0)
+    )
+    for process, hosts, message in (
+        (population, stars, r"Star 2 \(counted from 0\) has a mass outside 0.5 to 2"),
+        (fewer, good, "for the rates of load_occurrence_table"),
+        (closer, good, "mutual_hill_min = 6 only"),
+    ):
+        with pytest.raises(eqx.EquinoxRuntimeError, match=message):
+            draw(process, hosts, True)
+        assert draw(process, hosts, False).any()
+    one_cell = occurrence_table_from_grid([[1.0]], [1.0, 2.0], [1.0, 2.0], [[0]])
+    small = eqx.tree_at(lambda p: p.occurrence, population, one_cell)
+    with pytest.raises(ValueError, match="for the rates of load_occurrence_table"):
+        draw(small, good, True)
+    monkeypatch.setattr(_tables, "_CK_SCATTER_TERRAN", 1.05)
+    with pytest.raises(ValueError, match="made with another scatter"):
+        _stability._free_places.__wrapped__()
+
+
+def test_a_short_sweep_gives_the_table():
+    """Fails if the table was made by another rule than the one in use.
+
+    2,000 stars give each chance F with an error of sqrt(F (1 - F) / 2000). Five
+    of these and 0.01, for the steps of the interpolation, cover all 3,131
+    values, whose neighbors are read off the same stars.
+    """
+    a_scaled, mass, chance = build_free_places.sweep(
+        0.85, np.random.default_rng(1), stars=2000
+    )
+    table = _stability._free_places()
+    np.testing.assert_allclose(a_scaled, table.a_scaled_AU, rtol=1e-12)
+    np.testing.assert_allclose(mass, table.mass_Mearth, rtol=1e-12)
+    row = int(np.argmin(np.abs(table.star_mass_Msun - 0.85)))
+    known = table.chance[row].astype(float)
+    error = np.sqrt(known * (1 - known) / 2000)
+    assert np.all(np.abs(chance - known) < 5 * error + 0.01)
+
+
+@pytest.mark.slow(reason="one row of the table takes 100,000 stars, half a minute")
+def test_the_tool_gives_the_table_back():
+    """Fails if a row of the table cannot be made again, bit for bit, from its seed."""
+    table = _stability._free_places()
+    rng = np.random.default_rng([build_free_places.SEED, 7])
+    _, _, chance = build_free_places.sweep(build_free_places.STAR_MASS_MSUN[7], rng)
+    np.testing.assert_array_equal(chance.astype(np.float16), table.chance[7])
 
 
 @pytest.fixture(scope="module")

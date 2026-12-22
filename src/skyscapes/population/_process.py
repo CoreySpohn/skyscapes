@@ -28,7 +28,15 @@ from ._draw import (
     _unit_uniform,
     earth_like,
 )
-from ._stability import _MASS_RATIO, _standing
+from ._stability import (
+    _MASS_RATIO,
+    _chance_at,
+    _chance_at_star,
+    _check_made_for,
+    _most_candidates,
+    _standing,
+    _star_mass_range,
+)
 from ._tables import (
     OccurrenceTable,
     PlanetTypes,
@@ -266,57 +274,50 @@ class OccurrencePopulation(eqx.Module):
         """
         return jnp.log(self.rate(stars))
 
-    def _marks(self, key, n, luminosity, cumulative):
-        """Return n independent classical marks and type indices for one host."""
-        keys = jax.random.split(key, 8)
-        cell = jnp.minimum(
-            jnp.searchsorted(
-                cumulative,
-                _unit_uniform(keys[0], (n,), cumulative) * cumulative[-1],
-                side="right",
-            ),
-            cumulative.size - 1,
-        )
-        ia, im = (
-            cell // self.occurrence.rate.shape[1],
-            cell % self.occurrence.rate.shape[1],
-        )
+    def _cumulative_rates(self):
+        """Running sum of the planets per star over all cells; the last is the total."""
+        return jnp.cumsum(self._rates().ravel())
+
+    def _draw_places(self, key, n, cumulative):
+        """Draw scaled separations [AU], masses and radii of n planets on their own."""
+        cell_key, a_key, mass_key, scatter_key = jax.random.split(key, 4)
+        u = _unit_uniform(cell_key, (n,), cumulative) * cumulative[-1]
+        cell = jnp.searchsorted(cumulative, u, side="right")
+        # Without any rate every draw falls into the last cell, and none is used.
+        cell = jnp.minimum(cell, cumulative.size - 1)
+        ia, im = jnp.divmod(cell, self.occurrence.rate.shape[1])
         a_edges, m_edges = self.occurrence.a_edges_AU, self.occurrence.mass_edges_Mearth
-        a_scaled = priorities.LogUniform(a_edges[ia], a_edges[ia + 1]).sample(keys[1])
-        nominal_mass = priorities.LogUniform(m_edges[im], m_edges[im + 1]).sample(
-            keys[2]
-        )
-        mass, radius = _scattered(
-            nominal_mass, jax.random.normal(keys[7], (n,), cumulative.dtype)
-        )
+        a_scaled = priorities.LogUniform(a_edges[ia], a_edges[ia + 1]).sample(a_key)
+        named = priorities.LogUniform(m_edges[im], m_edges[im + 1]).sample(mass_key)
+        z = jax.random.normal(scatter_key, (n,), cumulative.dtype)
+        return a_scaled, *_scattered(named, z)
+
+    def _draw_marks(self, key, places, luminosity):
+        """Draw the other marks of planets at these places: orbits and types."""
+        a_scaled, mass, radius = places
+        shape = a_scaled.shape
+        angle_key, ecc_key, inc_key, type_key = jax.random.split(key, 4)
         node, peri, anomaly = (
-            _draw_angle(k, (n,), cumulative) for k in jax.random.split(keys[3], 3)
+            _draw_angle(k, shape, a_scaled) for k in jax.random.split(angle_key, 3)
         )
         ecc = self.config.eccentricity
-        e = (
-            jnp.zeros(n, dtype=cumulative.dtype)
-            if ecc is None
-            else ecc.sample(keys[4], (n,))
-        )
-        inc = _draw_inclination(keys[5], (n,), cumulative)
-        types = _sample_types(
-            keys[6],
-            self.types,
-            self.config,
-            a_scaled,
-            radius,
-            jnp.ones(n, bool),
-        )
         return dict(
             a_AU=a_scaled * jnp.sqrt(luminosity),
             mass=mass,
             radius=radius,
-            e=e,
-            i_rad=inc,
+            e=jnp.zeros_like(a_scaled) if ecc is None else ecc.sample(ecc_key, shape),
+            i_rad=_draw_inclination(inc_key, shape, a_scaled),
             W_rad=node,
             w_rad=peri,
             M0_rad=anomaly,
-            type_index=types,
+            type_index=_sample_types(
+                type_key,
+                self.types,
+                self.config,
+                a_scaled,
+                radius,
+                jnp.ones(shape, bool),
+            ),
         )
 
     def _system(self, marks, valid, star, mass_msun, dist_pc, mid_inc=0.0, mid_pa=0.0):
@@ -405,31 +406,38 @@ class OccurrencePopulation(eqx.Module):
             midplane_position_angle_deg=(90.0 + like(mid_pa, mass)) % like(360.0, mass),
         )
 
-    def _draw_star(self, key, star):
+    def _draw_star(self, key, star, cumulative, stable):
         """Draw the marks of one star's planets, inner first.
 
-        Returns the marks and which slots hold a planet, and whether the slots
-        ran out. A star with more planets than slots has to be refused.
+        Returns the marks, which slots hold a planet, and whether the slots ran
+        out. A star with more planets than slots has to be refused.
         """
         slots = self.config.max_planets
-        count_key, mark_key = jax.random.split(key)
-        rates = self._rates()
-        total = rates.sum()
-        # Without any rate there are no planets; unused marks still need cells.
-        weights = jnp.where(total > 0, rates, jnp.ones_like(rates))
+        count_key, place_key, keep_key, mark_key = jax.random.split(key, 4)
+        total, n = cumulative[-1], slots
+        if stable:
+            # Draw at the rate over the least chance F, then keep with least / F.
+            chance = _chance_at_star(star.mass_Msun)
+            total, n = total / chance.min(), _most_candidates()
         count = jax.random.poisson(count_key, total)
-        marks = self._marks(
-            mark_key, slots, star.luminosity_Lsun, jnp.cumsum(weights.ravel())
-        )
-        valid = jnp.arange(slots) < count
-        a_AU = marks["a_AU"]
-        order = jnp.argsort(jnp.where(valid, a_AU, like(jnp.inf, a_AU)), stable=True)
-        return jax.tree.map(lambda x: x[order], marks), valid, count > slots
+        places = self._draw_places(place_key, n, cumulative)
+        a_scaled, mass, _ = places
+        there = jnp.arange(n) < count
+        if stable:
+            u = _unit_uniform(keep_key, (n,), chance)
+            there &= u * _chance_at(chance, a_scaled, mass) < chance.min()
+            hill_min = self.config.mutual_hill_min
+            there = _standing(a_scaled, mass, there, star.mass_Msun, hill_min)
+        crowded = (count > n) | (jnp.sum(there) > slots)
+        order = jnp.argsort(jnp.where(there, a_scaled, like(jnp.inf, a_scaled)))[:slots]
+        places = tuple(x[order] for x in places)
+        marks = self._draw_marks(mark_key, places, star.luminosity_Lsun)
+        return marks, there[order], crowded
 
-    def _sample_star(self, key, star):
+    def _sample_star(self, key, star, cumulative, stable):
         """Draw the planets of one star and put them around a common midplane."""
         draw_key, plane_key, tilt_key = jax.random.split(key, 3)
-        marks, valid, crowded = self._draw_star(draw_key, star)
+        marks, valid, crowded = self._draw_star(draw_key, star, cumulative, stable)
         k_inc, k_pa = jax.random.split(plane_key)
         mid_inc = _draw_inclination(k_inc, (), star.mass_Msun)
         mid_pa = _draw_angle(k_pa, (), star.mass_Msun)
@@ -464,12 +472,24 @@ class OccurrencePopulation(eqx.Module):
     def sample(self, key, stars, n_worlds, *, stable: bool, dust_free: bool):
         """Draw the planets of every star in n_worlds independent worlds.
 
-        With stable=False every planet is drawn on its own and nothing is
-        removed. The number of planets of a star is Poisson with mean
-        :meth:`rate`, and :meth:`log_prob` is the density of these draws.
-        Some systems then hold planets that are too close to each other:
-        :meth:`hill_stable` marks them. A yield counts them, because the rates
-        are those of planets that exist.
+        Both ways give the published rates for every separation, mass, radius,
+        orbit and type. The caller says which one.
+
+        stable=False draws every planet on its own and removes none. The number
+        of planets of a star is Poisson with mean :meth:`rate`, and
+        :meth:`log_prob` is the density of these draws. Most systems then hold
+        planets that are too close to each other: :meth:`hill_stable` marks them.
+        A yield counts them, because the rates are those of planets that exist.
+
+        stable=True draws systems in which every planet keeps its distance. They
+        are for a study that needs several planets of one star at once. More
+        planets are drawn where fewer places are free, and those that find no
+        place go, from the heaviest to the lightest. The number of planets of a
+        star then varies less than a Poisson number, with half its variance.
+        These draws have no density here. They exist for the rates of
+        :func:`load_occurrence_table`, for 6 mutual Hill radii, and for stars of
+        0.5 to 2 solar masses. Around lighter stars there is no room for all the
+        planets that the rates demand.
 
         The key of a star is fold_in(fold_in(key, world), star_id), so
         selecting or reordering stars, or asking for more worlds, leaves the
@@ -480,8 +500,8 @@ class OccurrencePopulation(eqx.Module):
             key: A JAX PRNG key.
             stars: ``HostStars`` of length S.
             n_worlds: Number of independent worlds, a static integer.
-            stable: False for planets on their own. True, for systems whose
-                planets all keep their distance, is not available yet.
+            stable: False for planets on their own, True for systems whose
+                planets all keep their distance; static.
             dust_free: Pass the static value True to accept scenes without a
                 disk, local zodi, sky coordinates or a stored host ID.
 
@@ -491,30 +511,39 @@ class OccurrencePopulation(eqx.Module):
 
         Raises:
             EquinoxRuntimeError: If a star has more planets than
-                ``config.max_planets``. The message names the star by its
-                place in ``stars``.
+                ``config.max_planets``. With stable=True also if a star is too
+                light or too heavy, or for other rates or another distance. The
+                message names a star by its place in ``stars``.
         """
         _require_dust_free(dust_free)
         if stable:
-            raise NotImplementedError(
-                "Stable systems are not drawn yet. Draw with stable=False and "
-                "read hill_stable."
+            hill_min = self.config.mutual_hill_min
+            mass = _check_made_for(stars.mass_Msun, self.occurrence, hill_min)
+            low, high = _star_mass_range()
+            mass = _refuse_stars(
+                mass,
+                ~((mass >= low) & (mass <= high)),
+                f"has a mass outside {low:g} to {high:g} solar masses, where stable "
+                "systems can be drawn. Around lighter stars there is no room for "
+                "all planets of the published rates. stable=False works for every "
+                "star.",
             )
+            stars = eqx.tree_at(lambda s: s.mass_Msun, stars, mass)
+        cumulative = self._cumulative_rates()
 
         def world(w):
             world_key = jax.random.fold_in(key, w)
-            return jax.lax.map(
-                lambda host: self._sample_star(
-                    jax.random.fold_in(world_key, host.star_id), host
-                ),
-                stars,
-            )
+
+            def one(star):
+                star_key = jax.random.fold_in(world_key, star.star_id)
+                return self._sample_star(star_key, star, cumulative, stable)
+
+            return jax.lax.map(one, stars)
 
         systems, crowded = jax.lax.map(world, jnp.arange(n_worlds))
-        crowded = jnp.any(crowded, axis=0)
         valid = _refuse_stars(
             systems.valid,
-            crowded,
+            jnp.any(crowded, axis=0),
             f"has more planets than max_planets = {self.config.max_planets} slots. "
             "Draw again with more slots.",
         )
@@ -542,13 +571,15 @@ class OccurrencePopulation(eqx.Module):
         _require_dust_free(dust_free)
         if star.star_id.shape != (1,):
             raise ValueError("mark_sample requires HostStars of length one")
-        cumulative = jnp.cumsum(self._rates().ravel())
+        cumulative = self._cumulative_rates()
         cumulative = eqx.error_if(
             cumulative,
             cumulative[-1] <= 0,
             "mark_sample requires a positive total rate",
         )
-        marks = self._marks(key, n, star.luminosity_Lsun[0], cumulative)
+        place_key, mark_key = jax.random.split(key)
+        places = self._draw_places(place_key, n, cumulative)
+        marks = self._draw_marks(mark_key, places, star.luminosity_Lsun[0])
         host = jax.tree.map(lambda x: x[0], star.star)
         return jax.vmap(
             lambda row: self._system(
@@ -805,7 +836,9 @@ class OccurrencePopulation(eqx.Module):
         The sum of :meth:`log_intensity` over the planets, less :meth:`rate`.
         It is the exact density of ``sample(..., stable=False)``, for planets
         in any order. A factor on all rates that maximizes it over many stars
-        is the number of planets over the number expected.
+        is the number of planets over the number expected. Systems drawn with
+        stable=True have another density, which is not known here. For their
+        single planets :meth:`log_intensity` holds.
 
         Args:
             system: Scene or batched scene of capacity K.
@@ -870,7 +903,7 @@ class OccurrencePopulation(eqx.Module):
         def one(scene, star_mass):
             a_AU, mass, bound = _bound_orbits(scene)
             hill_min = self.config.mutual_hill_min
-            return _standing(jnp.log(a_AU), mass, bound, star_mass, hill_min)
+            return _standing(a_AU, mass, bound, star_mass, hill_min)
 
         return _per_system(one, system, stars.mass_Msun)
 
