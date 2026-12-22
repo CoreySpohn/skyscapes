@@ -66,7 +66,8 @@ class PopulationConfig(eqx.Module):
         earth_candidate_probability: Probability that a planet inside the exoEarth
             candidate box is an exoEarth-candidate type.
         mutual_hill_min: Smallest allowed separation in mutual Hill radii.
-        max_planets: Planet slots per star.
+        max_planets: Planet slots per star. At the published rates a star has
+            more than the default with a chance of 3e-12.
         max_iterations: Refill passes before the draw stops.
         max_stalled: Passes without a gain in stable planets before it stops.
     """
@@ -77,7 +78,7 @@ class PopulationConfig(eqx.Module):
     )
     earth_candidate_probability: Array = eqx.field(default=1.0, converter=as_float_leaf)
     mutual_hill_min: Array = eqx.field(default=6.0, converter=as_float_leaf)
-    max_planets: int = eqx.field(static=True, default=30)
+    max_planets: int = eqx.field(static=True, default=40)
     max_iterations: int = eqx.field(static=True, default=200)
     max_stalled: int = eqx.field(static=True, default=50)
 

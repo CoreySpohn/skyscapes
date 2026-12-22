@@ -423,13 +423,9 @@ def test_type_photometry(process, marks):
 
 @pytest.fixture(scope="module")
 def worlds(process):
-    run = eqx.filter_jit(
-        lambda p, key, stars: p.sample(key, stars, 1024, dust_free=True)
+    return eqx.filter_jit(process.sample)(
+        jax.random.key(0), _hosts(), 1024, stable=False, dust_free=True
     )
-    unpruned = run(process, jax.random.key(0), _hosts())
-    pruned_process = eqx.tree_at(lambda p: p.config.mutual_hill_min, process, 6.0)
-    pruned = run(pruned_process, jax.random.key(0), _hosts())
-    return unpruned, pruned
 
 
 def test_poisson_counts(process, worlds):
@@ -437,16 +433,19 @@ def test_poisson_counts(process, worlds):
 
     N=1024 worlds gives standard error sqrt(rate/N); the acceptance band is
     four Poisson sigma per star/cell. Off-diagonal covariances permit four
-    standard errors sqrt(rate_i*rate_j/N). K=12 has negligible loss at rate=2.
+    standard errors sqrt(rate_i*rate_j/N). The variance of all 3072 counts is
+    their mean within four standard errors, sqrt(2/N + 1/(rate*N)) relative:
+    planets that are removed after the draw lower it.
     """
-    scene, _ = worlds
+    scene = worlds
     counts = np.asarray(scene.valid.sum(axis=-1))
     expected = np.asarray(process.rate(_hosts()))
     assert np.all(abs(counts.mean(axis=0) - expected) < 4 * np.sqrt(expected / 1024))
     np.testing.assert_allclose(
         np.exp(process.log_rate(_hosts())), expected, rtol=2 * np.finfo(float).eps
     )
-    assert np.all(counts.var(axis=0) > 0.7 * expected)
+    scatter = np.sqrt(2 / counts.size + 1 / counts.sum())
+    assert abs(counts.var() / counts.mean() - 1) < 4 * scatter
 
     covariance = np.cov(counts, rowvar=False)
     off_diagonal = ~np.eye(3, dtype=bool)
@@ -486,34 +485,46 @@ def _equal(a, b, *, bits=False):
 
 
 def test_star_and_world_identity(process):
-    """Fails if a draw silently excludes dust or changes a reordered host's key.
+    """Fails if a draw leaves dust or stability unsaid, or a reordered star changes.
 
     These are identical random draws: comparisons require bitwise equality.
     """
     run = eqx.filter_jit(process.sample)
     stars = _hosts()
     with pytest.raises(TypeError, match="dust_free"):
-        process.sample(jax.random.key(0), stars, 3)
+        process.sample(jax.random.key(0), stars, 3, stable=False)
+    with pytest.raises(TypeError, match="stable"):
+        process.sample(jax.random.key(0), stars, 3, dust_free=True)
     with pytest.raises(ValueError, match="dust_free=True"):
-        run(jax.random.key(0), stars, 3, dust_free=False)
+        run(jax.random.key(0), stars, 3, stable=False, dust_free=False)
     jax.eval_shape(
-        lambda: process.sample(jax.random.key(0), stars, 3, dust_free=np.True_)
+        lambda: process.sample(
+            jax.random.key(0), stars, 3, stable=False, dust_free=np.True_
+        )
     )
-    three = run(jax.random.key(0), stars, 3, dust_free=True)
+    three = run(jax.random.key(0), stars, 3, stable=False, dust_free=True)
     assert three.disk is None and three.local_zodi is None
     assert three.ra_deg is None and three.dec_deg is None
     assert three.photon_radiance_at(550.0, 0.0, 0.1, 0.0) == 0
     with pytest.raises(ValueError, match="no disk"):
         Scene(three.star, three.planets, three.dynamics, disk=AYOExozodi(3.0))
-    five = run(jax.random.key(0), stars, 5, dust_free=True)
+    five = run(jax.random.key(0), stars, 5, stable=False, dust_free=True)
     _equal(three, jax.tree.map(lambda x: x[:3], five), bits=True)
     selected = jnp.array([2, 0])
     subset = run(
-        jax.random.key(0), jax.tree.map(lambda x: x[selected], stars), 3, dust_free=True
+        jax.random.key(0),
+        jax.tree.map(lambda x: x[selected], stars),
+        3,
+        stable=False,
+        dust_free=True,
     )
     _equal(subset, jax.tree.map(lambda x: x[:, selected], three), bits=True)
     reverse = run(
-        jax.random.key(0), jax.tree.map(lambda x: x[::-1], stars), 3, dust_free=True
+        jax.random.key(0),
+        jax.tree.map(lambda x: x[::-1], stars),
+        3,
+        stable=False,
+        dust_free=True,
     )
     _equal(reverse, jax.tree.map(lambda x: x[:, ::-1], three), bits=True)
 
@@ -564,7 +575,9 @@ def test_structure_padding_and_compile(process, packed_mark):
     from skyscapes.population import mass_to_radius
     from skyscapes.scene._system_batch import _PAD_ORBIT
 
-    run = jax.jit(lambda p, key, stars: p.sample(key, stars, 4, dust_free=True))
+    run = jax.jit(
+        lambda p, key, stars: p.sample(key, stars, 4, stable=False, dust_free=True)
+    )
     stars = _hosts()
     scene = run(process, jax.random.key(0), stars)
     run(process, jax.random.fold_in(jax.random.key(0), 1), stars)
@@ -649,89 +662,106 @@ def test_packed_mark_density(process, packed_mark):
     )
 
 
-def test_pruning_residual(process, worlds):
-    """Fails if Hill pruning refills or causes large unexplained marginal changes.
+def test_too_few_slots_are_refused(process, worlds):
+    """Fails if planets beyond the slots are cut, or the wrong star is named.
 
-    On this small rate=2 table, loose bounds are 35% removed and 0.1 maximum
-    CDF shift in ln(a); these characterize pruning, not Monte Carlo precision.
+    The number of planets does not depend on the slots, so the most that each
+    star has in the first eight worlds is known. The star with the fewest goes
+    first in the list and gets as many slots as it needs. The message names the
+    first star in the list that has more.
     """
-    from scipy.stats import ks_2samp
-
-    from skyscapes.population._draw import _remove_unstable
-
-    unpruned, pruned = worlds
-    before, after = int(unpruned.valid.sum()), int(pruned.valid.sum())
-    removed = 1 - after / before
-
-    # The stored Jacobi semimajor axes differ slightly from star-relative a;
-    # recover the mark's scale for the declared residual.
-    a, b = _read_a(unpruned), _read_a(pruned)
-    shift = ks_2samp(
-        np.log(np.asarray(a)[unpruned.valid]), np.log(np.asarray(b)[pruned.valid])
-    ).statistic
-    print(f"pruning removed={removed:.6f}; max ln(a) CDF shift={shift:.6f}")
-    assert 0 < removed < 0.35 and shift < 0.1
-    # Removing the lighter middle planet exposes a tie across the gap.
-    # The outer member loses the tie, leaving the distant planet untouched.
-    alive = _remove_unstable(
-        jnp.array([1.0, 1.001, 1.002, 2.0]),
-        jnp.array([2.0, 1.0, 2.0, 1.0]),
-        jnp.ones(4, bool),
-        999000.0,
-        6.0,
-    )
-    np.testing.assert_array_equal(alive, [True, False, False, True])
-
-
-def test_capacity_keeps_innermost(process):
-    """Fails if capacity selection is random or happens before the stability sweep.
-
-    Identical candidates imply matching selected star-relative marks, but each
-    run rebuilds the semimajor axis from its own rounded star-relative state.
-    The vis-viva energy subtracts two terms whose sum is 4a/r - 1 times the
-    energy, so a relative state error is amplified by kappa = 4a/r - 1, at most
-    4/(1 - e) - 1 at periapsis. Per run, the kinetic term carries thirteen
-    roundings (state construction 3, scaling division and norm 3, squaring 1,
-    all doubled for the square, 1 more in the scaling product) and the
-    potential term ten; the subtraction, reciprocal and rescaling add three.
-    Two independent runs are differenced: (2 * 13 * kappa + 6) roundings.
-    """
-    key = jax.random.key(0)
-    large = process
+    counts = np.asarray(worlds.valid.sum(axis=-1)[:8].max(axis=0))
+    fewest_first = np.argsort(counts)
+    slots = int(counts.min())
+    place = int(np.argmax(counts[fewest_first] > slots))
+    assert slots > 0 and place > 0
     small = eqx.tree_at(
-        lambda p: p.config, process, replace(process.config, max_planets=1)
+        lambda p: p.config, process, replace(process.config, max_planets=slots)
     )
-    run = eqx.filter_jit(lambda p: p.sample(key, _hosts(), 24, dust_free=True))
-    a, b = run(large), run(small)
-    assert np.any(a.valid.sum(axis=-1) > 1)
-    np.testing.assert_array_equal(b.valid[..., 0], a.valid[..., 0])
-    ecc = jnp.hypot(b.dynamics.orbits.ex[..., 0], b.dynamics.orbits.ey[..., 0])
-    kappa = 4 / (1 - ecc) - 1
-    tol = roundoff(1.0, n_ops=1, dtype=a.dynamics.orbits.a_AU.dtype) * (26 * kappa + 6)
-    np.testing.assert_array_less(
-        np.abs(b.dynamics.orbits.a_AU[..., 0] - a.dynamics.orbits.a_AU[..., 0]),
-        np.asarray(tol * np.abs(a.dynamics.orbits.a_AU[..., 0])),
-    )
-    np.testing.assert_array_equal(
-        b.dynamics.planets.mass_Msun[..., 0], a.dynamics.planets.mass_Msun[..., 0]
+    stars = jax.tree.map(lambda x: x[fewest_first], _hosts())
+    message = rf"Star {place} \(counted from 0\) has more planets .* = {slots} slots"
+    with pytest.raises(eqx.EquinoxRuntimeError, match=message):
+        eqx.filter_jit(small.sample)(
+            jax.random.key(0), stars, 8, stable=False, dust_free=True
+        )
+
+
+def test_scale_of_the_rates_from_log_prob(process, worlds):
+    """Fails if log_prob counts planets that were not drawn, or leaves out the rate.
+
+    With a factor s on all rates, log_prob is N log(s) - s E and a constant, for
+    N planets drawn and E expected. Its slope is zero at s = N/E and its
+    curvature there is -N/s**2, so the error of s is one over the root of E
+    where N = E. The slope is a difference of two sums of size E: allow a
+    rounding for each of the 6,000 planets and 3,072 systems.
+    """
+    from hwoutils.testing import ulps
+
+    planets = int(worlds.valid.sum())
+    expected = float(process.rate(_hosts()).sum()) * worlds.valid.shape[0]
+
+    def log_prob(scale):
+        scaled = eqx.tree_at(
+            lambda p: p.occurrence.rate, process, replace_fn=scale.__mul__
+        )
+        return scaled.log_prob(worlds, _hosts()).sum()
+
+    best = jnp.asarray(planets / expected)
+    slope = jax.jit(jax.grad(log_prob))(best)
+    curvature = jax.jit(jax.grad(jax.grad(log_prob)))(best)
+    assert abs(slope) < ulps(planets, expected)
+    np.testing.assert_allclose(-curvature, planets / best**2, rtol=1e-12)
+    # The value itself, from the planets one by one.
+    single = process.log_intensity(worlds, _hosts())
+    np.testing.assert_allclose(
+        process.log_prob(worlds, _hosts()),
+        np.where(worlds.valid, single, 0).sum(axis=-1) - 2.0,
+        rtol=1e-12,
     )
 
-    unpruned_mass = a.dynamics.planets.mass_Msun[..., 0]
-    pruned_large = eqx.tree_at(lambda p: p.config.mutual_hill_min, large, 6.0)
-    pruned_small = eqx.tree_at(lambda p: p.config.mutual_hill_min, small, 6.0)
-    a, b = run(pruned_large), run(pruned_small)
-    assert np.any(a.dynamics.planets.mass_Msun[..., 0] != unpruned_mass)
-    ecc = jnp.hypot(b.dynamics.orbits.ex[..., 0], b.dynamics.orbits.ey[..., 0])
-    tol = roundoff(1.0, n_ops=1, dtype=a.dynamics.orbits.a_AU.dtype) * (
-        26 * (4 / (1 - ecc) - 1) + 6
-    )
-    np.testing.assert_array_less(
-        np.abs(b.dynamics.orbits.a_AU[..., 0] - a.dynamics.orbits.a_AU[..., 0]),
-        np.asarray(tol * np.abs(a.dynamics.orbits.a_AU[..., 0])),
-    )
-    np.testing.assert_array_equal(
-        b.dynamics.planets.mass_Msun[..., 0], a.dynamics.planets.mass_Msun[..., 0]
-    )
+
+@pytest.mark.parametrize("side", [1, -1], ids=["as written", "mirrored"])
+def test_hill_stable_goes_from_heavy_to_light(process, side):
+    """Fails if the rule goes by separation, or a fallen planet still counts.
+
+    Around the Sun, 6 mutual Hill radii are 0.06 cbrt(m1 + m2) in ln(a), in Earth
+    masses. The first five planets are too close to their neighbors and to no
+    other. From heavy to light: 20 stands and 15 and 10 beside it fall. 5 stands,
+    because 15 has fallen, and 1 falls beside 5. In a mirror the same planets
+    stand; a rule that goes from the inside out loses 5 on one side only. The
+    eccentricity changes nothing, an empty slot is nobody's neighbor, and around
+    a star of 64 solar masses the distances are a quarter as long.
+    """
+    from hwoutils.constants import Mearth2kg, Msun2kg
+
+    from skyscapes.physical_model import LambertianPhysicalModel
+    from skyscapes.scene import Planet
+
+    ln_a = side * jnp.array([0.0, 0.09, 0.22, 0.36, 0.50, 1.5, 1.5])
+    mass = np.array([1.0, 5.0, 15.0, 20.0, 10.0, 2.0, 9.0])
+    process = eqx.tree_at(lambda p: p.config.mutual_hill_min, process, jnp.array(6.0))
+
+    def stands(star_mass):
+        scene = Scene.from_classical(
+            FlatStar(1.0, 0.0),
+            Planet(jnp.ones(7), LambertianPhysicalModel(jnp.full(7, 0.3))),
+            star_mass_Msun=star_mass,
+            planet_mass_Msun=mass * Mearth2kg / Msun2kg,
+            dist_pc=10.0,
+            a_AU=jnp.exp(ln_a),
+            e=0.3,
+            i_rad=0.5,
+            W_rad=0.0,
+            w_rad=0.0,
+            M0_rad=jnp.arange(7.0),
+            valid=np.arange(7) < 6,
+        )
+        host = HostStars([0], [star_mass], [1.0], [10.0], FlatStar(1.0, 0.0))
+        return process.hill_stable(scene, host)
+
+    expected = [False, True, False, True, False, True, False]
+    np.testing.assert_array_equal(stands(1.0), expected)
+    np.testing.assert_array_equal(stands(64.0), np.arange(7) < 6)
 
 
 @pytest.fixture(scope="module", params=[(), (8,), (2, 4)])
@@ -799,7 +829,7 @@ def test_earth_like_flags(process, worlds):
     from skyscapes.population import earth_like, mass_to_radius
     from skyscapes.population._process import _MASS_RATIO, _relative_orbits
 
-    hosts, scenes = _hosts(), worlds[1]
+    hosts, scenes = _hosts(), worlds
     flag = np.asarray(eqx.filter_jit(process.earth_like)(scenes, hosts))
     a = np.asarray(_read_a(scenes))
     mass = np.asarray(

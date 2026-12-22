@@ -184,15 +184,20 @@ hosts = HostStars(
 )
 process = OccurrencePopulation(occurrence, types, config, Epoch())
 
-scenes = eqx.filter_jit(process.sample)(jax.random.key(0), hosts, 2, dust_free=True)
-log_density = process.mark_log_density(scenes, hosts)
+scenes = eqx.filter_jit(process.sample)(
+    jax.random.key(0), hosts, 2, stable=False, dust_free=True
+)
 print("scene batch:", scenes.valid.shape[:-1], "slots:", scenes.valid.shape[-1])
 print("exoEarth candidates:", int(process.earth_like(scenes, hosts).sum()))
-print("log density of the first valid planet:", log_density[scenes.valid][0])
+print("log density of each system:", process.log_prob(scenes, hosts))
+print("planets that keep their distance:", process.hill_stable(scenes, hosts).sum(-1))
 ```
+
+With `stable=False` every planet is drawn on its own at the published rates and
+nothing is removed. `log_prob` is the exact density of these draws. The published
+rates are those of planets that exist, so a yield counts every planet, whether
+`hill_stable` marks it or not.
 
 Each star keeps its planets in separate random streams keyed by its `star_id`,
 so selecting or reordering the hosts leaves the planets of the remaining stars
-unchanged. `sample` prunes each star independently and keeps the innermost
-`max_planets`, which is the process the density describes before pruning, so
-treat the density as that of the unpruned process.
+unchanged. A star with more planets than `max_planets` is refused by name.

@@ -1,14 +1,21 @@
 """Planet population draw: stability, fixed total, determinism, sky elements, tables."""
 
+import gzip
+from pathlib import Path
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 import priorities
 import pytest
+from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 
+import skyscapes
 from skyscapes.population import (
+    HostStars,
+    OccurrencePopulation,
     PopulationConfig,
     draw_population,
     earth_like,
@@ -18,6 +25,7 @@ from skyscapes.population import (
     radius_to_mass,
     sky_elements,
 )
+from skyscapes.scene import FlatStar
 from tools import build_albedo_table
 
 N_STARS = 8
@@ -28,6 +36,95 @@ MASS = 0.6 + 0.4 * LUMINOSITY**0.25
 @pytest.fixture(scope="module")
 def tables():
     return load_occurrence_table(), load_planet_types()
+
+
+@pytest.fixture(scope="module")
+def population(tables):
+    """The published rates with the default settings."""
+    return OccurrencePopulation(*tables, PopulationConfig(), Epoch())
+
+
+def _stars(mass_Msun, luminosity_Lsun):
+    n = len(mass_Msun)
+    star = FlatStar(jnp.ones(n), jnp.zeros(n))
+    return HostStars(jnp.arange(n), mass_Msun, luminosity_Lsun, 10 * jnp.ones(n), star)
+
+
+@pytest.fixture(scope="module")
+def published_earth_like():
+    """Earth-like planets per star, from the published file and nothing else.
+
+    The file gives planets per star of one solar mass in cells of period and
+    radius. Inside a cell they are even in both logarithms, so each cell is cut
+    into 40 by 40 equal parts, and those in the box are counted: 0.95 to 1.67 AU,
+    and 0.8/sqrt(a) to 1.4 Earth radii.
+    """
+    data = Path(skyscapes.__file__).parent / "population/data"
+    with gzip.open(data / "NominalOcc_Radius.csv.gz", "rt") as file:
+        occ, p_low, _, p_high, r_low, _, r_high = np.loadtxt(
+            file, delimiter=",", skiprows=1, usecols=range(7), unpack=True
+        )
+    part = (np.arange(40) + 0.5) / 40
+    a = ((p_low * (p_high / p_low) ** part[:, None]) / 365.25) ** (2 / 3)
+    r = r_low * (r_high / r_low) ** part[:, None]
+    in_zone = (a >= 0.95) & (a < 1.67)
+    in_size = (r[None] >= 0.8 / np.sqrt(a)[:, None]) & (r[None] < 1.4)
+    return (occ * (in_zone[:, None] & in_size).mean(axis=(0, 1))).sum()
+
+
+def test_grid_holds_the_published_earth_like_planets(tables, published_earth_like):
+    """Fails if the grid build moves the published rates in the Earth-like box.
+
+    The file gives 0.2449 planets per star. The grid is a spline through it on
+    other cells, cut into parts here the same way: allow 1 percent.
+    """
+    assert published_earth_like == pytest.approx(0.2449, abs=5e-5)
+    occurrence, _ = tables
+    part = (np.arange(8) + 0.5) / 8
+    a, mass = (
+        np.asarray(e[:-1] * (e[1:] / e[:-1]) ** part[:, None])
+        for e in (occurrence.a_edges_AU, occurrence.mass_edges_Mearth)
+    )
+    inside = earth_like(a[:, None, :, None], mass_to_radius(mass)[None, :, None], 1.0)
+    got = (np.asarray(occurrence.rate) * np.asarray(inside).mean(axis=(0, 1))).sum()
+    assert got == pytest.approx(published_earth_like, rel=0.01)
+
+
+def test_draws_have_the_published_rates(population, published_earth_like):
+    """Fails if a draw loses planets: a removal of close pairs leaves 0.187.
+
+    40,000 stars for each of three stellar masses. The counts allow four
+    standard errors: 0.010 for the 0.245 Earth-like planets, and 0.066 for all
+    11.006 planets of a star.
+    """
+    n = 40_000
+    mass = jnp.repeat(jnp.array([0.5, 1.0, 1.4]), n)
+    luminosity = mass**4
+    stars = _stars(mass, luminosity)
+
+    @eqx.filter_jit
+    def draw(population, key):
+        def one(star):
+            marks, valid, crowded = population._draw_star(
+                jax.random.fold_in(key, star.star_id), star
+            )
+            radius = mass_to_radius(marks["mass"])
+            earths = valid & earth_like(marks["a_AU"], radius, star.luminosity_Lsun)
+            return valid.sum(), earths.sum(), crowded
+
+        return jax.lax.map(one, stars)
+
+    planets, earths, crowded = (
+        np.asarray(x).reshape(3, n) for x in draw(population, jax.random.key(0))
+    )
+    assert not crowded.any()
+    total = float(population.rate(stars)[0])
+    for i in range(3):
+        noise = np.sqrt(published_earth_like / n)
+        assert abs(earths[i].mean() - published_earth_like) < 4 * noise
+        assert abs(planets[i].mean() - total) < 4 * np.sqrt(total / n)
+        spread = np.sqrt(2 / n + 1 / (total * n))
+        assert abs(planets[i].var() / total - 1) < 4 * spread
 
 
 @pytest.fixture(scope="module")

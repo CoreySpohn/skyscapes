@@ -150,7 +150,7 @@ def test_dust_and_pointing(process):
     dust = ported_disk("grater", 16, g_HG_grid=(0.5, 0.5, 0.5))
 
     def draw(key):
-        systems = process.sample(key, stars, 2, dust_free=True)
+        systems = process.sample(key, stars, 2, stable=False, dust_free=True)
 
         def attach(system, ra, dec, scale):
             disk = eqx.tree_at(lambda d: d.flux_scale, dust, scale)
