@@ -181,7 +181,7 @@ def test_scatter_leaves_what_was_published(drawn, published_by_radius):
 
     The rates are published in radius below 10 Earth radii and in mass above.
     Inside 0.3 AU they fall by a factor of 5 at 3.4 Earth radii, so a scatter in
-    radius of 15 percent would double the planets just above. No planet is
+    radius would add two thirds to the planets just above. No planet is
     smaller than the smallest in the file. Counts of the 120,000 stars allow four
     standard errors and 1 percent for the cells of the grid, and another 1 percent
     for the table that stable systems are drawn with. From 7.5 Earth radii the

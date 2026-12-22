@@ -486,8 +486,8 @@ class OccurrencePopulation(eqx.Module):
         variance.
         These draws have no density here. They exist for the rates of
         :func:`load_occurrence_table`, for 6 mutual Hill radii, and for stars of
-        0.5 to 2 solar masses. Around lighter stars there is no room for all the
-        planets that the rates demand.
+        0.5 to 2 solar masses. Around lighter stars the room runs out for the
+        many small planets that the rates demand.
 
         The key of a star is fold_in(fold_in(key, world), star_id), so
         selecting or reordering stars, or asking for more worlds, leaves the
@@ -522,9 +522,9 @@ class OccurrencePopulation(eqx.Module):
                 mass,
                 ~((mass >= low) & (mass <= high)),
                 f"has a mass outside {low:g} to {high:g} solar masses, where stable "
-                "systems can be drawn. Around lighter stars there is no room for "
-                "all planets of the published rates. stable=False works for every "
-                "star.",
+                "systems can be drawn. Around lighter stars the room runs out for "
+                "the many small planets of the published rates. stable=False works "
+                "for every star.",
             )
             stars = eqx.tree_at(lambda s: s.mass_Msun, stars, mass)
         cumulative = self._cumulative_rates()

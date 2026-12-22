@@ -95,13 +95,13 @@ for name, batch in (("on their own", systems), ("stable", together)):
     print(name, "- planets:", int(batch.valid.sum()), "that stand:", int(stands.sum()))
 ```
 
-:::{important}
+```{important}
 A yield counts every planet, whether it stands or not. The rates already leave out
 the planets that nature removed. If you drop the flagged ones, you remove them a
 second time and lose a quarter of the Earth-like planets.
-:::
+```
 
-Around stars lighter than 0.5 solar masses there is not enough room for all the
+Around stars lighter than 0.5 solar masses the room runs out for the many small
 planets that the rates demand, so `stable=True` refuses them. It also refuses other
 rates and another distance than 6 mutual Hill radii.
 
