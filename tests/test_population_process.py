@@ -520,9 +520,33 @@ def test_star_and_world_identity(process):
 
 @pytest.fixture(scope="module")
 def packed_mark(marks):
+    """One drawn planet, alone and in a batch of one with two empty slots."""
+    from skyscapes.scene._system_batch import _PAD_ORBIT
+
     host, singles = marks
     single = jax.tree.map(lambda x: x[0], singles)
-    return host, single, Scene.from_scenes([single], capacity=3)
+
+    def grow(x, fill=0.0):
+        return jnp.concatenate((x, jnp.broadcast_to(fill, (2, *x.shape[1:]))))
+
+    dynamics = eqx.tree_at(
+        lambda d: (d.planets, d.orbits),
+        single.dynamics,
+        (
+            jax.tree.map(grow, single.dynamics.planets),
+            jax.tree_util.tree_map_with_path(
+                lambda path, x: grow(x, _PAD_ORBIT[path[-1].name]),
+                single.dynamics.orbits,
+            ),
+        ),
+    )
+    packed = Scene(
+        single.star,
+        jax.tree.map(grow, single.planets[0]),
+        dynamics,
+        valid=jnp.array([True, False, False]),
+    )
+    return host, single, jax.tree.map(lambda x: jnp.asarray(x)[None], packed)
 
 
 def test_structure_padding_and_compile(process, packed_mark):
@@ -599,8 +623,6 @@ def test_structure_padding_and_compile(process, packed_mark):
     )
 
     _, single, packed = packed_mark
-    restored = packed.to_scenes()[0]
-    _equal(restored, single)
     read = jax.jit(lambda s: s.contrasts(jnp.asarray(600.0), jnp.array([0.0])))
     np.testing.assert_allclose(
         read(packed)[0, :1],

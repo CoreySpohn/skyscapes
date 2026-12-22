@@ -134,8 +134,7 @@ shortened by $\cos 60^\circ = 0.5$ and the planet should range between about 0.0
 0.1 arcsec.
 
 ```{code-cell} ipython3
-separation, contrast, valid = scene.separation_contrast(times, wavelength_nm=550.0)
-assert valid.all()
+separation = jnp.hypot(*scene.positions(times))
 position_angle = scene.position_angles(times)
 
 a_AU, dist_pc = 1.0, 10.0
@@ -164,12 +163,7 @@ plt.show()
 
 The separation oscillates twice per orbit, because the planet crosses the short axis
 of the ellipse twice. The position angle turns once through 360 degrees, because the
-planet goes once around the star. The second return value of
-{meth}`skyscapes.Scene.separation_contrast` is the planet-to-star flux ratio at
-the chosen wavelength. The third distinguishes a dark planet from a padded
-slot. Both have zero contrast and only the planet is valid. This orbit stays
-partly illuminated, so we can convert its positive contrast to a magnitude
-difference with $\Delta\mathrm{mag} = -2.5\log_{10}(\mathrm{contrast})$.
+planet goes once around the star.
 
 ## The phase angle sets the brightness
 
@@ -279,6 +273,7 @@ contrast that the 1.7 percent change in distance causes over the eccentric orbit
 contrast goes as the inverse square of the distance.
 
 ```{code-cell} ipython3
+contrast = scene.contrasts(550.0, times)
 print(f"scene contrast, maximum {contrast.max():.2e}, minimum {contrast.min():.2e}")
 print(f"peak magnitude difference: {contrast_to_delta_mag(contrast.max()):.1f} mag")
 

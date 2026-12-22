@@ -36,7 +36,8 @@ from skyscapes.io import (
 )
 from skyscapes.io.exovista import _phase_model
 from skyscapes.physical_model import TimeSeriesPhysicalModel
-from skyscapes.scene import Scene
+
+from .conftest import stack_scenes
 
 
 @pytest.fixture
@@ -194,7 +195,7 @@ def test_header_is_host_data_beside_a_batchable_scene(scene_file):
         for p in (a, b)
     ]
     assert not hasattr(scenes[0].star, "metadata")
-    batch = Scene.from_scenes(scenes)
+    batch = stack_scenes(scenes)
     assert batch.batch_shape == (2,)
     np.testing.assert_array_equal(batch.ra_deg, [10.0, 200.0])
     np.testing.assert_array_equal(batch.dec_deg, [-5.0, 40.0])
@@ -213,12 +214,8 @@ def test_header_is_host_data_beside_a_batchable_scene(scene_file):
     np.testing.assert_array_equal(
         batch.sources(rule, batch.resolution(rule), dates).times_d, dates
     )
-    for row, clock, scene, other in zip(
-        reads, dates, scenes, reversed(scenes), strict=True
-    ):
+    for row in reads:
         np.testing.assert_array_equal(row, expected)
-        restored = Scene.from_table(scene.to_table(), template=other)
-        np.testing.assert_array_equal(restored.contrasts(600.0, clock), expected)
 
 
 def test_new_layout_keeps_time_dependent_contrast_at_equal_phase(scene_file):

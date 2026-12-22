@@ -177,23 +177,21 @@ tabulated spectra exactly over a band; see [band integrals](band_integrals.md).
 
 ## Batching scenes
 
-A population of systems is many scenes. `Scene.from_scenes` packs unbatched scenes
-into one batch so a single compiled function reads them all, and `to_scenes` unpacks
-it. Every leaf of the batch is a `jax.Array` in the active dtype. A scene that
-carries a disk, a local zodi or field sources cannot enter a batch, so the example
-removes the zodi first.
+A population of systems is many scenes. A scene whose arrays carry leading batch axes
+holds them all, so a single compiled function reads them; the draws of a
+[population](../how-to/draw_a_population.md) have this form. Scenes with the same
+planet count and models stack leaf by leaf. A scene that carries a disk, a local zodi
+or field sources cannot be batched, so the example removes the zodi first.
 
 ```{code-cell} ipython3
 import equinox as eqx
+import jax
 
 bare = eqx.tree_at(lambda s: s.local_zodi, scene, None, is_leaf=lambda x: x is None)
-batch = Scene.from_scenes([bare, bare])
+batch = jax.tree.map(lambda *leaves: jnp.stack(leaves), bare, bare)
 print("batch shape:", batch.batch_shape)
 print("contrasts, one row of planets per scene:", batch.contrasts(550.0, times).shape)
 ```
-
-Where the batch lives, on the CPU or on an accelerator, is set by the `device`
-argument; see [draw a population](../how-to/draw_a_population.md).
 
 ## Where ExoVista fits
 

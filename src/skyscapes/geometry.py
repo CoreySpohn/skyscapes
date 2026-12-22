@@ -34,6 +34,9 @@ class Geometry(eqx.Module):
     distances, phases and planet velocities (K,T). The observer direction
     (3,), star velocity (T,) and clock (T,) are shared. The clock retains
     the original days from the scene epoch for interpolation of spectra.
+    The phase is the star-planet-observer angle, zero at full phase. It is taken
+    from the original displacement: normalizing that first can change the last
+    bit, and acos loses narrow crescents.
     Radii, masses and presence are (K,). Nonpositive or missing masses
     appear as NaN here and count as zero in the orbital solve. Ignore finite
     fills where present is false. The rows of epoch_axes (K,3,3) are the
@@ -53,7 +56,7 @@ class Geometry(eqx.Module):
     mass_Msun: Array
     present: Array
     time_d: Array = eqx.field(converter=as_float_leaf)
-    _phase_rad: Array
+    phase_rad: Array
 
     def body_direction(
         self,
@@ -93,14 +96,6 @@ class Geometry(eqx.Module):
         spin = from_axis_angle([0.0, 0.0, 1.0], -longitude)
         return rotate(spin, rotate(tilt[:, None], rotate(turn[:, None], orbit)))
 
-    def phase_angle_rad(self) -> Array:
-        """Star-planet-observer angle, zero at full phase.
-
-        Keep the angle of the original displacement. Normalizing it first
-        can change the last bit, and acos loses narrow crescents.
-        """
-        return self._phase_rad
-
     def _group(self, slots):
         """Slice planet fields together, sharing the clock and observer."""
         return replace(
@@ -113,7 +108,7 @@ class Geometry(eqx.Module):
             Rp_Rearth=self.Rp_Rearth[slots],
             mass_Msun=self.mass_Msun[slots],
             present=self.present[slots],
-            _phase_rad=self._phase_rad[slots],
+            phase_rad=self.phase_rad[slots],
         )
 
 
@@ -170,7 +165,7 @@ def _from_ephemeris(scene, time_d, eph):
         mass_Msun=jnp.where(mask, jnp.where(mass > 0, mass, jnp.nan), 0),
         present=mask,
         time_d=time_d,
-        _phase_rad=phase,
+        phase_rad=phase,
     )
 
 

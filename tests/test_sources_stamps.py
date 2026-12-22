@@ -24,6 +24,8 @@ from skyscapes.scene import (
     check_sources,
 )
 
+from .conftest import stack_scenes
+
 BANDS = (Band(500.0, 555.0), Band(735.0, 785.0))
 TIMES = jnp.zeros(2)
 
@@ -161,12 +163,12 @@ def test_a_batched_scene_is_one_owner_repeated_along_the_batch(rule):
     Truth: the rows are the batched subtree's digest, repeated to (2, 3, 8); the
     batched pair passes; a batch with another second member is refused.
     """
-    pair = Scene.from_scenes([_scene(), _scene(flux_scale=2.0)])
+    pair = stack_scenes([_scene(), _scene(flux_scale=2.0)])
     sources = pair.sources(rule, Resolution(), TIMES)
     assert sources.scene_digests.shape == (2, 3, 8)
     np.testing.assert_array_equal(sources.scene_digests[0], sources.scene_digests[1])
     assert check_sources(sources, pair, rule) == ()
-    other = Scene.from_scenes([_scene(), _scene(flux_scale=3.0)])
+    other = stack_scenes([_scene(), _scene(flux_scale=3.0)])
     with pytest.raises(StampMismatchError, match=r"scene\.star"):
         check_sources(sources, other, rule)
 
@@ -230,7 +232,7 @@ def test_a_slice_of_a_batched_pair_is_refused_with_the_remedy(rule):
     pair, not a slice.
     """
     scenes = [_scene(), _scene(flux_scale=2.0)]
-    sources = Scene.from_scenes(scenes).sources(rule, Resolution(), TIMES)
+    sources = stack_scenes(scenes).sources(rule, Resolution(), TIMES)
     row = jax.tree.map(lambda x: x[0], sources)
     with pytest.raises(StampMismatchError, match=r"not a slice") as error:
         check_sources(row, scenes[0], rule)

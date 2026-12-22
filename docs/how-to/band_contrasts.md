@@ -116,7 +116,6 @@ The result has shape `(bands, planets, times)`. Omit `transmission` for a unit
 response. Every band must lie inside every spectral table of the scene. The
 reason the point read is not enough for a tabulated star, and how the band
 integral is made exact, is in [band integrals](../explanation/band_integrals.md).
-{func}`skyscapes.io.transmission_from_table` reads a response from a file.
 
 ## Where the band and the point read differ
 

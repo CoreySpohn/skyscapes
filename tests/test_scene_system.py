@@ -770,9 +770,6 @@ def _scene_observables(system, times, **kwargs):
         ),
         photon_flux=system.planet_flux_densities(waves[0], times, **kwargs),
         planet_flux_densities=system.planet_flux_densities(waves[0], times, **kwargs),
-        separation_contrast=jnp.stack(
-            system.separation_contrast(times, wavelength_nm=600.0, **kwargs)
-        ),
     )
 
 
@@ -802,7 +799,6 @@ def _independent_observables(system, times, index=0):
     )
     flux = planet.physical_model.photon_flux_density(jnp.asarray(500.0), **geometry)
     positions = r[:, :2, :].transpose(1, 0, 2) * (rad2arcsec / (system.dist_pc * pc2AU))
-    alpha = reference.separation_arcsec
     stellar_reference = two_body_reference(
         times, **elements, star_mass_kg=ms, planet_mass_kg=mp, dist_pc=system.dist_pc
     )
@@ -816,7 +812,6 @@ def _independent_observables(system, times, index=0):
         band_contrasts=jnp.stack([contrast, contrast]),
         photon_flux=flux,
         planet_flux_densities=flux,
-        separation_contrast=jnp.stack([alpha, contrast, jnp.ones_like(contrast)]),
     )
 
 
@@ -890,9 +885,7 @@ def test_ephemeris_scene_order_and_reuse(batched, monkeypatch):
     reordered = _scene_observables(reverse, times, ephemeris=reversed_eph)
     for name, want in defaults.items():
         np.testing.assert_array_equal(shared[name], want, err_msg=name)
-        axis = (
-            1 if name in ("positions", "separation_contrast") or want.ndim == 3 else 0
-        )
+        axis = 1 if name == "positions" or want.ndim == 3 else 0
         want = want if name.startswith("star_") else jnp.flip(want, axis=axis)
         np.testing.assert_array_equal(reordered[name], want, err_msg=name)
 
@@ -935,11 +928,7 @@ def test_ephemeris_jacobi_balance_and_independent_limit(massless):
             if name.startswith("star_"):
                 want = sum(item[name] for item in independent)
             else:
-                axis = (
-                    1
-                    if name in ("positions", "separation_contrast") or got.ndim == 3
-                    else 0
-                )
+                axis = 1 if name == "positions" or got.ndim == 3 else 0
                 want = jnp.concatenate([item[name] for item in independent], axis=axis)
             absolute = (
                 0

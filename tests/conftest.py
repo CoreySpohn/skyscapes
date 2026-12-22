@@ -6,6 +6,7 @@ import importlib.util
 import os
 from types import SimpleNamespace
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -134,6 +135,14 @@ def two_body_reference(
 def fits_fixture() -> str:
     """Path to the canonical ExoVista demo FITS (cached via pooch)."""
     return fetch_scene()
+
+
+def stack_scenes(scenes, shape=None):
+    """Batch scenes of one structure along new leading axes."""
+    shape = (len(scenes),) if shape is None else shape
+    return jax.tree.map(
+        lambda *x: jnp.stack(x).reshape((*shape, *jnp.shape(x[0]))), *scenes
+    )
 
 
 # Shared sky sampling for disk shape and quadrature tests.

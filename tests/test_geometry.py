@@ -16,7 +16,7 @@ from skyscapes.geometry import Geometry, planet_geometry
 from skyscapes.light import sources
 from skyscapes.physical_model import AbstractPhysicalModel, lambert_phase
 from skyscapes.scene import Scene
-from tests.conftest import two_body_reference
+from tests.conftest import stack_scenes, two_body_reference
 from tests.test_light import AXIS, PERIOD, RULE, orbit
 from tests.test_scene_system import _ephemeris_scene, _reference_elements
 
@@ -59,7 +59,7 @@ def test_directions_and_reflex():
                 -truth.position_AU.transpose(0, 2, 1) / truth.distance_AU[..., None],
             ),
             (record.star_planet_distance_AU, truth.distance_AU),
-            (record.phase_angle_rad(), truth.phase_angle_rad),
+            (record.phase_rad, truth.phase_angle_rad),
             (record.offset_arcsec, truth.position_arcsec.transpose(1, 2, 0)),
             (record.planet_rv_m_per_s, planet_rv),
             (record.star_rv_m_per_s, truth.star_radial_velocity_m_per_s[0]),
@@ -151,7 +151,7 @@ class _TwoTonePhysicalModel(AbstractPhysicalModel):
         star, view = jax.vmap(body)(jnp.stack((geometry.star_direction, observer)))
         a, sin_a, alpha = _angle(pole, star)
         b, sin_b, beta = _angle(pole, view)
-        phase = geometry.phase_angle_rad()
+        phase = geometry.phase_rad
         area = 2 * jnp.pi - (phase + alpha + beta)
         north = (area * jnp.cos(phase) + jnp.sin(phase) + b * sin_a + a * sin_b) / (
             2 * jnp.pi
@@ -224,7 +224,7 @@ def test_spin_uses_scene_epoch():
             scene.dynamics.orbits.epoch_d - first,
         )
         sampled.append(with_sample_origin(local, SampleOrigin(first)))
-    batch = Scene.from_scenes(sampled, capacity=2)
+    batch = stack_scenes(sampled)
     paired = jnp.stack((days, days[::-1]))
     compiled = eqx.filter_jit(Scene.contrasts)
     for scene in sampled:
@@ -234,7 +234,6 @@ def test_spin_uses_scene_epoch():
     shared = batch.contrasts(550.0, days)
     separate = compiled(batch, 550.0, paired)
     for curves in (shared, separate):
-        np.testing.assert_array_equal(curves[:, 1], 0)
         np.testing.assert_allclose(curves[0, :1], expected, rtol=0, atol=tolerance)
     np.testing.assert_allclose(shared[1, :1], expected, rtol=0, atol=tolerance)
     np.testing.assert_allclose(
