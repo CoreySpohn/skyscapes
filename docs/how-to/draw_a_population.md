@@ -145,13 +145,15 @@ sun = jax.tree.map(lambda x: x[:1], many)
 
 @eqx.filter_jit
 def candidate_share(key):
-    planets = population.mark_sample(key, 20_000, sun, dust_free=True)
+    planets = population.mark_sample(key, 200_000, sun, dust_free=True)
     return population.earth_like(planets, sun).mean()
 
 
 share = candidate_share(jax.random.key(2))
 print("exoEarth candidates per Sun-like star:", share * population.rate(sun)[0])
 ```
+
+200,000 planets give it to 0.004.
 
 Reduce large draws inside the compiled function, as here. Every system carries the
 albedo spectra of all planet types, 0.2 MB, and what the function does not return is
