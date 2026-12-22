@@ -768,6 +768,23 @@ def test_phase_is_one_at_ninety_degrees_for_every_wavelength(name):
 
 
 @vv.case("disk-brightness", "code-verification")
+@pytest.mark.parametrize("name", ["one_term", *_phases()])
+def test_a_compiled_disk_equals_the_plain_one_at_many_points(name):
+    """The disk is a constant of the compiled function, as in a fit of other values.
+
+    A compiled CPU program takes another path from 4096 elements on. For one
+    Henyey-Greenstein term that path once returned values wrong by the size of the
+    image, without an error. The reference is the same disk read point by point.
+    """
+    one_term = AnchoredHenyeyGreensteinPhase(g=jnp.array([0.5]))
+    disk = _disk(phase=one_term if name == "one_term" else _phases()[name])
+    east, north = jnp.asarray(np.random.default_rng(0).uniform(-1.5, 1.5, (2, 5000)))
+    plain = np.asarray(_point(disk, east, north, 60.0))
+    compiled = np.asarray(jax.jit(lambda e, n: _point(disk, e, n, 60.0))(east, north))
+    assert plain.max() > 0
+    np.testing.assert_allclose(compiled, plain, rtol=1e-9, atol=1e-12 * plain.max())
+
+
 def test_phase_families_match_their_definitions():
     """Fails if a phase family is mis-normalized, degenerate or extrapolates.
 
