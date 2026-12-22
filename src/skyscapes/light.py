@@ -5,11 +5,12 @@ from dataclasses import replace
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 from hwoutils.constants import d2s
-from hwoutils.leaves import is_concrete
 from hwoutils.precision import require_float64
 from jax import Array
 from numpy.polynomial.legendre import leggauss
+from optixstuff.exposure import Pointing
 from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule
 from optixstuff.spectral import Quadrature, Resolution
@@ -28,6 +29,11 @@ class Sources(eqx.Module):
     north of the star. Diameters are (S,) in arcsec, zero for points.
     Flux is (S, Q) in photons/s/m^2/nm. Skip absent slots before combining
     optical status, even though their flux and coordinates are zero.
+
+    How far each source moves is in the ends (S, 2, 2): its east, north
+    offset at the start and at the stop of the window. A source drawn as a
+    point at its mean place is too sharp by an amount that grows as the
+    square of the distance between them.
     """
 
     names: tuple[str, ...] = eqx.field(static=True)
@@ -35,6 +41,7 @@ class Sources(eqx.Module):
     offset_arcsec: Array
     diameter_arcsec: Array
     flux: Array
+    ends_arcsec: Array
 
 
 def place(system: Scene, ra_deg, dec_deg, disk, local_zodi) -> Scene:
@@ -72,8 +79,6 @@ def _resolve(scene, rule, times_s, tables, calibration=()):
             "BandRule.from_band. Read the light on the full rule, then use "
             "coarse = rule.coarse(n) and coarse.condense on the full values."
         )
-    if not is_concrete(rule):
-        raise ValueError("Close over a fixed BandRule for a tabulated spectrum")
     with jax.ensure_compile_time_eval():
         quad = Quadrature((band,), nodes[None], weights[None], (rule.pieces,))
         rules = (quad, *(Quadrature.build((b,)) for b in calibration))
@@ -85,11 +90,11 @@ def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
 
     Five Gauss times share one orbital solve. A dark planet gets the plain
     time mean. Zero duration gives an instantaneous read. Split the window
-    to resolve motion blur and keep rotation below one sidereal turn per
-    window. Five samples can miss faster variations in brightness. The
-    caller chooses shorter windows as needed. For tables close over a fixed
-    BandRule.from_band so the host can integrate each spectrum against the
-    response polynomial.
+    to resolve motion blur, whose size follows from ends_arcsec, and keep
+    rotation below one sidereal turn per window. Five samples can miss
+    faster variations in brightness. The caller chooses shorter windows as
+    needed. Tables need a BandRule.from_band, whose pieces let the host
+    integrate each spectrum against the response polynomial.
     For a coarse rule, use ``coarse.condense(result.flux, axis=1)`` on the
     result of this read with the full rule.
     """
@@ -109,6 +114,9 @@ def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
     fraction = jnp.where(total == 0, mean, light / jnp.where(total == 0, 1, total))
     center = jnp.einsum("kta,kt->ka", geometry.offset_arcsec, fraction)
     diameter = scene.star.angular_diameter_arcsec(scene.dist_pc)
+    # The polynomial through the five samples, read at the edges of the window.
+    to_ends = np.vander([-1.0, 1.0], 5) @ np.linalg.inv(np.vander(points, 5))
+    ends = jnp.einsum("et,kta->kea", to_ends, geometry.offset_arcsec)
     return Sources(
         ("star", *(f"planet[{i}]" for i in range(scene.n_planets))),
         jnp.concatenate((jnp.ones(1, bool), scene.valid)),
@@ -117,23 +125,31 @@ def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
             (diameter[None], jnp.zeros_like(scene.valid, dtype=diameter.dtype))
         ),
         jnp.vstack((scale * (star[0] @ mean), (flux @ mean).T)),
+        jnp.concatenate(
+            (jnp.zeros((1, 2, 2)), jnp.where(scene.valid[:, None, None], ends, 0))
+        ),
     )
 
 
 def cell_flux(
-    scene: Scene, rule: BandRule, time_s, cells: PixelGrid, roll_deg
+    scene: Scene, rule: BandRule, time_s, cells: PixelGrid, pointing: Pointing
 ) -> Array:
     """Integrate disk photons/s/m^2/nm on detector cells, shape (Q, ny, nx).
 
-    Roll is the angle of +y from north through east. East is left at zero
-    roll. For large surveys map with lax.map and reduce each cube in the body.
+    The cells are in the detector frame, from the optical axis. The pointing
+    puts the star on them: its roll is the angle of +y from north through
+    east, with east to the left at zero roll, and its offset is where the star
+    lands. For large surveys map with lax.map and reduce each cube in the body.
     """
     if cells.unit != "arcsec" or cells.orientation is not None:
         raise ValueError("Use a detector grid in arcsec without a sky orientation")
+    if pointing.roll_stop_deg is not None:
+        raise ValueError("The roll changes: take the pointing at one instant")
     star = scene.star
     tables = (star,) if scene.disk is not None and is_table(star) else ()
     bands = scene.calibration_bands() if tables else ()
-    quad, resolution = _resolve(scene, rule, (time_s, roll_deg), tables, bands)
+    times = (time_s, pointing.roll_deg)
+    quad, resolution = _resolve(scene, rule, times, tables, bands)
     time_d = time_s / d2s
     if tables:
         values = star._node_flux_density(
@@ -147,7 +163,7 @@ def cell_flux(
             scene._calibration(resolution, bands, scene.dist_pc),
             bands,
         )
-    return integrate_disk(scene, rule.nodes_nm, time_d, cells, roll_deg, star)
+    return integrate_disk(scene, rule.nodes_nm, time_d, cells, pointing, star)
 
 
 def background(scene: Scene, rule: BandRule, time_s) -> Array:

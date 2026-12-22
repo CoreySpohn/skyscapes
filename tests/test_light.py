@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from hwoutils.constants import GM_SUN_AU3_PER_D2, Rearth2AU, d2s
 from hwoutils.testing import ulps
+from optixstuff import Pointing
 from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule
 from optixstuff.spectral import Band
@@ -51,7 +52,8 @@ def test_window():
 
     A dark planet traces the plain mean. At inclination 0.8 the centroid
     of reflected light departs from it even on a circular orbit. The bound
-    allows for time quadrature and the dense trapezoid reference.
+    allows for time quadrature and the dense trapezoid reference. The ends come
+    from a quartic through the five samples, good to 3e-5 over 0.6 radians.
     """
     sky = orbit([True], 0.8)
     times = jnp.array([0.0, 1.0, 7.0]) * d2s
@@ -77,6 +79,10 @@ def test_window():
             np.testing.assert_allclose(result.offset_arcsec[1], expected, rtol=2e-8)
             np.testing.assert_allclose(result.flux[0], 1e6, rtol=float(ulps(8, 1.0)))
             np.testing.assert_allclose(result.flux[1], flux, rtol=2e-8)
+            np.testing.assert_array_equal(result.ends_arcsec[0], 0)
+            ends = positions[:, [0, -1]].T
+            error = abs(result.ends_arcsec[1] - ends).max()
+            assert error < 3e-5 * AXIS / 10
 
 
 @vv.case("planet-phase", "code-verification")
@@ -99,12 +105,14 @@ def test_padded_derivative():
     np.testing.assert_array_equal(result.present, [True, True, False])
     np.testing.assert_array_equal(result.flux[-1], 0)
     np.testing.assert_array_equal(result.offset_arcsec[-1], 0)
+    np.testing.assert_array_equal(result.ends_arcsec[-1], 0)
     plain = sources(orbit([True], 0.7), RULE, 0.0, d2s)
     np.testing.assert_allclose(result.flux[:2], plain.flux, rtol=float(ulps(64, 1.0)))
 
     def loss(p):
         values = read(p)
-        return values.flux[1:].sum() + values.offset_arcsec.sum()
+        places = values.offset_arcsec.sum() + values.ends_arcsec.sum()
+        return values.flux[1:].sum() + places
 
     step = 1.0e-6
     directions = jnp.eye(2)[:, :, None] * jnp.array([1.0, 0.0])
@@ -157,7 +165,7 @@ def test_dust_and_pointing(process):
     def light(scene):
         return (
             sources(scene, RULE, 0.0, 0.0),
-            cell_flux(scene, RULE, 0.0, cells, 45.0),
+            cell_flux(scene, RULE, 0.0, cells, Pointing(45.0)),
             background(scene, RULE, 0.0),
             background(scene, RULE, 90 * d2s),
         )
@@ -170,14 +178,14 @@ def test_dust_and_pointing(process):
     # Hosts have different drawn inclinations. Compare each at its own angles.
     def unit(scene):
         unscaled = eqx.tree_at(lambda s: s.disk, scene, dust)
-        return cell_flux(unscaled, RULE, 0.0, cells, 45.0)
+        return cell_flux(unscaled, RULE, 0.0, cells, Pointing(45.0))
 
     reference = eqx.filter_jit(jax.vmap(jax.vmap(unit)))(batch)
     np.testing.assert_allclose(disk[:, 0], reference[:, 0], rtol=1e-11)
     np.testing.assert_allclose(disk[:, 1], 3 * reference[:, 1], rtol=1e-11)
     assert np.all(first[:, 0] != first[:, 1]) and np.all(first != last)
     single = jax.tree.map(lambda x: x[0, 1], batch)
-    direct = cell_flux(single, RULE, 0.0, cells, 45.0)
+    direct = cell_flux(single, RULE, 0.0, cells, Pointing(45.0))
     np.testing.assert_allclose(direct, disk[0, 1], rtol=float(ulps(256, 1.0)))
     np.testing.assert_allclose(
         last[0, 1],
@@ -216,7 +224,7 @@ def test_tabulated_light():
     def read(scene, rule):
         return (
             sources(scene, rule, 0.0, 0.0).flux,
-            cell_flux(scene, rule, 0.0, grid, 0.0)[:, 0, 0],
+            cell_flux(scene, rule, 0.0, grid, Pointing(0.0))[:, 0, 0],
             background(scene, rule, 0.0),
         )
 
@@ -233,13 +241,10 @@ def test_tabulated_light():
     smooth, cells, _ = read(base, rule)
     w = rule.weights_nm * response(rule.nodes_nm)
     full = read(sky, rule)
-    for flux, dust, zodi in (full, eqx.filter_jit(lambda s: read(s, rule))(sky)):
+    for flux, dust, zodi in (full, eqx.filter_jit(read)(sky, rule)):
         np.testing.assert_allclose(flux @ w, truth * smooth[:, 0] / 1e6, rtol=1e-12)
         np.testing.assert_allclose(dust @ w, truth * cells[0] / 1e6, rtol=1e-12)
         np.testing.assert_allclose(zodi @ w, foreground, rtol=1e-12)
-    with pytest.raises(ValueError, match="fixed BandRule"):
-        eqx.filter_jit(read)(sky, rule)
-
     # Even identical nodes and weights cannot stand in for a declared layout.
     bare = BandRule(rule.nodes_nm, rule.weights_nm, rule.band)
     np.testing.assert_array_equal(sources(base, bare, 0.0, 0.0).flux, smooth)

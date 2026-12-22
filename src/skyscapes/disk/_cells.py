@@ -7,7 +7,8 @@ import jax
 import jax.numpy as jnp
 from hwoutils.constants import arcsec2rad
 from numpy.polynomial.legendre import leggauss
-from optixstuff.grids import SkyOrientation
+from optixstuff.exposure import Pointing
+from optixstuff.grids import PixelGrid, SkyOrientation
 
 from ._los import safe_sqrt
 from .ayo_exozodi import AYOExozodi
@@ -41,7 +42,7 @@ def _edge(x, y, dx, dy, radius):
     return h * scale * (primitive(along + length) - primitive(along))
 
 
-def integrate_disk(system, nodes, time_d, cells, roll_deg, star):
+def integrate_disk(system, nodes, time_d, cells: PixelGrid, pointing: Pointing, star):
     """Sum disk components in photons/s/m^2/nm, sharing each cell boundary."""
     disk = system.disk
     if disk is None:
@@ -53,13 +54,20 @@ def integrate_disk(system, nodes, time_d, cells, roll_deg, star):
                 nodes,
                 time_d,
                 cells,
-                roll_deg,
+                pointing,
                 star,
             )
             for component in disk.components
         )
 
     ny, nx = cells.shape
+    aim = pointing.offset_xy_arcsec
+
+    def from_star(column, row):
+        """Detector coordinates relative to the star, wherever it is pointed."""
+        x, y = cells.pixel_to_unit(column, row)
+        return (x, y) if aim is None else (x - aim[0], y - aim[1])
+
     if isinstance(disk, AYOExozodi):
         radius = disk._edge_arcsec(star, system.dist_pc)
         radius = eqx.error_if(
@@ -68,7 +76,7 @@ def integrate_disk(system, nodes, time_d, cells, roll_deg, star):
             "AYO inverse-square disk needs a positive inner radius or stellar limb",
         )
         row, col = jnp.indices((ny + 1, nx + 1))
-        x, y = cells.pixel_to_unit(col - 0.5, row - 0.5)
+        x, y = from_star(col - 0.5, row - 0.5)
         (a, b), (c, d) = cells.basis
         horizontal = _edge(x[:, :-1], y[:, :-1], a, c, radius)
         vertical = _edge(x[:-1], y[:-1], b, d, radius)
@@ -77,7 +85,7 @@ def integrate_disk(system, nodes, time_d, cells, roll_deg, star):
         spectrum = disk._coefficient(nodes, time_d, star, system.dist_pc)
         return disk.flux_scale * spectrum[:, None, None] * area
 
-    toward = SkyOrientation(roll_deg)
+    toward = SkyOrientation(pointing.roll_deg)
     count = ny * nx
     centers = jnp.indices(cells.shape, dtype=nodes.dtype)[::-1].reshape(2, -1).T
 
@@ -90,7 +98,7 @@ def integrate_disk(system, nodes, time_d, cells, roll_deg, star):
         return delta, jnp.outer(w, w).ravel()
 
     def read(center, delta):
-        x, y = cells.pixel_to_unit(*(center[:, None] + delta))
+        x, y = from_star(*(center[:, None] + delta))
         east, north = toward.detector_to_sky(x, y)
         return system.photon_radiance_at(nodes, time_d, east, north, star=star)
 

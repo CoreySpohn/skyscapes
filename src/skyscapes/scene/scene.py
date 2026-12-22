@@ -701,10 +701,12 @@ class Scene(eqx.Module):
             a_AU: Semi-major axes [AU]; a scalar or shape ``(K_total,)``.
             e: Eccentricities, dimensionless; a scalar or shape ``(K_total,)``.
             i_rad: Inclinations [rad]; a scalar or shape ``(K_total,)``.
-            W_rad: Longitudes of the ascending node [rad]; a scalar or shape
+            W_rad: Position angles, north through east, of the node at which the
+                planet moves away from the observer [rad]; a scalar or shape
                 ``(K_total,)``.
-            w_rad: Arguments of periapsis [rad]; a scalar or shape
-                ``(K_total,)``.
+            w_rad: Arguments of periapsis of the planets' orbits, not of the star's
+                [rad]; a scalar or shape ``(K_total,)``. Papers on radial velocities
+                often give the star's, and the two differ by 180 degrees.
             M0_rad: Mean anomalies at ``epoch_d`` [rad]; a scalar or shape
                 ``(K_total,)``.
             epoch_d: Epoch of the elements, days from the scene epoch.

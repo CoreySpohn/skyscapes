@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.constants import arcsec2rad
+from optixstuff import Pointing
 from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule
 from optixstuff.spectral import Band
@@ -61,17 +62,25 @@ def test_inner_edge():
     np.testing.assert_array_equal(sky.photon_radiance_at(NODES, 0.0, 0.01, 0.0), 0)
     limb = eqx.tree_at(lambda s: s.star, scene(AYOExozodi()), FlatStar(1e6, 0.026))
     np.testing.assert_array_equal(limb.photon_radiance_at(NODES, 0.0, 0.0, 0.0), 0)
-    base = cell_flux(sky, RULE, 0.0, grid, 17.0)
-    np.testing.assert_allclose(cell_flux(limb, RULE, 0.0, grid, 17.0), base, rtol=1e-12)
+    base = cell_flux(sky, RULE, 0.0, grid, Pointing(17.0))
+    np.testing.assert_allclose(
+        cell_flux(limb, RULE, 0.0, grid, Pointing(17.0)), base, rtol=1e-12
+    )
+    # A star aimed one cell to the right and two down takes its dust along.
+    aimed = cell_flux(sky, RULE, 0.0, grid, Pointing(17.0, [20.0, -40.0]))
+    np.testing.assert_allclose(aimed[:, :-2, 1:], base[:, 2:, :-1], rtol=1e-12)
+    with pytest.raises(ValueError, match="one instant"):
+        turning = Pointing(17.0, roll_stop_deg=20.0)
+        cell_flux(sky, RULE, 0.0, grid, turning)
     integrate = eqx.filter_jit(cell_flux)
     for factor in (1, 2, 4):
         fine = grid.refined(factor)
-        result = integrate(sky, RULE, 0.0, fine, 17.0)
+        result = integrate(sky, RULE, 0.0, fine, Pointing(17.0))
         np.testing.assert_allclose(result.sum((1, 2)), expected, rtol=1e-11)
         rebuilt = result.reshape(2, 5, factor, 5, factor).sum((2, 4))
         np.testing.assert_allclose(rebuilt, base, rtol=1e-10, atol=0)
     with pytest.raises(eqx.EquinoxRuntimeError, match="inner radius"):
-        cell_flux(scene(AYOExozodi()), RULE, 0.0, grid, 0.0)
+        cell_flux(scene(AYOExozodi()), RULE, 0.0, grid, Pointing(0.0))
 
 
 @vv.case("disk-brightness", "code-verification")
@@ -83,7 +92,7 @@ def test_moving_hole():
 
     def total(radius):
         changed = eqx.tree_at(lambda s: s.disk.inner_radius_AU, sky, radius)
-        return cell_flux(changed, RULE, 0.0, grid, 37.0).sum()
+        return cell_flux(changed, RULE, 0.0, grid, Pointing(37.0)).sum()
 
     radii = jnp.array([0.003, 0.17, 0.24])
     grads = eqx.filter_jit(jax.vmap(jax.grad(total)))(radii)
@@ -108,6 +117,7 @@ class _Spot(AbstractDisk):
 def test_spot():
     """A spot coincident with the planet lands left of center, then above.
 
+    An offset of the pointing moves it along the detector's axes at any roll.
     The two Gaussian integrals separate. Compare to their error functions
     in absolute photon units. The spot width is 0.3 pixels.
     """
@@ -117,7 +127,7 @@ def test_spot():
     np.testing.assert_allclose(offset, [0.03, 0.04], rtol=1e-13)
 
     def read(roll):
-        return cell_flux(sky, RULE, 0.0, grid, roll)
+        return cell_flux(sky, RULE, 0.0, grid, Pointing(roll))
 
     def integral(center):
         edges = (np.arange(14) - 6.5) * 0.01
@@ -127,13 +137,17 @@ def test_spot():
             * np.diff(erf((edges - center) / (np.sqrt(2) * 0.003)))
         )
 
+    aimed = cell_flux(sky, RULE, 0.0, grid, Pointing(90.0, [20.0, -10.0]))
     rolls = jnp.array([0.0, 90.0])
     mapped = eqx.filter_jit(jax.vmap(read))(rolls)
 
     def signal(scale):
         changed = eqx.tree_at(lambda s: s.disk.flux_scale, sky, scale)
-        return cell_flux(changed, RULE, 0.0, grid, 0.0).sum()
+        return cell_flux(changed, RULE, 0.0, grid, Pointing(0.0)).sum()
 
+    np.testing.assert_allclose(
+        aimed[:, :-1, 2:], mapped[1, :, 1:, :-2], rtol=0, atol=1e-10 * mapped.max()
+    )
     derivative = eqx.filter_jit(jax.grad(signal))(2.0)
     total = NODES.sum() * 2 * np.pi * 0.003**2 * arcsec2rad**2
     np.testing.assert_allclose(derivative, total, rtol=1e-10)
@@ -169,7 +183,7 @@ def test_thin_ring():
     grid = PixelGrid.regular((5, 5), 0.04, "arcsec")
     expected = NODES * np.pi**1.5 * 0.0004 * arcsec2rad**2
     for factor in (1, 2, 4):
-        flux = cell_flux(sky, RULE, 0.0, grid.refined(factor), 27.0)
+        flux = cell_flux(sky, RULE, 0.0, grid.refined(factor), Pointing(27.0))
         np.testing.assert_allclose(flux.sum((1, 2)), expected, rtol=1.0e-5)
 
 
@@ -184,7 +198,7 @@ def test_compiled_augereau():
     cells = PixelGrid.regular((13, 13), 0.02, "arcsec")
 
     def read(roll):
-        return cell_flux(sky, RULE, 0.0, cells, roll)
+        return cell_flux(sky, RULE, 0.0, cells, Pointing(roll))
 
     angle = jnp.array(33.0)
     plain = read(angle)
