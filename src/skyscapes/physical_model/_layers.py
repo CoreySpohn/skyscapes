@@ -423,8 +423,10 @@ def reflect(dtau, share, moments, ground, directions: int) -> Reflection:
         hwoutils.precision.PrecisionError: If float64 is not enabled.
     """
     require_float64("A reflected-light solve with directions")
+    # The widest float, which the line above made float64.
+    dtype = jax.dtypes.canonicalize_dtype(float)
     dtau, share, moments, ground = (
-        jnp.asarray(a, jnp.float64) for a in (dtau, share, moments, ground)
+        jnp.asarray(a, dtype) for a in (dtau, share, moments, ground)
     )
     if moments.ndim == 2:
         moments = moments[..., None]
