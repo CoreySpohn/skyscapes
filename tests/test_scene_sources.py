@@ -663,6 +663,30 @@ def test_a_composite_derives_its_knots_from_its_components():
             Quadrature.build([Band(650.0, 700.0)])
         )
 
+    # A float32 copy of a grid shares its knots, whichever table is longer.
+    # Unit contrasts under a unit star integrate to twice the band width.
+    grid = np.array([500.1, 550.1, 600.1, 700.1])
+    single = grid.astype(np.float32).astype(np.float64)
+    bands = Quadrature.build([Band(500.1, 600.1)])
+    phases = other.phase_angle_deg
+    for knots in ((grid[:3], single), (single[:3], grid), (single, grid[:3])):
+        total = SumPhysicalModel(
+            tuple(GridPhysicalModel(k, phases, np.ones((1, k.size, 3))) for k in knots)
+        )
+        assert len(total.knots) == 3
+        scene = _scene(FlatStar(1.0), (total,))
+        planets = eqx.filter_jit(scene.sources)(
+            bands, scene.resolution(bands), TIMES
+        ).planets
+        area = planets[0, :, 0, 0] @ bands.weights_nm[0]
+        assert jnp.abs(area - 200.0) <= roundoff(200.0, n_ops=64)
+    touching = tuple(
+        GridPhysicalModel(k, phases, np.ones((1, 2, 3)))
+        for k in ([500.0, 600.00001], [600.0, 700.0])
+    )
+    with pytest.raises(ValueError, match="overlapping"):
+        _ = SumPhysicalModel(touching).knots
+
 
 @pytest.mark.parametrize("scalar_time", [False, True], ids=["array", "scalar"])
 def test_numpy_and_jax_input_build_one_scene(rule, precision, scalar_time):

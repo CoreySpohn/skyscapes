@@ -2,7 +2,7 @@
 
 import numpy as np
 from jaxtyping import Array
-from optixstuff.spectral import Knots, spectral_breaks
+from optixstuff.spectral import Knots, same_wavelength, spectral_breaks
 
 from .._tables import SMOOTH_DEGREE
 from .base import AbstractPhysicalModel
@@ -44,10 +44,13 @@ class SumPhysicalModel(AbstractPhysicalModel):
             return grids[0]
         low = max(grid.nm[0] for grid in grids)
         high = min(grid.nm[-1] for grid in grids)
-        if low >= high:
+        if low >= high or same_wavelength(low, high):
             raise ValueError("Use planet spectra with overlapping wavelength ranges")
         merged = grids[0].union(*grids[1:]).nm
-        return Knots(np.unique(np.clip(merged, low, high)))
+        inside = ((merged >= low) | same_wavelength(merged, low)) & (
+            (merged <= high) | same_wavelength(merged, high)
+        )
+        return Knots(merged[inside])
 
     @property
     def spectral_degree(self) -> int:
