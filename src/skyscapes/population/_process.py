@@ -9,6 +9,7 @@ import priorities
 from hwoutils.constants import GM_SUN_AU3_PER_D2, Mearth2kg, Msun2kg
 from hwoutils.epoch import Epoch
 from hwoutils.precision import like, require_float64
+from optixstuff.spectral import Knots
 from orbix.system import Body, SkyFrame, enclosed_mu, jacobi_to_barycentric
 from orbix.system import System as DynamicsSystem
 from orbix.system.frame_orbit import FrameOrbit
@@ -95,12 +96,12 @@ class _TypeReflector(AbstractPhysicalModel):
 
     Attributes:
         type_index: Integer index of each planet's type into ``spectrum``.
-        wavelengths_nm: Common wavelength grid of the spectra [nm].
+        knots: Static wavelength grid of the linear albedo spectra [nm].
         spectrum: Geometric albedo spectra, shape ``(n_types, n_wavelengths)``.
     """
 
     type_index: jax.Array
-    wavelengths_nm: jax.Array
+    knots: Knots = eqx.field(static=True)
     spectrum: jax.Array
 
     def geometric_albedo(self, wavelength_nm):
@@ -113,9 +114,7 @@ class _TypeReflector(AbstractPhysicalModel):
             Geometric albedo of each planet's type, dimensionless, with the
             shape of ``type_index``.
         """
-        return _type_albedo(
-            self.type_index, wavelength_nm, self.wavelengths_nm, self.spectrum
-        )
+        return _type_albedo(self.type_index, wavelength_nm, self.knots, self.spectrum)
 
     def contrast(
         self, phase_angle_rad, star_planet_distance_AU, wavelength_nm, Rp_Rearth

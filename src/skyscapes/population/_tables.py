@@ -22,6 +22,7 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.interpolation import interp_linear
+from optixstuff.spectral import Knots, as_knots
 from scipy.interpolate import RectBivariateSpline
 from scipy.stats import norm
 
@@ -546,7 +547,7 @@ class PlanetTypes(eqx.Module):
         weight: ``[n_types]`` conditional selection weight among types eligible
             at a planet's radius and separation, not a marginal frequency.
         earth_candidate: ``bool[n_types]`` whether the type is an exoEarth candidate.
-        wavelength_nm: ``[n_wavelengths]`` common wavelength grid of the spectra.
+        wavelength_nm: ``[n_wavelengths]`` static wavelength knots of the spectra.
         albedo: ``[n_types, n_wavelengths]`` geometric albedo spectra.
     """
 
@@ -557,7 +558,7 @@ class PlanetTypes(eqx.Module):
     a_max_AU: jnp.ndarray
     weight: jnp.ndarray
     earth_candidate: jnp.ndarray
-    wavelength_nm: jnp.ndarray
+    wavelength_nm: Knots = eqx.field(static=True, converter=as_knots)
     albedo: jnp.ndarray
 
     def geometric_albedo(self, type_index, wavelength_nm):
@@ -576,7 +577,7 @@ class PlanetTypes(eqx.Module):
 def _type_albedo(type_index, wavelength_nm, wavelengths_nm, spectrum):
     """Shared indexed spectrum interpolation for tables and scene reflectors."""
     spectra = interp_linear(
-        wavelength_nm, wavelengths_nm, spectrum, axis=1, tail="raise"
+        wavelength_nm, wavelengths_nm.nm, spectrum, axis=1, tail="raise"
     )
     return spectra[jnp.asarray(type_index, jnp.int32)]
 
@@ -607,6 +608,6 @@ def load_planet_types():
         a_max_AU=column(4),
         weight=column(5),
         earth_candidate=jnp.asarray([row[6] == "True" for row in rows]),
-        wavelength_nm=jnp.asarray(spectra["wavelength_nm"]),
+        wavelength_nm=spectra["wavelength_nm"],
         albedo=jnp.asarray(spectra["albedo"]),
     )

@@ -8,9 +8,13 @@ import jax.numpy as jnp
 import numpy as np
 import priorities
 import pytest
+from hwoutils.constants import GM_SUN_AU3_PER_D2, Rearth2AU
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from hwoutils.precision import PrecisionError
+from hwoutils.testing import ulps
+from optixstuff.spectral import Band, Quadrature
+from orbix.system import FrameOrbit
 
 from skyscapes.disk import AYOExozodi
 from skyscapes.population import (
@@ -18,6 +22,7 @@ from skyscapes.population import (
     OccurrencePopulation,
     PlanetTypes,
     PopulationConfig,
+    load_planet_types,
     occurrence_table_from_grid,
 )
 from skyscapes.scene import FlatStar, Scene
@@ -27,7 +32,6 @@ def _star_relative_a(s):
     from skyscapes.population._process import _relative_orbits
 
     r, v, mass = _relative_orbits(s)
-    from hwoutils.constants import GM_SUN_AU3_PER_D2
 
     mu = GM_SUN_AU3_PER_D2 * (s.star_mass_Msun + mass)
     return 1 / (2 / jnp.linalg.norm(r, axis=-1) - jnp.sum(v * v, axis=-1) / mu)
@@ -209,9 +213,8 @@ def test_mark_density_normalization(process, marks):
     A uniform classical-box importance estimate allows four measured
     standard errors on 1536 draws from an independent proposal.
     """
-    from hwoutils.constants import GM_SUN_AU3_PER_D2, Mearth2kg, Msun2kg
+    from hwoutils.constants import Mearth2kg, Msun2kg
     from orbix.system.charts import ClassicalChart
-    from orbix.system.frame_orbit import FrameOrbit
 
     host, scene = marks
     # A proper sub-box of the first occurrence cell, with uniform proposal in
@@ -371,6 +374,37 @@ def test_mark_density_support(process, marks):
         process.log_intensity(single, host),
         process.mark_log_density(single, host) + process.log_rate(host)[0],
     )
+
+
+def test_jupiter_band_integral(process):
+    """Fails if the four quadrature nodes miss the tabulated planetary spectrum.
+
+    For a unit flat star and a circular face-on orbit at 1 AU, the Lambert
+    phase is 1/pi. Trapezoids integrate every linear cell exactly. Allow 64
+    roundings for geometry, interpolation and the two reduction trees.
+    """
+    types = load_planet_types()
+    population = replace(process, types=types)
+    host = jax.tree.map(lambda x: x[:1], _hosts())
+    orbit = FrameOrbit.from_classical(
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, mu_AU3_per_d2=GM_SUN_AU3_PER_D2
+    )
+    index = types.names.index("Jupiter")
+    scene = population.mark_build(host, orbit, 318.0, index, dust_free=True)
+    rule = Quadrature.build([Band(1500.0, 1800.0)], order=4)
+    resolution = scene.resolution(rule)
+    sources = eqx.filter_jit(scene.sources)(rule, resolution, jnp.zeros(1))
+    integral = sources.planets[0, :, 0, 0] @ rule.weights_nm[0]
+    wave = types.wavelength_nm.nm
+    inside = (wave >= 1500) & (wave <= 1800)
+    area = np.trapezoid(np.asarray(types.albedo[index])[inside], wave[inside])
+    radius_AU = float(scene.planets[0].Rp_Rearth[0]) * Rearth2AU
+    expected = area * radius_AU**2 / np.pi
+    np.testing.assert_allclose(
+        integral, expected, rtol=0, atol=float(ulps(64, integral))
+    )
+    with pytest.raises(ValueError, match="leaves the table"):
+        scene.resolution(Quadrature.build([Band(1990.0, 2010.0)]))
 
 
 def test_type_photometry(process, marks):
@@ -567,7 +601,6 @@ def test_structure_padding_and_compile(process, packed_mark):
     enclosed = scene.star_mass_Msun[..., None] + jnp.cumsum(
         scene.dynamics.planets.mass_Msun, axis=-1
     )
-    from hwoutils.constants import GM_SUN_AU3_PER_D2
 
     np.testing.assert_allclose(
         np.asarray(scene.dynamics.orbits.mu_AU3_per_d2)[valid],
