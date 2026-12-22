@@ -294,7 +294,9 @@ def test_rotating_surface():
     values = compiled(batch, parameters)
     uniform = parameters.at[:2].set(0.3).at[3].set(0.0)
     lambert = eqx.filter_jit(jax.vmap(lambda s: s.contrasts(550.0, jnp.asarray(days))))
-    np.testing.assert_array_equal(compiled(batch, uniform), lambert(batch))
+    # Two compiled programs may round their last digits differently.
+    same = {"rtol": 16 * np.finfo(float).eps, "atol": 0}
+    np.testing.assert_allclose(compiled(batch, uniform), lambert(batch), **same)
     for i, sky in enumerate(skies):
         truth = _patches(days, inclinations[i], 256)
         for actual in (read(sky, parameters), values[i]):
@@ -302,7 +304,9 @@ def test_rotating_surface():
             np.testing.assert_allclose(
                 actual[0] * (AXIS / Rearth2AU) ** 2, truth, atol=3e-5, rtol=0
             )
-        np.testing.assert_array_equal(read(sky, uniform), sky.contrasts(550.0, days))
+        np.testing.assert_allclose(
+            read(sky, uniform), sky.contrasts(550.0, days), **same
+        )
 
 
 @vv.case("planet-phase", "code-verification")
