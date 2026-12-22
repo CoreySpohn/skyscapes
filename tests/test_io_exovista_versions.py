@@ -29,6 +29,7 @@ from hwoutils.precision import precision_of
 from hwoutils.testing import ulps
 from optixstuff.spectral import Band, Knots, Quadrature, Resolution
 
+from skyscapes._sample_time import SampleOrigin, with_sample_origin
 from skyscapes.io import (
     exovista_header,
     from_exovista,
@@ -195,6 +196,8 @@ def test_header_is_host_data_beside_a_batchable_scene(scene_file):
         for p in (a, b)
     ]
     assert not hasattr(scenes[0].star, "metadata")
+    # The first file starts at day zero, which the reader stores as no origin.
+    scenes[0] = with_sample_origin(scenes[0], SampleOrigin(0.0))
     batch = stack_scenes(scenes)
     assert batch.batch_shape == (2,)
     np.testing.assert_array_equal(batch.ra_deg, [10.0, 200.0])
