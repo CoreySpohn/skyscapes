@@ -517,7 +517,7 @@ zodi = AYOZodi(
     surface_brightness_mag_arcsec2=22.0,
 )
 
-# Realistic position-dependent
+# Realistic position-dependent; the scene needs a sky position and an epoch
 zodi = LeinertZodi()
 
 # Externally computed

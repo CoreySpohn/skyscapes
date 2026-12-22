@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import zodi
 from hwoutils import constants as const
+from hwoutils.epoch import Epoch
 from hwoutils.numerics import eps
 from orbix.observatory import ecliptic_pointing
 from orbix.system import SkyFrame
@@ -14,7 +15,8 @@ from zodi.tables import TABLE19_WAVELENGTH_UM
 
 from skyscapes import AbstractLocalZodi, AYOZodi, LeinertZodi, PrecomputedZodi
 
-FRAME = SkyFrame(10.0, ra_deg=100.0, dec_deg=-20.0)
+DATE = Epoch(2461000.5)
+FRAME = SkyFrame(10.0, DATE, ra_deg=100.0, dec_deg=-20.0)
 UNPLACED = SkyFrame(10.0)
 TIME_D = 40.0
 
@@ -74,7 +76,7 @@ def test_radiance_contract(kind):
     assert actual.shape == wave.shape
     np.testing.assert_allclose(actual, expected, rtol=3e-14, atol=0)
     if kind is not LeinertZodi:
-        other = SkyFrame(10.0, ra_deg=10.0, dec_deg=75.0)
+        other = SkyFrame(10.0, DATE, ra_deg=10.0, dec_deg=75.0)
         np.testing.assert_array_equal(actual, model.photon_radiance(wave, other, 0.0))
         np.testing.assert_array_equal(
             actual, model.photon_radiance(wave, UNPLACED, TIME_D)
@@ -109,7 +111,7 @@ def test_leinert_follows_the_frame_and_the_time():
     assert np.all(np.abs(np.asarray(expected / swapped) - 1) > 0.1)
     later = model.photon_radiance(wave, FRAME, TIME_D + 90.0)
     elsewhere = model.photon_radiance(
-        wave, SkyFrame(10.0, ra_deg=250.0, dec_deg=30.0), TIME_D
+        wave, SkyFrame(10.0, DATE, ra_deg=250.0, dec_deg=30.0), TIME_D
     )
     assert np.all(np.asarray(later) != np.asarray(expected))
     assert np.all(np.asarray(elsewhere) != np.asarray(expected))
@@ -159,6 +161,26 @@ def test_leinert_refuses_an_unplaced_frame_and_the_others_do_not():
     assert np.all(np.isfinite(AYOZodi().photon_radiance(wave, UNPLACED, TIME_D)))
     table = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.array([1.0, 2.0]))
     assert np.all(np.isfinite(table.photon_radiance(wave, UNPLACED, TIME_D)))
+
+
+def test_leinert_refuses_a_scene_without_a_date():
+    """Fails if a scene without a date gets the Sun of day zero.
+
+    Neither an epoch nor an absolute time says when the target is seen. A Julian date
+    given as the time, with the epoch left at day zero, is a date: it gives the radiance
+    of the same instant counted from an epoch. In 32 bits such a date resolves a quarter
+    of a day, in which the Sun moves by a quarter of a degree.
+    """
+    wave = jnp.array([550.0])
+    undated = SkyFrame(10.0, ra_deg=100.0, dec_deg=-20.0)
+    model = LeinertZodi()
+    for read in (model.photon_radiance, eqx.filter_jit(model.photon_radiance)):
+        with pytest.raises(RuntimeError, match="no date"):
+            read(wave, undated, jnp.asarray(TIME_D))
+        dated = read(wave, FRAME, jnp.asarray(TIME_D))
+        julian = read(wave, undated, jnp.asarray(2461000.5 + TIME_D))
+        np.testing.assert_allclose(julian, dated, rtol=2e-3, atol=0)
+    assert np.isfinite(AYOZodi().photon_radiance(wave, undated, TIME_D)).all()
 
 
 @pytest.mark.parametrize("kind", [AYOZodi, LeinertZodi, PrecomputedZodi])

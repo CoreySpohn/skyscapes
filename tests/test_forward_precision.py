@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from hwoutils.constants import Rsun2m
 from hwoutils.conversions import nm_to_wavenumber_cm, wavenumber_cm_to_nm
+from hwoutils.epoch import Epoch
 from hwoutils.leaves import canonical
 from hwoutils.testing import assert_precision_closed, precision_pair, ulps
 from hwoutils.testing._numerical import _first_wide, _subjaxprs, _wide_dtype
@@ -719,7 +720,7 @@ def test_local_zodi_forward_closure(promotion, kind, reader):
         "leinert": LeinertZodi(),
         "table": PrecomputedZodi([500.0, 650.0], jnp.array([2.0, 3.0])),
     }[kind]
-    frame = _scene(FlatStar(4.0)).sky_frame
+    frame = _scene(FlatStar(4.0), epoch=Epoch(2461000.5)).sky_frame
     t, w = jnp.asarray(0.75), jnp.asarray(560.0)
     if reader in {"photon_radiance", "integer_wavelength"}:
         if reader == "integer_wavelength":

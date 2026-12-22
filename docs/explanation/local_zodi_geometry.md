@@ -41,18 +41,21 @@ time in days from it. A scene that carries a sky position supplies the
 first three through `scene.sky_frame`, so a caller never computes the angles:
 `LeinertZodi.photon_radiance(wavelength_nm, sky_frame, time_d)` takes the
 frame and the time and derives both. A scene without a position (`ra_deg` is
-`None`) raises a `ValueError` naming the missing position; `AYOZodi` and
-`PrecomputedZodi` ignore the frame.
+`None`) raises a `ValueError` naming the missing position. A scene without a date
+is refused as well, since the place of the Sun depends on it: give the scene an
+`epoch`, or absolute Julian dates as `time_d`. `AYOZodi` and `PrecomputedZodi`
+ignore the frame.
 
 ```python
 import jax.numpy as jnp
+from hwoutils.epoch import Epoch
 from orbix.observatory import ecliptic_pointing
 from orbix.system import SkyFrame
 
 from skyscapes import LeinertZodi
 
 zodi = LeinertZodi()
-frame = SkyFrame(10.0, ra_deg=100.0, dec_deg=-20.0)
+frame = SkyFrame(10.0, Epoch(2461000.5), ra_deg=100.0, dec_deg=-20.0)
 wavelength_nm = jnp.array([500.0, 600.0])
 
 flux = zodi.photon_radiance(wavelength_nm, frame, 120.0)  # ph/s/m^2/nm/sr
