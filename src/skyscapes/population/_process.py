@@ -29,7 +29,13 @@ from ._draw import (
     earth_like,
 )
 from ._stability import _MASS_RATIO, _standing
-from ._tables import OccurrenceTable, PlanetTypes, _type_albedo, mass_to_radius
+from ._tables import (
+    OccurrenceTable,
+    PlanetTypes,
+    _scatter_log_density,
+    _scattered,
+    _type_albedo,
+)
 
 
 class HostStars(eqx.Module):
@@ -175,6 +181,14 @@ def _per_system(read, system, per_star):
     return read(system, _of_star(per_star, system))
 
 
+def _cell_of(x, edges):
+    """Index of the cell that holds x, its width in ln(x), and whether there is one."""
+    i = jnp.searchsorted(edges, x, side="right") - 1
+    inside = (i >= 0) & (i < edges.size - 1)
+    i = jnp.clip(i, 0, edges.size - 2)
+    return i, jnp.log(edges[i + 1] / edges[i]), inside
+
+
 def _require_dust_free(dust_free):
     """Require explicit consent to an unplaced scene without dust."""
     if not (isinstance(dust_free, bool | np.bool_) and dust_free):
@@ -197,7 +211,10 @@ class OccurrencePopulation(eqx.Module):
     of a star is Poisson with mean :meth:`rate`. Each planet is drawn on its own:
     log-uniform in scaled separation and mass inside a cell, with an isotropic
     orbit, an eccentricity from config.eccentricity (circular when None) and a
-    type with the probabilities of the type table.
+    type with the probabilities of the type table. Below 10 Earth radii the
+    rates are published in radius. There the radius stays as drawn and the mass
+    scatters about the mean mass at that radius. Above, the mass stays and the
+    radius scatters.
 
     :meth:`log_intensity` is the density of planets at these rates, and
     :meth:`log_prob` the probability density of the planets of a star.
@@ -266,7 +283,12 @@ class OccurrencePopulation(eqx.Module):
         )
         a_edges, m_edges = self.occurrence.a_edges_AU, self.occurrence.mass_edges_Mearth
         a_scaled = priorities.LogUniform(a_edges[ia], a_edges[ia + 1]).sample(keys[1])
-        mass = priorities.LogUniform(m_edges[im], m_edges[im + 1]).sample(keys[2])
+        nominal_mass = priorities.LogUniform(m_edges[im], m_edges[im + 1]).sample(
+            keys[2]
+        )
+        mass, radius = _scattered(
+            nominal_mass, jax.random.normal(keys[7], (n,), cumulative.dtype)
+        )
         node, peri, anomaly = (
             _draw_angle(k, (n,), cumulative) for k in jax.random.split(keys[3], 3)
         )
@@ -282,12 +304,13 @@ class OccurrencePopulation(eqx.Module):
             self.types,
             self.config,
             a_scaled,
-            mass_to_radius(mass),
+            radius,
             jnp.ones(n, bool),
         )
         return dict(
             a_AU=a_scaled * jnp.sqrt(luminosity),
             mass=mass,
+            radius=radius,
             e=e,
             i_rad=inc,
             W_rad=node,
@@ -333,6 +356,7 @@ class OccurrencePopulation(eqx.Module):
         return self._finish_system(
             orbit,
             marks["mass"],
+            marks["radius"],
             marks["type_index"],
             valid,
             star,
@@ -346,6 +370,7 @@ class OccurrencePopulation(eqx.Module):
         self,
         orbit,
         mass_earth,
+        radius,
         label,
         valid,
         star,
@@ -367,7 +392,6 @@ class OccurrencePopulation(eqx.Module):
             self.types.wavelength_nm,
             self.types.albedo,
         )
-        radius = mass_to_radius(mass_earth)
         return Scene(
             star,
             Planet(
@@ -537,18 +561,20 @@ class OccurrencePopulation(eqx.Module):
         )(marks)
 
     def mark_read(self, system):
-        """Read a capacity-one scene as (relative orbit, mass_Mearth, label).
+        """Read one planet as (relative orbit, mass_Mearth, radius_Rearth, label).
 
         Each returned scalar leaf has the scene batch shape B; the orbit
         quaternion has shape B + (4,). The state is at scene time zero.
-        Padded entries have finite filler, zero mass and int32 label zero.
+        Padded entries have a finite orbit, zero mass and radius, and int32
+        label zero.
 
         Args:
             system: A capacity-one scene, batched or not.
 
         Returns:
-            A tuple of the star-relative orbit, the planet mass [Earth masses]
-            and the int32 type label, each with the scene batch shape B.
+            A tuple of the star-relative orbit, the planet mass [Earth masses],
+            the planet radius [Earth radii] and the int32 type label, each with
+            the scene batch shape B.
         """
         if system.capacity != 1:
             raise ValueError("mark_read requires capacity one")
@@ -561,30 +587,31 @@ class OccurrencePopulation(eqx.Module):
                 mu_AU3_per_d2=GM_SUN_AU3_PER_D2 * (scene.star_mass_Msun + mass[0]),
                 epoch_d=like(0.0, r),
             )
-            label = scene.planets[0].physical_model.type_index[0]
-            return (
-                orbit,
-                mass[0] / _MASS_RATIO,
-                jnp.where(scene.valid[0], label, 0).astype(jnp.int32),
-            )
+            planet = scene.planets[0]
+            label = jnp.where(scene.valid[0], planet.physical_model.type_index[0], 0)
+            radius = jnp.where(scene.valid[0], planet.Rp_Rearth[0], 0.0)
+            return orbit, mass[0] / _MASS_RATIO, radius, label.astype(jnp.int32)
 
         read = one
         for _ in system.batch_shape:
             read = jax.vmap(read)
         return read(system)
 
-    def mark_build(self, star, orbit, mass_Mearth, label, *, dust_free: bool):
+    def mark_build(
+        self, star, orbit, mass_Mearth, radius_Rearth, label, *, dust_free: bool
+    ):
         """Build capacity-one scenes with batch B from star-relative marks.
 
-        star is a HostStars of length one; orbit scalar leaves, mass_Mearth
-        and int32 label have shape B. The supplied orbit epoch is in days
-        from the scene epoch. Stellar and planet masses set the dynamics rate;
-        radius and reflection use the same relations as mark_sample.
+        star is a HostStars of length one; orbit scalar leaves, mass_Mearth,
+        radius_Rearth and int32 label have shape B. The supplied orbit epoch is
+        in days from the scene epoch. Stellar and planet masses set the dynamics
+        rate.
 
         Args:
             star: ``HostStars`` of length one.
             orbit: Star-relative orbit with scalar leaves of batch shape B.
             mass_Mearth: Planet masses [Earth masses], shape B.
+            radius_Rearth: Planet radii [Earth radii], shape B.
             label: Integer type index of each planet, shape B.
             dust_free: Pass the static value True to accept scenes without a
                 disk, local zodi, sky coordinates or a stored host ID.
@@ -595,12 +622,19 @@ class OccurrencePopulation(eqx.Module):
         _require_dust_free(dust_free)
         if star.star_id.shape != (1,):
             raise ValueError("mark_build requires HostStars of length one")
-        mass_Mearth, label = jnp.asarray(mass_Mearth), jnp.asarray(label, jnp.int32)
-        if mass_Mearth.shape != orbit.a_AU.shape or label.shape != orbit.a_AU.shape:
-            raise ValueError("orbit, mass_Mearth and label must share batch shape B")
+        mass_Mearth, radius_Rearth = (
+            jnp.asarray(mass_Mearth),
+            jnp.asarray(radius_Rearth),
+        )
+        label = jnp.asarray(label, jnp.int32)
+        shape = orbit.a_AU.shape
+        if any(x.shape != shape for x in (mass_Mearth, radius_Rearth, label)):
+            raise ValueError(
+                "orbit, mass_Mearth, radius_Rearth and label must share batch shape B"
+            )
         host = jax.tree.map(lambda x: x[0], star.star)
 
-        def one(relative, mass, index):
+        def one(relative, mass, radius, index):
             # For one planet the relative and Jacobi frames coincide.
             mu = GM_SUN_AU3_PER_D2 * (star.mass_Msun[0] + mass * _MASS_RATIO)
             relative = eqx.tree_at(
@@ -609,6 +643,7 @@ class OccurrencePopulation(eqx.Module):
             return self._finish_system(
                 jax.tree.map(lambda x: x[None], relative),
                 mass[None],
+                radius[None],
                 index[None],
                 jnp.ones(1, bool),
                 host,
@@ -619,7 +654,7 @@ class OccurrencePopulation(eqx.Module):
         build = one
         for _ in orbit.a_AU.shape:
             build = jax.vmap(build)
-        return build(orbit, mass_Mearth, label)
+        return build(orbit, mass_Mearth, radius_Rearth, label)
 
     def _density_one(self, system, luminosity):
         r, v, mass_sun = _relative_orbits(system)
@@ -631,25 +666,25 @@ class OccurrencePopulation(eqx.Module):
         evec = jnp.where(system.valid[:, None], evec, jnp.array([0.2, 0.0, 0.0]))
         eccentricity = jnp.linalg.norm(evec, axis=-1)
         m = mass_sun / _MASS_RATIO
-        safe_m = jnp.where(m > 0, m, 1.0)
+        radius = system.planets[0].Rp_Rearth
+        exists = (m > 0) & (radius > 0)
+        m, radius = jnp.where(exists, m, 1.0), jnp.where(exists, radius, 1.0)
         scaled = a / jnp.sqrt(luminosity)
         table = self.occurrence
-        ia = jnp.searchsorted(table.a_edges_AU, scaled, side="right") - 1
-        im = jnp.searchsorted(table.mass_edges_Mearth, safe_m, side="right") - 1
-        in_grid = (
-            (ia >= 0)
-            & (ia < table.rate.shape[0])
-            & (im >= 0)
-            & (im < table.rate.shape[1])
-        )
-        ia = jnp.clip(ia, 0, table.rate.shape[0] - 1)
-        im = jnp.clip(im, 0, table.rate.shape[1] - 1)
         rates = self._rates()
+        ia, a_width, in_a = _cell_of(scaled, table.a_edges_AU)
+        # A mass and a radius can come from a planet named by either of the two.
+        nominal, scatter, drawn = _scatter_log_density(m, radius)
+        im, m_width, in_m = _cell_of(nominal, table.mass_edges_Mearth)
         cell = rates[ia, im]
-        widths = jnp.log(table.a_edges_AU[ia + 1] / table.a_edges_AU[ia]) * jnp.log(
-            table.mass_edges_Mearth[im + 1] / table.mass_edges_Mearth[im]
-        )
-        weights = _type_weights(self.types, self.config, scaled, mass_to_radius(safe_m))
+        possible = drawn & in_m & (cell > 0)
+        found = jnp.any(possible, axis=0)
+        log_cell = jax.scipy.special.logsumexp(
+            jnp.log(jnp.where(possible, cell, 1.0)) - jnp.log(m_width) + scatter,
+            axis=0,
+            where=possible | ~found,
+        ) - jnp.log(a_width)
+        weights = _type_weights(self.types, self.config, scaled, radius)
         total = weights.sum(axis=-1)
         index = system.planets[0].physical_model.type_index
         fallback = self.types.names.index("Mars") if "Mars" in self.types.names else 0
@@ -663,9 +698,9 @@ class OccurrencePopulation(eqx.Module):
         )
         ecc_logp = self.config.eccentricity.log_prob(eccentricity)
         support = (
-            in_grid
-            & (cell > 0)
-            & (m > 0)
+            in_a
+            & found
+            & exists
             & (energy > 0)
             & jnp.isfinite(ecc_logp)
             & (index == index.astype(jnp.int32))
@@ -675,10 +710,8 @@ class OccurrencePopulation(eqx.Module):
         )
         safe_e = jnp.where(eccentricity > 0, eccentricity, 1.0)
         logp = (
-            jnp.log(jnp.where(cell > 0, cell, 1.0))
+            log_cell
             - jnp.log(rates.sum())
-            - jnp.log(widths)
-            - jnp.log(safe_m)
             - jnp.log(safe_e)
             + jnp.where(jnp.isfinite(ecc_logp), ecc_logp, 0.0)
             - jnp.log(2 * jnp.pi)
@@ -687,14 +720,18 @@ class OccurrencePopulation(eqx.Module):
         return jnp.where(system.valid, jnp.where(support, logp, -jnp.inf), 0.0)
 
     def mark_log_density(self, system, stars):
-        """Log mark density, B + (K,), against dnu dMearth and type counting.
+        """Log density of a planet's marks, B + (K,), against dnu dM dR and types.
+
+        M is the mass in Earth masses, R the radius in Earth radii, and types
+        are counted.
 
         dnu is the reference measure of ClassicalChart.log_volume: normalized
         Haar orientation measure times dex dey dln(a), no constant omitted.
-        Write da=ln(a_hi/a_lo), dm=ln(m_hi/m_lo), de=1/p_e with p_e the
-        eccentricity density, p_t=type prob.
-        q(ln a,e,c,W,w,M,m,t) = (rate_cell/rate)*p_t/[da*dm*m*de*2*(2*pi)^3].
-        For x=(ln a,logit e,atanh c,W,w,M), q_x=q*e*(1-e)*(1-c*c).
+        Write da=ln(a_hi/a_lo) for the cell in separation, p_mr for the density
+        of mass and radius times the share of the cell, de=1/p_e with p_e the
+        eccentricity density, p_t=type prob, and L for the mean anomaly.
+        q(ln a,e,c,W,w,L,M,R,t) = p_mr*p_t/[da*de*2*(2*pi)^3].
+        For x=(ln a,logit e,atanh c,W,w,L), q_x=q*e*(1-e)*(1-c*c).
         exp(ClassicalChart.log_volume(x))=e*e*(1-e)*(1-c*c)/(8*pi^2), the
         factor being the normalized Haar volume.
         Thus log p_nu=log q_x-log_volume=log q-log e+log(8*pi^2), which the
@@ -709,9 +746,14 @@ class OccurrencePopulation(eqx.Module):
         Circular orbits (config.eccentricity None) make it singular and raise
         ValueError on the host, also at trace construction.
 
+        Mass and radius scatter about the mean relation. Below 10 Earth radii
+        the radius names the cell of the rate table and the mass is log-normal
+        at that radius; above, the mass names the cell and the radius is
+        log-normal at that mass. Where both can give the same mass and radius,
+        p_mr is their sum.
+
         stars has length S matching the last batch axis, or length one to
-        broadcast a single host across B. Padded slots return zero. Radius
-        is the deterministic mass-radius image, not an independent coordinate.
+        broadcast a single host across B. Padded slots return zero.
 
         Args:
             system: Scene or batched scene of capacity K.
@@ -784,9 +826,9 @@ class OccurrencePopulation(eqx.Module):
         """Whether each planet is an exoEarth candidate, bool B + (K,).
 
         Applies :func:`earth_like` to the star-relative osculating semi-major
-        axis at scene time zero, the mass-radius image of the planet mass and
-        the host luminosity. stars has length S matching the last batch axis,
-        or length one to broadcast. Padded and unbound slots return False.
+        axis at scene time zero, the planet radius and the host luminosity.
+        stars has length S matching the last batch axis, or length one to
+        broadcast. Padded and unbound slots return False.
 
         Args:
             system: Scene or batched scene of capacity K.
@@ -798,8 +840,9 @@ class OccurrencePopulation(eqx.Module):
         """
 
         def one(scene, luminosity):
-            a_AU, mass, bound = _bound_orbits(scene)
-            return bound & earth_like(a_AU, mass_to_radius(mass), luminosity)
+            a_AU, _, bound = _bound_orbits(scene)
+            radius = jnp.concatenate([p.Rp_Rearth for p in scene.planets])
+            return bound & earth_like(a_AU, radius, luminosity)
 
         return _per_system(one, system, stars.luminosity_Lsun)
 

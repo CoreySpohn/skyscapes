@@ -119,17 +119,19 @@ def test_mass_radius_and_grid_match_stored_bits(precision):
     )
 
 
-def test_radius_scatter_width_follows_log_mass_regimes():
-    """The radius scatter width switches at the logs of the breaks, in linear mass.
+def test_scatter_widths_follow_the_mass_regimes():
+    """Fails if a width switches away from the breaks, or misses the slope.
 
-    A padded mass between 10 and 131.6 Earth masses is Neptunian: comparing the
-    linear mass with the log thresholds would give it the Jovian width.
+    One standard deviation of radius is a factor of 1.0403, 1.1460 or 1.0737 at
+    masses up to 2.04, up to 131.6 and above. At a fixed radius the same scatter
+    is a factor of 1.152 in the mass of a rocky planet, 1.0403**(1/0.279), and
+    of 1.260 in that of a Neptune, 1.1460**(1/0.589).
     """
     masses = np.array([0.5, 2.0, 2.1, 5.0, 10.0, 100.0, 131.0, 140.0, 1e3])
-    width = _tables._radius_scatter_width(masses)
-    expected = np.log(
-        np.array(
-            [1.0403, 1.0403, 1.1460, 1.1460, 1.1460, 1.1460, 1.1460, 1.0737, 1.0737]
-        )
+    expected = np.log(np.repeat([1.0403, 1.1460, 1.0737], [2, 5, 2]))
+    np.testing.assert_array_equal(_tables._radius_scatter_width(np, masses), expected)
+    np.testing.assert_allclose(
+        np.exp(_tables._mass_scatter_width(np, masses[:5])),
+        np.repeat([1.1521, 1.2603], [2, 3]),
+        rtol=1e-4,
     )
-    np.testing.assert_array_equal(width, expected)

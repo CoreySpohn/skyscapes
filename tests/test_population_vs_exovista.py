@@ -120,7 +120,7 @@ def _exovista_arrays(exovista_worlds):
     }
 
 
-def _exovista_radius_scatter_width(m_vec_p):
+def _exovista_radius_scatter_width(np, m_vec_p):
     """ExoVista's radius scatter width: linear mass against log thresholds."""
     breaks = _tables._M_BREAK_1, _tables._M_BREAK_2
     return np.where(

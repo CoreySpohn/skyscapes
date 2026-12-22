@@ -50,26 +50,43 @@ def _stars(mass_Msun, luminosity_Lsun):
     return HostStars(jnp.arange(n), mass_Msun, luminosity_Lsun, 10 * jnp.ones(n), star)
 
 
+def _published(name):
+    """Planets per star and cell of a published file, and the edges of its cells."""
+    data = Path(skyscapes.__file__).parent / "population/data"
+    with gzip.open(data / name, "rt") as file:
+        return np.loadtxt(
+            file, delimiter=",", skiprows=1, usecols=(0, 1, 3, 4, 6), unpack=True
+        )
+
+
 @pytest.fixture(scope="module")
-def published_earth_like():
-    """Earth-like planets per star, from the published file and nothing else.
+def published_by_radius():
+    """Planets per star from the published file and nothing else.
 
     The file gives planets per star of one solar mass in cells of period and
     radius. Inside a cell they are even in both logarithms, so each cell is cut
-    into 40 by 40 equal parts, and those in the box are counted: 0.95 to 1.67 AU,
-    and 0.8/sqrt(a) to 1.4 Earth radii.
+    into 40 by 40 equal parts. The function counts those in a box, in AU and
+    Earth radii; its lower radius may depend on the separation.
     """
-    data = Path(skyscapes.__file__).parent / "population/data"
-    with gzip.open(data / "NominalOcc_Radius.csv.gz", "rt") as file:
-        occ, p_low, _, p_high, r_low, _, r_high = np.loadtxt(
-            file, delimiter=",", skiprows=1, usecols=range(7), unpack=True
-        )
+    occ, p_low, p_high, r_low, r_high = _published("NominalOcc_Radius.csv.gz")
     part = (np.arange(40) + 0.5) / 40
     a = ((p_low * (p_high / p_low) ** part[:, None]) / 365.25) ** (2 / 3)
     r = r_low * (r_high / r_low) ** part[:, None]
-    in_zone = (a >= 0.95) & (a < 1.67)
-    in_size = (r[None] >= 0.8 / np.sqrt(a)[:, None]) & (r[None] < 1.4)
-    return (occ * (in_zone[:, None] & in_size).mean(axis=(0, 1))).sum()
+
+    def planets(a_range, r_range):
+        low, high = r_range
+        low = low(a)[:, None] if callable(low) else low
+        in_zone = (a >= a_range[0]) & (a < a_range[1])
+        in_size = (r[None] >= low) & (r[None] < high)
+        return (occ * (in_zone[:, None] & in_size).mean(axis=(0, 1))).sum()
+
+    return planets
+
+
+@pytest.fixture(scope="module")
+def published_earth_like(published_by_radius):
+    """The box of 0.95 to 1.67 AU, and 0.8/sqrt(a) to 1.4 Earth radii."""
+    return published_by_radius((0.95, 1.67), (lambda a: 0.8 / np.sqrt(a), 1.4))
 
 
 def test_grid_holds_the_published_earth_like_planets(tables, published_earth_like):
@@ -90,17 +107,18 @@ def test_grid_holds_the_published_earth_like_planets(tables, published_earth_lik
     assert got == pytest.approx(published_earth_like, rel=0.01)
 
 
-def test_draws_have_the_published_rates(population, published_earth_like):
-    """Fails if a draw loses planets: a removal of close pairs leaves 0.187.
+DRAWN = 40_000
 
-    40,000 stars for each of three stellar masses. The counts allow four
-    standard errors: 0.010 for the 0.245 Earth-like planets, and 0.066 for all
-    11.006 planets of a star.
+
+@pytest.fixture(scope="module")
+def drawn(population):
+    """Planets of 40,000 stars of each of 0.5, 1.0 and 1.4 solar masses.
+
+    Scaled separations [AU], masses, radii and which slots hold a planet, with
+    shape (stellar mass, star, slot).
     """
-    n = 40_000
-    mass = jnp.repeat(jnp.array([0.5, 1.0, 1.4]), n)
-    luminosity = mass**4
-    stars = _stars(mass, luminosity)
+    mass = jnp.repeat(jnp.array([0.5, 1.0, 1.4]), DRAWN)
+    stars = _stars(mass, mass**4)
 
     @eqx.filter_jit
     def draw(population, key):
@@ -108,23 +126,67 @@ def test_draws_have_the_published_rates(population, published_earth_like):
             marks, valid, crowded = population._draw_star(
                 jax.random.fold_in(key, star.star_id), star
             )
-            radius = mass_to_radius(marks["mass"])
-            earths = valid & earth_like(marks["a_AU"], radius, star.luminosity_Lsun)
-            return valid.sum(), earths.sum(), crowded
+            a_scaled = marks["a_AU"] / jnp.sqrt(star.luminosity_Lsun)
+            return (a_scaled, marks["mass"], marks["radius"], valid), crowded
 
         return jax.lax.map(one, stars)
 
-    planets, earths, crowded = (
-        np.asarray(x).reshape(3, n) for x in draw(population, jax.random.key(0))
-    )
+    planets, crowded = draw(population, jax.random.key(0))
     assert not crowded.any()
-    total = float(population.rate(stars)[0])
+    return tuple(np.asarray(x).reshape(3, DRAWN, -1) for x in planets)
+
+
+def test_draws_have_the_published_rates(population, drawn, published_earth_like):
+    """Fails if a draw loses planets: a removal of close pairs leaves 0.187.
+
+    The counts allow four standard errors: 0.010 for the 0.245 Earth-like
+    planets of a star, and 0.066 for all 11.006.
+    """
+    a, _, radius, valid = drawn
+    planets = valid.sum(axis=-1)
+    earths = (valid & np.asarray(earth_like(a, radius, 1.0))).sum(axis=-1)
+    total = float(population.occurrence.rate.sum())
     for i in range(3):
-        noise = np.sqrt(published_earth_like / n)
+        noise = np.sqrt(published_earth_like / DRAWN)
         assert abs(earths[i].mean() - published_earth_like) < 4 * noise
-        assert abs(planets[i].mean() - total) < 4 * np.sqrt(total / n)
-        spread = np.sqrt(2 / n + 1 / (total * n))
+        assert abs(planets[i].mean() - total) < 4 * np.sqrt(total / DRAWN)
+        spread = np.sqrt(2 / DRAWN + 1 / (total * DRAWN))
         assert abs(planets[i].var() / total - 1) < 4 * spread
+
+
+def test_scatter_leaves_what_was_published(drawn, published_by_radius):
+    """Fails if radii of small planets scatter, or masses of large ones.
+
+    The rates are published in radius below 10 Earth radii and in mass above.
+    Inside 0.3 AU they fall by a factor of 5 at 3.4 Earth radii, so a scatter in
+    radius of 15 percent would double the planets just above. No planet is
+    smaller than the smallest in the file. Counts of the 120,000 stars allow four
+    standard errors and 1 percent for the cells of the grid. From 7.5 Earth radii
+    the grid also holds giants of small radius, up to 4 percent, so the boxes end
+    there. Above 150 Earth masses all planets are named by their mass, and the
+    scatter of their radii about the mean is 7.37 percent.
+    """
+    a, mass, radius, valid = (x.ravel() for x in drawn)
+    a, mass, radius = a[valid], mass[valid], radius[valid]
+    stars = 3 * DRAWN
+    assert radius.min() > 0.4982
+    for a_range in ((0.06, 0.3), (0.3, 3.0), (3.0, 28.0)):
+        for r_range in ((0.5, 1.4), (1.4, 3.0), (3.5, 4.5), (4.5, 7.5)):
+            inside = (a >= a_range[0]) & (a < a_range[1])
+            inside &= (radius >= r_range[0]) & (radius < r_range[1])
+            expected = published_by_radius(a_range, r_range) * stars
+            allowed = 4 * np.sqrt(expected) + 0.01 * expected
+            assert abs(inside.sum() - expected) < allowed, (a_range, r_range)
+    occ, _, _, m_low, m_high = _published("NominalOcc_Mass.csv.gz")
+    heavy = np.sqrt(m_low * m_high) > 300
+    expected = occ[heavy].sum() * stars
+    allowed = 4 * np.sqrt(expected) + 0.01 * expected
+    assert abs((mass > m_low[heavy].min()).sum() - expected) < allowed
+    giant = mass > 150
+    scatter = np.log(radius[giant] / np.asarray(mass_to_radius(mass[giant])))
+    assert scatter.std() == pytest.approx(
+        np.log(1.0737), rel=4 / np.sqrt(2 * giant.sum())
+    )
 
 
 @pytest.fixture(scope="module")
