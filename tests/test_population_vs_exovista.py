@@ -185,46 +185,35 @@ def test_grid_equals_the_exovista_occurrence_grid():
 def test_rates_match_the_exovista_generator(exovista_worlds, drawn):
     """Fails if stable systems lose or gain planets of some separation or size.
 
-    Separations, sizes, planets per box, types and Earth-like planets per star of 2000
-    ExoVista and 8000 star-draws of the generator, for planets that both codes count
-    once; failure is p < 1e-3.
+    Separations, radii, planets per box, types and Earth-like planets per star of 2000
+    ExoVista and 8000 star-draws of the generator, for planets below 7.5 Earth radii;
+    failure is p < 1e-3. Of the giants above 150 Earth masses only the number is
+    compared, to four standard errors. To reach the number that a bin of planets has to
+    hold, ExoVista fills cells of the bin at random, whatever their rate. So 63 of its
+    369 giants lie beyond 14 AU, where its own table has 6.
     """
     ev = _exovista_arrays(exovista_worlds)
     marks, valid = drawn
     mine = {name: x[valid] for name, x in marks.items()}
-    for size, edges, there, here in (
-        (
-            "radius",
-            [0.4, 1.0, 1.75, 3.5, 6.0, SMALLER_THAN],
-            ev["radius"] < SMALLER_THAN,
-            mine["radius"] < SMALLER_THAN,
-        ),
-        (
-            "mass",
-            [HEAVIER_THAN, 400.0, 1200.0, 5000.0],
-            ev["mass"] > HEAVIER_THAN,
-            mine["mass"] > HEAVIER_THAN,
-        ),
-    ):
-        for name in ("a_scaled", size):
-            test = stats.ks_2samp(np.log(ev[name][there]), np.log(mine[name][here]))
-            assert test.pvalue > P_MIN, (size, name)
-        boxes = [
-            np.histogram2d(
-                x["a_scaled"][k], x[size][k], [[0, 0.3, 1, 3, 10, 40], edges]
-            )
-            for x, k in ((ev, there), (mine, here))
-        ]
-        assert _two_sample_chi2(*(box[0].ravel() for box in boxes)) > P_MIN, size
-        assert abs(there.sum() / N_EXOVISTA / N_STARS - here.sum() / valid.shape[0]) < (
-            4 * np.sqrt(there.sum()) / N_EXOVISTA / N_STARS
-        )
-    small = ev["radius"] < SMALLER_THAN, mine["radius"] < SMALLER_THAN
-    types = [
-        np.bincount(t[k], minlength=15)
-        for t, k in zip((ev["type"], mine["type_index"]), small, strict=True)
+    there, here = ev["radius"] < SMALLER_THAN, mine["radius"] < SMALLER_THAN
+    for name in ("a_scaled", "radius"):
+        test = stats.ks_2samp(np.log(ev[name][there]), np.log(mine[name][here]))
+        assert test.pvalue > P_MIN, name
+    cells = [[0, 0.3, 1, 3, 10, 40], [0.4, 1.0, 1.75, 3.5, 6.0, SMALLER_THAN]]
+    boxes = [
+        np.histogram2d(x["a_scaled"][k], x["radius"][k], cells)[0].ravel()
+        for x, k in ((ev, there), (mine, here))
     ]
-    assert _two_sample_chi2(*types) > P_MIN
+    assert _two_sample_chi2(*boxes) > P_MIN
+    for a, b in (
+        (there, here),
+        (ev["mass"] > HEAVIER_THAN, mine["mass"] > HEAVIER_THAN),
+    ):
+        per_star = a.sum() / (N_EXOVISTA * N_STARS), b.sum() / valid.shape[0]
+        noise = np.sqrt(a.sum()) / (N_EXOVISTA * N_STARS)
+        assert abs(per_star[0] - per_star[1]) < 4 * noise
+    types = ev["type"][there], mine["type_index"][here]
+    assert _two_sample_chi2(*(np.bincount(t, minlength=15) for t in types)) > P_MIN
 
     ev_class1 = ev["class1"].sum(2).ravel()
     my_class1 = np.asarray(earth_like(marks["a_scaled"], marks["radius"], 1.0)) & valid
