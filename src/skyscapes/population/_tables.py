@@ -27,6 +27,8 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.interpolation import interp_linear
+from hwoutils.leaves import as_float_leaf
+from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 from scipy.interpolate import RectBivariateSpline
 from scipy.stats import norm
@@ -486,36 +488,7 @@ def _build_grid():
     occ_r_pad, occ_m_pad = _padded_occurrence(tables)
     cv_r, cv_m = _scatter_convolved(tables, occ_r_pad, occ_m_pad)
     occ = _resampled_rate(tables, cv_r, cv_m, cells)
-    bin_id = _bin_ids(
-        occ.shape, r_bound, a_bound, cells.m_edge, cells.m_mid, cells.a_mid
-    )
-    return occ, cells.m_edge, cells.a_edge, bin_id
-
-
-def _bin_ids(shape, r_bound, a_bound, m_edge, m_mid, a_mid):
-    """Planet-bin index of every cell, -1 for cells outside all bins.
-
-    A bin is one radius bin of ``planetbins.dat`` crossed with one stellar-flux
-    sub-bin; a cell belongs to the bin whose edges contain its midpoint.
-    """
-    m_bound = _host_radius_to_mass(r_bound)
-    m_bound[-1] = m_edge[-1]
-    bin_id = np.full(shape, -1, np.int64)
-
-    def first_at_or_above(values, edge, default):
-        hits = np.where(values >= edge)[0]
-        return int(hits[0]) if hits.size else default
-
-    count = 0
-    for i in range(r_bound.size - 1):
-        lo = first_at_or_above(m_mid, m_bound[i], 0)
-        hi = first_at_or_above(m_mid, m_bound[i + 1], m_mid.size)
-        for j in range(a_bound.shape[1] - 1):
-            a_lo = first_at_or_above(a_mid, a_bound[i, j], 0)
-            a_hi = first_at_or_above(a_mid, a_bound[i, j + 1], a_mid.size)
-            bin_id[a_lo:a_hi, lo:hi] = count
-            count += 1
-    return bin_id
+    return occ, cells.m_edge, cells.a_edge
 
 
 @cache
@@ -532,41 +505,11 @@ class OccurrenceTable(eqx.Module):
         mass_edges_Mearth: ``float[n_m + 1]`` cell edges of planet mass in Earth
             masses. Below 10 Earth radii (71.6 Earth masses) they stand for the
             radii that have these mean masses.
-        bin_id: ``int[n_a, n_m]`` planet bin of each cell (a radius bin crossed with a
-            stellar-flux sub-bin); the draw fixes the planet count of each bin.
-        n_bins: Number of planet bins.
-        total_rate: Expected planets per star over the binned cells.
     """
 
-    rate: jnp.ndarray
-    a_edges_AU: jnp.ndarray
-    mass_edges_Mearth: jnp.ndarray
-    bin_id: jnp.ndarray
-    n_bins: int = eqx.field(static=True)
-    total_rate: float = eqx.field(static=True)
-
-
-def occurrence_table_from_grid(rate, a_edges_AU, mass_edges_Mearth, bin_id):
-    """Build an `OccurrenceTable` from a rate grid and the bin index of each cell.
-
-    Args:
-        rate: ``[n_a, n_m]`` expected planets per star per cell.
-        a_edges_AU: ``[n_a + 1]`` edges of the scaled semi-major axis.
-        mass_edges_Mearth: ``[n_m + 1]`` edges of the planet mass.
-        bin_id: ``int[n_a, n_m]`` planet bin of each cell, -1 outside every bin.
-
-    Returns:
-        The assembled `OccurrenceTable`.
-    """
-    rate, bin_id = np.asarray(rate, float), np.asarray(bin_id, np.int32)
-    return OccurrenceTable(
-        rate=jnp.asarray(rate),
-        a_edges_AU=jnp.asarray(a_edges_AU),
-        mass_edges_Mearth=jnp.asarray(mass_edges_Mearth),
-        bin_id=jnp.asarray(bin_id),
-        n_bins=int(bin_id.max()) + 1,
-        total_rate=float(rate[bin_id >= 0].sum()),
-    )
+    rate: Array = eqx.field(converter=as_float_leaf)
+    a_edges_AU: Array = eqx.field(converter=as_float_leaf)
+    mass_edges_Mearth: Array = eqx.field(converter=as_float_leaf)
 
 
 def load_occurrence_table():
@@ -579,8 +522,8 @@ def load_occurrence_table():
     Returns:
         The nominal `OccurrenceTable`.
     """
-    rate, m_edge, a_edge, bin_id = _grid()
-    return occurrence_table_from_grid(rate, a_edge, m_edge, bin_id)
+    rate, m_edge, a_edge = _grid()
+    return OccurrenceTable(rate, a_edge, m_edge)
 
 
 class PlanetTypes(eqx.Module):

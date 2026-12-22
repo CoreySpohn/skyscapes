@@ -8,6 +8,7 @@ import priorities
 from hwoutils.constants import GM_SUN_AU3_PER_D2
 from hwoutils.epoch import Epoch
 from hwoutils.precision import like, require_float64
+from hwoutils.random import poisson
 from optixstuff.spectral import Knots
 from orbix.system import Body, SkyFrame, enclosed_mu, jacobi_to_barycentric
 from orbix.system import System as DynamicsSystem
@@ -23,7 +24,7 @@ from ._draw import (
     _draw_inclination,
     _draw_tilt,
     _sample_types,
-    _sky_elements_one,
+    _sky_elements,
     _type_weights,
     _unit_uniform,
     earth_like,
@@ -248,10 +249,6 @@ class OccurrencePopulation(eqx.Module):
     config: PopulationConfig
     epoch: Epoch = eqx.field(static=True)
 
-    def _rates(self):
-        rate = self.occurrence.rate
-        return jnp.where(self.occurrence.bin_id >= 0, rate, jnp.zeros_like(rate))
-
     def rate(self, stars):
         """Expected planets per star, shape (S,).
 
@@ -261,7 +258,7 @@ class OccurrencePopulation(eqx.Module):
         Returns:
             Expected planet count per host, shape ``(S,)``.
         """
-        return jnp.broadcast_to(self._rates().sum(), stars.star_id.shape)
+        return jnp.broadcast_to(self.occurrence.rate.sum(), stars.star_id.shape)
 
     def log_rate(self, stars):
         """Log of the expected planets per star, shape (S,); zero rate gives -inf.
@@ -276,7 +273,7 @@ class OccurrencePopulation(eqx.Module):
 
     def _cumulative_rates(self):
         """Running sum of the planets per star over all cells; the last is the total."""
-        return jnp.cumsum(self._rates().ravel())
+        return jnp.cumsum(self.occurrence.rate.ravel())
 
     def _draw_places(self, key, n, cumulative):
         """Draw scaled separations [AU], masses and radii of n planets on their own."""
@@ -316,7 +313,6 @@ class OccurrencePopulation(eqx.Module):
                 self.config,
                 a_scaled,
                 radius,
-                jnp.ones(shape, bool),
             ),
         )
 
@@ -419,7 +415,7 @@ class OccurrencePopulation(eqx.Module):
             # Draw at the rate over the least chance F, then keep with least / F.
             chance = _chance_at_star(star.mass_Msun)
             total, n = total / chance.min(), _most_candidates()
-        count = jax.random.poisson(count_key, total)
+        count = poisson(count_key, total)
         places = self._draw_places(place_key, n, cumulative)
         a_scaled, mass, _ = places
         there = jnp.arange(n) < count
@@ -443,8 +439,8 @@ class OccurrencePopulation(eqx.Module):
         mid_pa = _draw_angle(k_pa, (), star.mass_Msun)
         # The planets share one isotropic midplane, each with its own tilt.
         tilt = _draw_tilt(self.config, tilt_key, valid.shape, star.mass_Msun)
-        e, inc, node, peri, anomaly, _ = jax.vmap(
-            _sky_elements_one, in_axes=(0, 0, 0, 0, 0, 0, 0, None, None, None)
+        e, inc, node, peri, anomaly = jax.vmap(
+            _sky_elements, in_axes=(0, 0, 0, 0, 0, 0, 0, None, None, None)
         )(
             marks["a_AU"],
             marks["e"],
@@ -484,8 +480,10 @@ class OccurrencePopulation(eqx.Module):
         stable=True draws systems in which every planet keeps its distance. They
         are for a study that needs several planets of one star at once. More
         planets are drawn where fewer places are free, and those that find no
-        place go, from the heaviest to the lightest. The number of planets of a
-        star then varies less than a Poisson number, with half its variance.
+        place go, from the heaviest to the lightest. The distance is that of
+        circular orbits: eccentricities are not used for it. The number of
+        planets of a star varies less than a Poisson number, with half its
+        variance.
         These draws have no density here. They exist for the rates of
         :func:`load_occurrence_table`, for 6 mutual Hill radii, and for stars of
         0.5 to 2 solar masses. Around lighter stars there is no room for all the
@@ -702,7 +700,7 @@ class OccurrencePopulation(eqx.Module):
         m, radius = jnp.where(exists, m, 1.0), jnp.where(exists, radius, 1.0)
         scaled = a / jnp.sqrt(luminosity)
         table = self.occurrence
-        rates = self._rates()
+        rates = self.occurrence.rate
         ia, a_width, in_a = _cell_of(scaled, table.a_edges_AU)
         # A mass and a radius can come from a planet named by either of the two.
         nominal, scatter, drawn = _scatter_log_density(m, radius)

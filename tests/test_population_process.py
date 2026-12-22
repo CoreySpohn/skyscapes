@@ -20,10 +20,10 @@ from skyscapes.disk import AYOExozodi
 from skyscapes.population import (
     HostStars,
     OccurrencePopulation,
+    OccurrenceTable,
     PlanetTypes,
     PopulationConfig,
     load_planet_types,
-    occurrence_table_from_grid,
 )
 from skyscapes.scene import FlatStar, Scene
 
@@ -52,9 +52,7 @@ def _hosts():
 
 @pytest.fixture(scope="module")
 def process():
-    table = occurrence_table_from_grid(
-        [[0.8, 0.2], [0.4, 0.6]], [0.5, 2.0, 8.0], [0.5, 2.0, 8.0], [[0, 0], [0, 0]]
-    )
+    table = OccurrenceTable([[0.8, 0.2], [0.4, 0.6]], [0.5, 2.0, 8.0], [0.5, 2.0, 8.0])
     types = PlanetTypes(
         names=("Mars", "bright", "candidate"),
         radius_min_Rearth=jnp.array([0.0, 0.0, 0.8]),
@@ -607,11 +605,9 @@ def test_structure_padding_and_compile(process, packed_mark):
     stars = _hosts()
     scene = run(process, jax.random.key(0), stars)
     run(process, jax.random.fold_in(jax.random.key(0), 1), stars)
-    # Masking every cell leaves no Poisson events and no mark distribution.
+    # Without any rate there are no planets and no distribution of their marks.
     empty = eqx.tree_at(
-        lambda p: p.occurrence.bin_id,
-        process,
-        -jnp.ones_like(process.occurrence.bin_id),
+        lambda p: p.occurrence.rate, process, jnp.zeros_like(process.occurrence.rate)
     )
     assert not run(empty, jax.random.key(0), stars).valid.any()
     host = jax.tree.map(lambda x: x[:1], stars)
@@ -687,14 +683,17 @@ def test_too_few_slots_are_refused(process, worlds):
     """Fails if planets beyond the slots are cut, or the wrong star is named.
 
     The number of planets does not depend on the slots, so the most that each
-    star has in the first eight worlds is known. The star with the fewest goes
-    first in the list and gets as many slots as it needs. The message names the
-    first star in the list that has more.
+    star has in the first worlds is known, for as many worlds as it takes for the
+    stars to differ. The star with the fewest goes first in the list and gets as
+    many slots as it needs. The message names the first star that has more.
     """
-    counts = np.asarray(worlds.valid.sum(axis=-1)[:8].max(axis=0))
-    fewest_first = np.argsort(counts)
-    slots = int(counts.min())
-    place = int(np.argmax(counts[fewest_first] > slots))
+    most = np.maximum.accumulate(np.asarray(worlds.valid.sum(axis=-1)), axis=0)
+    differ = most.min(axis=1) < most.max(axis=1)
+    n_worlds = int(np.argmax(differ & (most.min(axis=1) > 0))) + 1
+    most = most[n_worlds - 1]
+    fewest_first = np.argsort(most)
+    slots = int(most.min())
+    place = int(np.argmax(most[fewest_first] > slots))
     assert slots > 0 and place > 0
     small = eqx.tree_at(
         lambda p: p.config, process, replace(process.config, max_planets=slots)
@@ -703,7 +702,7 @@ def test_too_few_slots_are_refused(process, worlds):
     message = rf"Star {place} \(counted from 0\) has more planets .* = {slots} slots"
     with pytest.raises(eqx.EquinoxRuntimeError, match=message):
         eqx.filter_jit(small.sample)(
-            jax.random.key(0), stars, 8, stable=False, dust_free=True
+            jax.random.key(0), stars, n_worlds, stable=False, dust_free=True
         )
 
 
@@ -867,6 +866,59 @@ def test_earth_like_flags(process, worlds):
     assert (flag != valid & by_mass).any()
 
 
+def test_type_is_independent_of_orbit_size(process):
+    """Fails if type and semimajor axis consume the same random key.
+
+    A log-uniform orbit on [1, 4] AU is equally likely on either side of
+    2 AU. Both types are eligible everywhere. Each joint cell has probability
+    1/4, so allow five binomial standard deviations in 256 planets.
+    """
+    types = PlanetTypes(
+        names=("Mars", "other"),
+        radius_min_Rearth=jnp.zeros(2),
+        radius_max_Rearth=jnp.array([10.0, 10.0]),
+        a_min_AU=jnp.zeros(2),
+        a_max_AU=jnp.array([10.0, 10.0]),
+        weight=jnp.ones(2),
+        earth_candidate=jnp.zeros(2, bool),
+        wavelength_nm=jnp.array([500.0, 600.0]),
+        albedo=jnp.ones((2, 2)),
+    )
+    table = OccurrenceTable([[1.0]], [1.0, 4.0], [1.0, 2.0])
+    host = jax.tree.map(lambda x: x[:1], _hosts())
+    planets = replace(process, occurrence=table, types=types).mark_sample(
+        jax.random.key(0), 256, host, dust_free=True
+    )
+    far = np.asarray(planets.dynamics.orbits.a_AU[:, 0] >= 2)
+    label = np.asarray(planets.planets[0].physical_model.type_index[:, 0])
+    counts = np.bincount(2 * far + label, minlength=4)
+    np.testing.assert_allclose(counts, 64, atol=5 * np.sqrt(64 * 0.75), rtol=0)
+
+
+def test_planets_lie_in_the_midplane_of_their_scene(process):
+    """Fails if the planets of a star and its disk would lie in different planes.
+
+    Without tilts every orbit has the inclination and the line of nodes that the
+    scene states for its midplane, in degrees and north through east. The turn to
+    the sky and back to elements allows 256 roundings of an angle in degrees,
+    more where the plane is nearly face-on and its line of nodes ill defined.
+    """
+    flat = eqx.tree_at(lambda p: p.config.inclination_rad, process, None)
+    systems = eqx.filter_jit(flat.sample)(
+        jax.random.key(0), _hosts(), 8, stable=False, dust_free=True
+    )
+    elements = systems.dynamics.orbits.to_classical()
+    valid = np.asarray(systems.valid)
+    inclined = np.degrees(np.asarray(elements["i_rad"]))
+    node = np.degrees(np.asarray(elements["W_rad"]))
+    plane = np.asarray(systems.midplane_inc_deg)[..., None]
+    axis = np.asarray(systems.midplane_position_angle_deg)[..., None]
+    allowed = float(roundoff(360.0, n_ops=256)) / np.sin(np.radians(plane))
+    assert np.all((np.abs(inclined - plane) < allowed)[valid])
+    apart = (node - axis + 90) % 180 - 90
+    assert np.all((np.abs(apart) < allowed)[valid])
+
+
 def test_mark_density_equals_orbit_law(process):
     """Fails if the orientation measure or the scatter of the density drifts.
 
@@ -888,7 +940,7 @@ def test_mark_density_equals_orbit_law(process):
     split = float(radius_to_mass(10.0))
     mass = split * np.exp(step * (np.arange(-300, 180) + 0.5))
     ends = float(radius_to_mass(10 * np.exp(-120 * step))), split * np.exp(120 * step)
-    table = occurrence_table_from_grid([[0.7]], [0.5, 2.0], ends, [[0]])
+    table = OccurrenceTable([[0.7]], [0.5, 2.0], ends)
     types = PlanetTypes(
         names=("only",),
         radius_min_Rearth=jnp.array([0.0]),

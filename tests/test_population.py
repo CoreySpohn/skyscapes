@@ -1,4 +1,4 @@
-"""Planet population draw: stability, fixed total, determinism, sky elements, tables."""
+"""Populations at the published rates: the draws, the tables and their files."""
 
 import gzip
 from pathlib import Path
@@ -19,24 +19,18 @@ from skyscapes.light import place, sources
 from skyscapes.population import (
     HostStars,
     OccurrencePopulation,
+    OccurrenceTable,
     PopulationConfig,
     _stability,
     _tables,
-    draw_population,
     earth_like,
     load_occurrence_table,
     load_planet_types,
     mass_to_radius,
-    occurrence_table_from_grid,
     radius_to_mass,
-    sky_elements,
 )
 from skyscapes.scene import FlatStar
 from tools import build_albedo_table, build_free_places
-
-N_STARS = 8
-LUMINOSITY = jnp.linspace(0.3, 1.4, N_STARS)
-MASS = 0.6 + 0.4 * LUMINOSITY**0.25
 
 
 @pytest.fixture(scope="module")
@@ -147,6 +141,7 @@ def drawn(population, request):
     return request.param, *(np.asarray(x).reshape(3, DRAWN, -1) for x in planets)
 
 
+@pytest.mark.medium(reason="120,000 stars each way, to tell 0.225 from 0.245")
 def test_draws_have_the_published_rates(population, drawn, published_earth_like):
     """Fails if a draw loses planets: a removal of close pairs leaves 0.187.
 
@@ -180,6 +175,7 @@ def test_draws_have_the_published_rates(population, drawn, published_earth_like)
     assert too_close == 0 if stable else too_close > 0
 
 
+@pytest.mark.medium(reason="reads the 120,000 stars of the test above")
 def test_scatter_leaves_what_was_published(drawn, published_by_radius):
     """Fails if radii of small planets scatter, or masses of large ones.
 
@@ -219,6 +215,7 @@ def test_scatter_leaves_what_was_published(drawn, published_by_radius):
     )
 
 
+@pytest.mark.medium(reason="compile both ways to draw and the light of a scene")
 def test_a_drawn_system_can_be_placed(population):
     """Fails if a system drawn either way keeps planets too close or has no light.
 
@@ -253,6 +250,7 @@ def test_a_drawn_system_can_be_placed(population):
         np.testing.assert_array_equal((light.flux[:, 1:] > 0).all(axis=-1), valid)
 
 
+@pytest.mark.medium(reason="compile both ways to draw, once for each of two tables")
 def test_stable_systems_that_cannot_be_drawn_are_refused(population, monkeypatch):
     """Fails if the table is used for a star, rates or a distance it does not hold.
 
@@ -283,7 +281,7 @@ def test_stable_systems_that_cannot_be_drawn_are_refused(population, monkeypatch
         with pytest.raises(eqx.EquinoxRuntimeError, match=message):
             draw(process, hosts, True)
         assert draw(process, hosts, False).any()
-    one_cell = occurrence_table_from_grid([[1.0]], [1.0, 2.0], [1.0, 2.0], [[0]])
+    one_cell = OccurrenceTable([[1.0]], [1.0, 2.0], [1.0, 2.0])
     small = eqx.tree_at(lambda p: p.occurrence, population, one_cell)
     with pytest.raises(ValueError, match="for the rates of load_occurrence_table"):
         draw(small, good, True)
@@ -320,72 +318,6 @@ def test_the_tool_gives_the_table_back():
     np.testing.assert_array_equal(chance.astype(np.float16), table.chance[7])
 
 
-@pytest.fixture(scope="module")
-def draw(tables):
-    """Compiled draw for the module's one program: eight stars, default config."""
-    occurrence, types = tables
-    run = eqx.filter_jit(draw_population)
-    return lambda seed, config=None: run(
-        jax.random.key(seed), occurrence, types, LUMINOSITY, MASS, config
-    )
-
-
-@pytest.fixture(scope="module")
-def world(draw):
-    return draw(0)
-
-
-def test_planets_are_hill_stable_sorted_and_zero_when_absent(world):
-    """Every neighboring pair is at least 6 mutual Hill radii apart and sorted by a.
-
-    Fails if the stability pass is skipped or compares the wrong neighbors, if the
-    slots are not sorted by semi-major axis, or if an absent slot keeps values.
-    """
-    present = np.asarray(world.present)
-    a, m = np.asarray(world.a_AU), np.asarray(world.mass_Mearth)
-    for s in range(N_STARS):
-        n = present[s].sum()
-        assert present[s, :n].all() and not present[s, n:].any()
-        assert np.all(np.diff(a[s, :n]) > 0.0)
-        three_ms = 3.0 * float(MASS[s]) * 333000.0
-        hill = (
-            2.0
-            * (a[s, 1:n] - a[s, : n - 1])
-            / (a[s, 1:n] + a[s, : n - 1])
-            * (three_ms / (m[s, 1:n] + m[s, : n - 1])) ** (1.0 / 3.0)
-        )
-        assert np.all(hill >= 6.0)
-    for name in ("a_AU", "mass_Mearth", "radius_Rearth", "inc_deg"):
-        assert np.all(np.asarray(getattr(world, name))[~present] == 0.0)
-
-
-def test_sample_total_is_the_binned_expectation(tables, world):
-    """The stable planets of the sample match sum of round(rate * n_stars) per bin.
-
-    The count lands within 5 percent: the bin adjustment can switch on an entry that
-    is already a hit. Fails if the refill pass stops short (the count then falls to
-    the first-pass survivors, 30 percent or more below) or a bin's count is not forced.
-    """
-    occurrence, _ = tables
-    rate, bins = (
-        np.asarray(occurrence.rate).ravel(),
-        np.asarray(occurrence.bin_id).ravel(),
-    )
-    per_bin = np.bincount(bins[bins >= 0], weights=rate[bins >= 0])
-    target = np.round(per_bin * N_STARS).sum()
-    assert abs(int(world.present.sum()) - target) <= 0.05 * target
-
-
-def test_draw_is_deterministic_in_the_key(draw, world):
-    """The same key gives the same world and another key a different one.
-
-    Fails if the draw reads global random state or ignores the key.
-    """
-    again, other = draw(0), draw(1)
-    assert np.array_equal(np.asarray(again.a_AU), np.asarray(world.a_AU))
-    assert not np.array_equal(np.asarray(other.a_AU), np.asarray(world.a_AU))
-
-
 def test_inclination_support_beyond_pi_is_refused():
     """A distribution that reaches past pi cannot be an inclination in radians.
 
@@ -393,22 +325,6 @@ def test_inclination_support_beyond_pi_is_refused():
     """
     with pytest.raises(ValueError, match="support within"):
         PopulationConfig(inclination_rad=priorities.Uniform(0.0, 5.0))
-
-
-def test_orbit_ranges_follow_the_config(draw):
-    """Eccentricity and inclination fall inside the configured uniform ranges.
-
-    Fails if the config bounds are swapped, ignored or applied in the wrong units.
-    """
-    config = PopulationConfig(
-        eccentricity=priorities.Uniform(0.1, 0.2),
-        inclination_rad=priorities.Uniform(np.deg2rad(1.0), np.deg2rad(3.0)),
-    )
-    p = draw(0, config)
-    present = np.asarray(p.present)
-    e, inc = np.asarray(p.e)[present], np.asarray(p.inc_deg)[present]
-    assert e.min() >= 0.1 and e.max() <= 0.2
-    assert inc.min() >= 1.0 and inc.max() <= 3.0
 
 
 @pytest.mark.parametrize(
@@ -429,52 +345,11 @@ def test_earth_like_box_edges(a_AU, radius_Rearth, luminosity, expected):
     assert bool(earth_like(a_AU, radius_Rearth, luminosity)) is expected
 
 
-def test_sky_elements_match_orbit_geometry(world):
-    """Sky elements obey Kepler's third law and the midplane and eccentricity limits.
-
-    A massless 1 AU planet around a solar-mass star has a one-year period; a coplanar
-    planet's sky inclination has the cosine of the midplane inclination; an input
-    eccentricity is returned. Fails if a unit or rotation in the chain is wrong.
-
-    Thirty-two unit-scale roundings cover the perifocal rotation, angular
-    momentum and eccentricity vectors, their norms and direction cosine.
-    """
-    present = world.present
-    base = eqx.tree_at(
-        lambda p: (p.a_AU, p.mass_Mearth, p.inc_deg, p.e),
-        world,
-        (
-            jnp.where(present, 1.0, 0.0),
-            jnp.zeros_like(world.mass_Mearth),
-            jnp.zeros_like(world.inc_deg),
-            jnp.full_like(world.e, 0.25),
-        ),
-    )
-    sky = sky_elements(base, jnp.ones(N_STARS))
-    p = np.asarray(present)
-    np.testing.assert_allclose(np.asarray(sky.period_d)[p], 365.2564, rtol=2e-5)
-    atol = float(roundoff(1.0, n_ops=32, dtype=sky.e.dtype))
-    np.testing.assert_allclose(
-        np.asarray(sky.e)[p],
-        0.25,
-        rtol=0,
-        atol=atol,
-    )
-    cos_i = np.abs(np.cos(np.asarray(sky.i_rad)))
-    cos_mid = np.abs(np.cos(np.radians(np.asarray(world.midplane_inc_deg))))
-    np.testing.assert_allclose(
-        cos_i[p],
-        np.broadcast_to(cos_mid[:, None], p.shape)[p],
-        rtol=0,
-        atol=atol,
-    )
-
-
-def test_planet_types_cover_every_drawn_planet_and_albedo_is_tabulated(tables, world):
-    """Present planets get a type index and the albedo table carries the named spectra.
+def test_planet_types_carry_their_albedo(tables):
+    """The albedo table carries the named spectra.
 
     Fails if the albedo table and the type list are misaligned (Jupiter's albedo
-    at 1000 nm is 0.108) or a planet falls outside every type range.
+    at 1000 nm is 0.108).
     """
     _, types = tables
     with np.load(build_albedo_table.OUT) as table:
@@ -487,8 +362,6 @@ def test_planet_types_cover_every_drawn_planet_and_albedo_is_tabulated(tables, w
     for read, wave in ((types.geometric_albedo, 2500.0), (compiled, 300.0)):
         with pytest.raises(eqx.EquinoxRuntimeError, match="from 301 to 1999 nm"):
             read(3, jnp.asarray(wave))
-    index = np.asarray(world.type_index)[np.asarray(world.present)]
-    assert index.min() >= 0 and index.max() < len(types.names)
     jupiter = types.names.index("Jupiter")
     assert float(types.geometric_albedo(jupiter, 1000.0)) == pytest.approx(
         0.1077, rel=1e-3
@@ -507,7 +380,7 @@ def test_albedo_build_refuses_short_source(tmp_path, monkeypatch):
 
 
 def test_occurrence_grid_total_and_mass_radius_inverse(tables):
-    """The grid holds 11.006 planets per star in 25 bins; the radius law inverts.
+    """The grid holds 11.006 planets per star; the radius law inverts.
 
     Fails if the table build changes the integrated rate or the radius edges drift.
 
@@ -515,8 +388,7 @@ def test_occurrence_grid_total_and_mass_radius_inverse(tables):
     scale factors and the inverse exponent (at most 1/0.279).
     """
     occurrence, _ = tables
-    assert occurrence.total_rate == pytest.approx(11.0060, abs=1e-3)
-    assert occurrence.n_bins == 25
+    assert float(occurrence.rate.sum()) == pytest.approx(11.0060, abs=1e-3)
     radius = np.linspace(0.5, 9.0, 30)
     radius_jax = jnp.asarray(radius)
     tol = float(roundoff(1.0, n_ops=12, dtype=radius_jax.dtype))

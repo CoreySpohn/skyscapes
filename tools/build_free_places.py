@@ -112,7 +112,7 @@ def sweep(star_mass, rng, stars=STARS):
         The separations [AU], the masses [Earth masses] and the chance, of shape
         ``(N_SEPARATIONS, N_MASSES)``.
     """
-    rate, mass_edges, a_edges, _ = _grid()
+    rate, mass_edges, a_edges = _grid()
     lightest = mass_edges[0] * np.exp(-5 * _mass_scatter_width(np, mass_edges[0]))
     places = np.geomspace(a_edges[0], a_edges[-1], N_SEPARATIONS)
     fine = np.geomspace(lightest, mass_edges[-1], (N_MASSES - 1) * STEPS + 1)
@@ -150,7 +150,7 @@ def main():
         for row, star_mass in enumerate(STAR_MASS_MSUN)
     ]
     a_scaled, mass, _ = rows[0]
-    rate, mass_edges, a_edges, _ = _grid()
+    rate, mass_edges, a_edges = _grid()
     np.savez_compressed(
         OUT / "free_places.npz",
         chance=np.stack([row[2] for row in rows]).astype(np.float16),

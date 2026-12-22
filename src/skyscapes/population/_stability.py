@@ -22,6 +22,7 @@ import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import Mearth2kg, Msun2kg
 from hwoutils.interpolation import interp_linear
+from hwoutils.numerics import same
 from hwoutils.precision import like
 
 from ._tables import _M_BREAK_1, _M_SPLIT, _mass_scatter_width
@@ -95,13 +96,14 @@ def _made_with():
 
 @cache
 def _free_places():
-    """Read the table, or refuse it if the scatter has changed since it was made."""
+    """Read the table, or refuse it if a number it depends on has changed since."""
     path = resources.files("skyscapes.population").joinpath("data", "free_places.npz")
     with path.open("rb") as file, np.load(file) as data:
-        if not np.allclose(data["made_with"], _made_with(), rtol=1e-12, atol=0):
+        if not np.all(same(data["made_with"], _made_with())):
             raise ValueError(
                 "free_places.npz was made with another scatter between mass and "
-                "radius. Make it again with tools/build_free_places.py."
+                "radius, or another mass of the Earth. Make it again with "
+                "tools/build_free_places.py."
             )
         return _FreePlaces(*(data[name] for name in _FreePlaces._fields))
 

@@ -6,7 +6,7 @@ The values were stored on one
 platform and pass through libm, scipy and FITPACK code, whose last bit can differ
 on another platform, so each key family has a bound of a few roundings (more
 for the spline-built occurrence grid), set at four times the maximum seen on
-Linux; integer keys compare exactly. The inputs span every
+Linux. The inputs span every
 branch: below, at and above each regime break, the Jovian branch above the
 host inverse's top radius, the clamp of the traced forward map at 131.6 Earth
 masses and the 0.589 extrapolation of the traced inverse above its range. Set
@@ -91,7 +91,7 @@ RADII = np.array(
 
 def _values():
     mass, radius = jnp.asarray(MASSES), jnp.asarray(RADII)
-    occ, m_edge, a_edge, bin_id = _build_grid()
+    occ, m_edge, a_edge = _build_grid()
     return {
         "host_mass_to_radius": _host_mass_to_radius(MASSES),
         "host_radius_to_mass": _host_radius_to_mass(RADII),
@@ -100,7 +100,6 @@ def _values():
         "grid_occ": occ,
         "grid_mass_edges": m_edge,
         "grid_a_edges": a_edge,
-        "grid_bin_id": bin_id,
     }
 
 
