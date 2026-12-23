@@ -217,6 +217,8 @@ def test_default_time_hook_preserves_existing_model_behavior(kind, request):
         star,
         (Planet(args[3], model),),
         a_AU=jnp.arange(1, count + 1, dtype=times.dtype),
+        # The mass that has Earth's gravity at each radius, as the atmospheres state.
+        planet_mass_Msun=args[3] ** 2 * (Mearth2kg / Msun2kg),
     )
     eph = scene.ephemeris(times)
     indices = eph.scene_planet_indices
