@@ -199,7 +199,9 @@ def test_dust_and_pointing(process):
     assert np.all(first[:, 0] != first[:, 1]) and np.all(first != last)
     single = jax.tree.map(lambda x: x[0, 1], batch)
     direct = lattice_flux(single, RULE, 0.0, lattice, Pointing(45.0))
-    np.testing.assert_allclose(direct, disk[0, 1], rtol=float(ulps(256, 1.0)))
+    # A point holds a signed sum, so it rounds as the largest terms of its sum do.
+    peak = np.abs(disk[0, 1]).max()
+    np.testing.assert_allclose(direct, disk[0, 1], rtol=0, atol=float(ulps(16, peak)))
     np.testing.assert_allclose(
         last[0, 1],
         LeinertZodi().photon_radiance(RULE.nodes_nm, single.sky_frame, 90.0),
