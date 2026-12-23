@@ -12,13 +12,15 @@ from hwoutils.leaves import as_bulk_leaf, as_float_leaf
 from hwoutils.map_coordinates import map_coordinates
 from hwoutils.precision import like
 from jaxtyping import Array
-from optixstuff.grids import PixelGrid
+from optixstuff.grids import PixelGrid, SkyOrientation
 from optixstuff.spectral import Knots, as_knots
 
 from .._tables import checked_wavelength
 from .base import AbstractDisk, check_sky_grid
 
 _cached_operator = functools.lru_cache(maxsize=16)(not_a_knot_operator)
+
+_PIXELS_AT_A_TIME = 4096
 
 
 class ExovistaDisk(AbstractDisk):
@@ -115,6 +117,85 @@ class ExovistaDisk(AbstractDisk):
         east, north = jnp.broadcast_arrays(east_arcsec, north_arcsec)
         grid = self.native_grid
         pixels = grid.unit_to_pixel(*grid.orientation.sky_to_detector(east, north))
+        wave, planes = self._contrast_planes(wavelength_nm)
+
+        def at_wavelength(plane):
+            return map_coordinates(
+                plane, (pixels.y, pixels.x), order=1, cval=like(0.0, plane)
+            )
+
+        contrast = jax.vmap(at_wavelength)(planes)
+        contrast = contrast.reshape(wave.shape + east.shape)
+        flux = star.photon_flux_density(wave, time_d, dist_pc=dist_pc)
+        flux = flux.reshape(wave.shape + (1,) * east.ndim)
+        return contrast * flux / grid.cell_area("sr")
+
+    def light_on_lattice(
+        self,
+        wavelength_nm,
+        time_d,
+        lattice,
+        cells,
+        pointing,
+        *,
+        star,
+        dist_pc,
+        inclination_deg,
+        position_angle_deg,
+    ) -> Array:
+        """Put the light of each pixel on the lattice from the middle of the pixel.
+
+        The picture is not read between its pixels, and ``cells`` are not used. A pixel
+        holds the mean over its area, which the second difference of its neighbors
+        turns into the light at its middle. Pixels wider than half a cycle of the
+        lattice's cutoff say too little about where their light is, and are refused.
+        See :meth:`AbstractDisk.light_on_lattice` for the arguments.
+        """
+        grid = self.native_grid
+        widest = np.hypot(*np.asarray(grid.basis)).max()
+        if widest * lattice.cutoff > 0.5:
+            raise ValueError(
+                f"the picture has pixels of {widest:.3g} arcsec, and this telescope "
+                f"needs pixels of {0.5 / lattice.cutoff:.3g} arcsec or less"
+            )
+        wave, planes = self._contrast_planes(wavelength_nm)
+        flux = star.photon_flux_density(wave, time_d, dist_pc=dist_pc)
+        light = self.flux_scale * planes * flux[:, None, None]
+        # The picture is dark around its edge.
+        light = jnp.pad(light, ((0, 0), (2, 2), (2, 2)))
+        here = light[:, 1:-1, 1:-1]
+        beside = light[:, 1:-1, 2:] + light[:, 1:-1, :-2]
+        beside = beside + light[:, 2:, 1:-1] + light[:, :-2, 1:-1]
+        light = here - (beside - 4 * here) / 24
+
+        x, y = grid.padded(1).coordinates()
+        east, north = grid.orientation.detector_to_sky(x, y)
+        x, y = SkyOrientation(pointing.roll_deg).sky_to_detector(east, north)
+        places = jnp.stack([jnp.ravel(x), jnp.ravel(y)], axis=-1)
+        if pointing.offset_xy_arcsec is not None:
+            places = places + pointing.offset_xy_arcsec
+        light = light.reshape(len(wave), -1)
+
+        # A block of pixels at a time: each takes a weight for every row of points.
+        count = -(-places.shape[0] // _PIXELS_AT_A_TIME) * _PIXELS_AT_A_TIME
+        spare = count - places.shape[0]
+        places = jnp.pad(places, ((0, spare), (0, 0)))
+        light = jnp.pad(light, ((0, 0), (0, spare)))
+
+        @jax.checkpoint
+        def add(total, block):
+            at, values = block
+            return total + lattice.deposit(values, at)[0], None
+
+        blocks = (
+            places.reshape(-1, _PIXELS_AT_A_TIME, 2),
+            jnp.moveaxis(light.reshape(len(wave), -1, _PIXELS_AT_A_TIME), 1, 0),
+        )
+        dark = jnp.zeros((len(wave), *lattice.grid.shape), light.dtype)
+        return jax.lax.scan(add, dark, blocks)[0]
+
+    def _contrast_planes(self, wavelength_nm):
+        """Return the checked wavelengths and the stored pixels at them, (Q, y, x)."""
         cube = self.contrast_cube
         dtype = jnp.result_type(jnp.asarray(wavelength_nm), cube, self.flux_scale)
         knots = self.knots.array(dtype)
@@ -134,15 +215,8 @@ class ExovistaDisk(AbstractDisk):
             # invalid queries here would add a default-precision NaN.
             polynomial = interpax.PPoly.construct_fast(rows[:, None], segment, True)
             weights = polynomial(wave).reshape(-1)
-            plane = jnp.einsum("m,myx->yx", weights, cube.astype(dtype))
-            return map_coordinates(
-                plane, (pixels.y, pixels.x), order=1, cval=like(0.0, plane)
-            )
+            return jnp.einsum("m,myx->yx", weights, cube.astype(dtype))
 
         wave = jnp.asarray(wavelength_nm, dtype=dtype)
         wave = checked_wavelength(wave, self.knots, "ExovistaDisk")
-        contrast = jax.vmap(at_wavelength)(wave.reshape(-1))
-        contrast = contrast.reshape(wave.shape + east.shape)
-        flux = star.photon_flux_density(wave, time_d, dist_pc=dist_pc)
-        flux = flux.reshape(wave.shape + (1,) * east.ndim)
-        return contrast * flux / grid.cell_area("sr")
+        return wave, jax.vmap(at_wavelength)(wave.reshape(-1))

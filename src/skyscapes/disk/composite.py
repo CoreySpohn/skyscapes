@@ -83,6 +83,18 @@ class CompositeDisk(AbstractDisk):
         if not self.components:
             raise ValueError("CompositeDisk requires at least one component.")
 
+    def light_on_lattice(
+        self, wavelength_nm, time_d, lattice, cells, pointing, **scene
+    ):
+        """Put each component's light on the lattice in its own way, and add them.
+
+        See :meth:`AbstractDisk.light_on_lattice`.
+        """
+        return self.flux_scale * sum(
+            c.light_on_lattice(wavelength_nm, time_d, lattice, cells, pointing, **scene)
+            for c in self.components
+        )
+
     def _photon_radiance_at(
         self,
         wavelength_nm,
