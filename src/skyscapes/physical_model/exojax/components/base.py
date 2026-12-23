@@ -13,6 +13,7 @@ from abc import abstractmethod
 from typing import NamedTuple
 
 import equinox as eqx
+import numpy as np
 from jaxtyping import Array
 
 from .species import BulkGasResidual, MolecularSpecies
@@ -46,18 +47,25 @@ class AbstractTPProfile(eqx.Module, strict=True):
     """Temperature-pressure profile."""
 
     @abstractmethod
-    def compute_Tarr(
-        self, rt_engine, T_eq_K_scalar: Array, T_alpha_scalar: Array
-    ) -> Array:
-        """Return layer temperatures, shape ``(n_layers,)``.
+    def temperature(self, pressure_bar: Array, k: int = 0) -> Array:
+        """Temperature [K] of planet ``k`` at ``pressure_bar``.
+
+        Args:
+            pressure_bar: Pressures [bar], any shape.
+            k: Planet index.
+
+        Returns:
+            Temperature [K], same shape as ``pressure_bar``.
+        """
+
+    @abstractmethod
+    def compute_Tarr(self, rt_engine, k: int = 0) -> Array:
+        """Layer temperatures of planet ``k``, shape ``(n_layers,)``.
 
         Args:
             rt_engine: ExoJAX radiative-transfer engine; supplies the layer
                 pressures.
-            T_eq_K_scalar: Temperature parameter of one planet [K]. Concrete
-                profiles define its role.
-            T_alpha_scalar: Shape parameter of one planet. Concrete profiles
-                define its role.
+            k: Planet index.
 
         Returns:
             Layer temperatures [K], shape ``(n_layers,)``.
@@ -139,24 +147,15 @@ class AbstractClouds(eqx.Module, strict=True):
     """Per-layer cloud opacity (mixed scattering + absorption)."""
 
     @abstractmethod
-    def compute(
-        self,
-        log_pressure_bar_scalar: Array,
-        log_opt_depth_scalar: Array,
-        pressure: Array,
-        n_nu: int,
-    ) -> Contribution:
-        """Cloud contribution.
+    def compute(self, k: int, pressure: Array, n_nu: int) -> Contribution:
+        """Cloud contribution of planet ``k``.
 
         For a single-scattering-albedo cloud the scattering and
         absorption parts are both nonzero; for a purely scattering
         cloud ``dtau_total == dtau_scatter``.
 
         Args:
-            log_pressure_bar_scalar: Log10 cloud-deck pressure [bar] of one
-                planet, scalar.
-            log_opt_depth_scalar: Log10 vertically integrated cloud optical
-                depth of one planet, scalar.
+            k: Planet index.
             pressure: Layer pressures [bar], shape ``(n_layers,)``.
             n_nu: Number of wavenumber grid points.
 
@@ -167,16 +166,18 @@ class AbstractClouds(eqx.Module, strict=True):
 
 
 class AbstractSurface(eqx.Module, strict=True):
-    """Bottom-of-atmosphere reflectivity."""
+    """The ground: its albedo. It emits by one less than that."""
+
+    log_albedo: eqx.AbstractVar[Array]
 
     @abstractmethod
-    def compute_refl(self, log_albedo_scalar: Array, n_nu: int) -> Array:
-        """Return surface reflectivity, shape ``(n_nu,)``.
+    def compute_refl(self, k: int, wavelength_nm: np.ndarray) -> Array:
+        """Albedo of planet ``k``'s ground.
 
         Args:
-            log_albedo_scalar: Log10 surface albedo of one planet, scalar.
-            n_nu: Number of wavenumber grid points.
+            k: Planet index.
+            wavelength_nm: Host array of wavelengths [nm].
 
         Returns:
-            Surface reflectivity (dimensionless), shape ``(n_nu,)``.
+            Albedo at each wavelength.
         """

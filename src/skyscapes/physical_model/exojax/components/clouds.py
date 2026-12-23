@@ -56,20 +56,11 @@ class GrayCloud(AbstractClouds):
     g: float = eqx.field(static=True, default=DEFAULT_CLOUD_ASYMMETRY_G)
     log_sigma: float = eqx.field(static=True, default=DEFAULT_CLOUD_LOG_SIGMA)
 
-    def compute(
-        self,
-        log_pressure_bar_scalar: Array,
-        log_opt_depth_scalar: Array,
-        pressure: Array,
-        n_nu: int,
-    ) -> Contribution:
+    def compute(self, k: int, pressure: Array, n_nu: int) -> Contribution:
         """Gray cloud contribution at a single pressure level.
 
         Args:
-            log_pressure_bar_scalar: Log10 cloud-deck pressure [bar] of one
-                planet, scalar.
-            log_opt_depth_scalar: Log10 vertically integrated cloud scattering
-                optical depth of one planet, scalar.
+            k: Planet index.
             pressure: Layer pressures [bar], shape ``(n_layers,)``.
             n_nu: Number of wavenumber grid points.
 
@@ -79,11 +70,12 @@ class GrayCloud(AbstractClouds):
         """
         n_layers = pressure.shape[0]
         log_p_layers = jnp.log10(pressure)
-        log_w = -0.5 * ((log_p_layers - log_pressure_bar_scalar) / self.log_sigma) ** 2
+        deck = self.log_pressure_bar[k]
+        log_w = -0.5 * ((log_p_layers - deck) / self.log_sigma) ** 2
         # Softmax stabilizes the normalisation when the cloud pressure
         # is far from any layer (would otherwise give 0/0 underflow).
         weights = jax.nn.softmax(log_w)
-        tau_total = 10.0**log_opt_depth_scalar
+        tau_total = 10.0 ** self.log_opt_depth[k]
         dtau_layer = tau_total * weights  # (n_layers,)
         dtau = jnp.broadcast_to(dtau_layer[:, None], (n_layers, n_nu))
         dtau_scatter = self.ssa * dtau
@@ -103,21 +95,11 @@ class NoCloud(AbstractClouds):
     documents intent in code that builds cloud-free atmospheres.
     """
 
-    def compute(
-        self,
-        log_pressure_bar_scalar: Array,
-        log_opt_depth_scalar: Array,
-        pressure: Array,
-        n_nu: int,
-    ) -> Contribution:
+    def compute(self, k: int, pressure: Array, n_nu: int) -> Contribution:
         """Return zero-everywhere cloud contribution.
 
-        ``log_pressure_bar_scalar`` and ``log_opt_depth_scalar`` are
-        accepted for parity with :class:`GrayCloud` but unused.
-
         Args:
-            log_pressure_bar_scalar: Unused.
-            log_opt_depth_scalar: Unused.
+            k: Unused.
             pressure: Layer pressures [bar], shape ``(n_layers,)``; only its
                 length is used.
             n_nu: Number of wavenumber grid points.

@@ -12,6 +12,7 @@ simple non-RT physical models (Lambertian, grid) live one level up in
 
 from __future__ import annotations
 
+from .atmosphere import Atmosphere, Gas, log_gravity_cgs_from_mass_radius
 from .components import (
     MOLECULE_RECIPES,
     Absorption,
@@ -25,7 +26,6 @@ from .components import (
     BulkGasResidual,
     ConstantMmr,
     Contribution,
-    EmittingSurface,
     FlatSurface,
     GrayCloud,
     MieCloud,
@@ -46,7 +46,6 @@ from .emission import (
     DEFAULT_EMISSION_MOLECULES,
     ExoJaxEmissionModel,
     build_exojax_emission_engines,
-    log_gravity_cgs_from_mass_radius,
 )
 from .physical_model import (
     DEFAULT_MOLECULES,
@@ -80,14 +79,15 @@ __all__ = [
     "AbstractScattering",
     "AbstractSurface",
     "AbstractTPProfile",
+    "Atmosphere",
     "BulkGasRecipe",
     "BulkGasResidual",
     "ConstantMmr",
     "Contribution",
-    "EmittingSurface",
     "ExoJaxEmissionModel",
     "ExoJaxPhysicalModel",
     "FlatSurface",
+    "Gas",
     "GrayCloud",
     "MieCloud",
     "MolecularSpecies",

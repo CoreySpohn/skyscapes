@@ -24,20 +24,30 @@ requirements.
 import jax.numpy as jnp
 from hwoutils.precision import enable_x64
 from skyscapes.physical_model import ExoJaxEmissionModel
+from skyscapes.physical_model.exojax import (
+    Atmosphere,
+    FlatSurface,
+    PolynomialTPProfile,
+)
 
 enable_x64()  # HITRAN line opacity requires float64
 
-model = ExoJaxEmissionModel.from_default_setup(
-    log_mmrs={
+air = Atmosphere(
+    species={
         "H2O": jnp.array([-3.0]),
         "CO2": jnp.array([-3.387]),
         "O3": jnp.array([-6.523]),
         "CH4": jnp.array([-5.770]),
         "N2O": jnp.array([-6.495]),
     },
-    temperature_coefficients=jnp.array([[285.218, 146.626, 99.703, 23.120, 1.674]]),
+    tp_profile=PolynomialTPProfile(
+        coefficients=jnp.array([[285.218, 146.626, 99.703, 23.120, 1.674]])
+    ),
+    surface=FlatSurface(log_albedo=jnp.array([-1.0])),
     log_gravity_cgs=jnp.array([2.9917]),
-    surface_pressure_bar=10**0.006,
+)
+model = ExoJaxEmissionModel.from_default_setup(
+    air, surface_pressure_bar=10**0.006
 )
 
 wavelength_nm = jnp.linspace(4000.0, 18500.0, 1000)
@@ -51,25 +61,43 @@ The 11 micron window sees the warm ground, the 15 micron CO2 band sees the
 cold tropopause, and the 9.6 micron ozone band sits in between. Plot `tb`
 against the wavelength grid to read those temperatures off the model.
 
+## One atmosphere for reflected and thermal light
+
+{class}`~skyscapes.physical_model.exojax.Atmosphere` states each fact of the
+planet once: gravity, gases, bulk gas, temperatures, clouds and ground. Hand
+the same record to both models. A
+{class}`~skyscapes.physical_model.SumPhysicalModel` of the two then holds it at
+`model.atmosphere`, so a fit moves one gravity, one amount of each gas and one
+temperature profile; `model.parts` gives each component with the record again.
+
+The ground emits by one less than the albedo of `surface`. Leave
+`log_gravity_cgs` as None for a planet read through a `Scene`, whose mass and
+radius give it.
+
 ## Collision-induced absorption
 
 CIA is optional: `cia_pairs=()` leaves the line-only spectrum unchanged.
-To include the O2-O2 fundamental near 6.4 microns and N2-N2 absorption, add
-these arguments to `from_default_setup` above, for example as
-`ExoJaxEmissionModel.from_default_setup(..., **cia_options)`:
+To include the O2-O2 fundamental near 6.4 microns and N2-N2 absorption, name
+the pairs when the model is built and the partners that no gas of the
+atmosphere supplies on the atmosphere:
 
 This fragment extends the configured model above.
 
 ```python notest
-cia_options = dict(
-    cia_pairs=("O2-O2", "N2-N2"),
-    cia_vmr={"N2": 0.78, "O2": 0.21},
-    mean_molecular_weight=28.97,
+import equinox as eqx
+
+air = eqx.tree_at(
+    lambda a: (a.cia_vmr, a.mean_molecular_weight),
+    air,
+    ({"N2": jnp.array(0.78), "O2": jnp.array(0.21)}, jnp.array(28.97)),
+)
+model = ExoJaxEmissionModel.from_default_setup(
+    air, surface_pressure_bar=10**0.006, cia_pairs=("O2-O2", "N2-N2")
 )
 ```
 
 `cia_vmr` specifies constant **volume** mixing ratios for partners absent
-from `log_mmrs`. A modeled partner always uses its existing layer-dependent
+from the atmosphere's `species`. A modeled partner always uses its existing layer-dependent
 mass-mixing-ratio profile, converted as `VMR = MMR * mean_molecular_weight /
 molmass`; a `cia_vmr` entry cannot override that profile. Missing partners
 raise an error. The mean molecular weight [u] is constant across layers and
@@ -95,7 +123,7 @@ Place the desired [HITRAN CIA](https://hitran.org/cia/) files in
 CIA files are never downloaded automatically. A missing file raises
 `FileNotFoundError` with its expected path and the HITRAN link. For reusable
 engines, pass `cia_pairs` and `cia_dir` to `build_exojax_emission_engines`,
-then `cia_vmr` and `mean_molecular_weight` to `from_engines`.
+then `from_engines(engines, air)`.
 
 The HITRAN CIA set is described by Karman et al. (2019), *Icarus* **328**,
 160-175. ExoJAX 2.5's native reader handles N2-H2O; a local block reader
@@ -144,5 +172,3 @@ spans 200 to 2000 nm.
 - There is no scattering (clouds and Rayleigh) in the thermal solver.
 - The planet is a uniformly emitting disk: no day-night contrast and no phase
   dependence.
-- A ground with emissivity below one (`surface_emissivity`) does not reflect
-  the downwelling atmospheric radiation.

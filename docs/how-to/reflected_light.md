@@ -6,40 +6,44 @@ is in [physical models](../explanation/physical_models.md).
 
 ## A planet with clouds over half of it
 
-One cloud deck over the whole planet is no Earth. A planet that is half clouded
-is two models with half the light each. Both need the line lists of their
-molecules, so this block is shown and not executed.
+One cloud deck over the whole planet is no Earth. A half clouded planet has
+one atmosphere with a `cloud_cover`: that share of the disk lies under
+`clouds` and the rest under `other_clouds`, which is clear sky unless it is
+given. Gases, temperatures, gravity and ground are the same under both. The
+block needs the line lists of its molecules, so it is shown and not executed.
 
 ```python notest
 import jax.numpy as jnp
 from hwoutils.precision import enable_x64
-from skyscapes.physical_model import ExoJaxPhysicalModel, SumPhysicalModel
+from skyscapes.physical_model import ExoJaxPhysicalModel
+from skyscapes.physical_model.exojax import (
+    Atmosphere,
+    FlatSurface,
+    GrayCloud,
+    PowerLawTPProfile,
+)
 
 enable_x64()
 
-common = dict(
-    log_mmrs={"H2O": jnp.array([-2.5]), "O2": jnp.array([-0.64])},
-    T_eq_K=jnp.array([288.0]),
-    T_alpha=jnp.array([0.07]),
-    log_surface_albedo=jnp.log10(jnp.array([0.15])),
+air = Atmosphere(
+    species={"H2O": jnp.array([-2.5]), "O2": jnp.array([-0.64])},
+    tp_profile=PowerLawTPProfile(
+        T_eq_K=jnp.array([288.0]), T_alpha=jnp.array([0.07])
+    ),
+    surface=FlatSurface(log_albedo=jnp.log10(jnp.array([0.15]))),
+    clouds=GrayCloud(
+        log_pressure_bar=jnp.log10(jnp.array([0.7])),
+        log_opt_depth=jnp.array([1.0]),
+    ),
+    cloud_cover=jnp.array([0.5]),
     log_gravity_cgs=jnp.array([2.99]),
-    directions=6,
-    low_nm=750.0,
-    high_nm=780.0,
 )
-clear = ExoJaxPhysicalModel.from_default_setup(
-    **common, log_cloud_opt_depth=jnp.array([-10.0])
+half = ExoJaxPhysicalModel.from_default_setup(
+    air, directions=6, low_nm=750.0, high_nm=780.0
 )
-cloudy = ExoJaxPhysicalModel.from_default_setup(
-    **common,
-    log_cloud_pressure_bar=jnp.log10(jnp.array([0.7])),
-    log_cloud_opt_depth=jnp.array([1.0]),
-)
-half = SumPhysicalModel((clear, cloudy), weights=jnp.array([0.5, 0.5]))
 ```
 
-`weights` is a leaf of the model, so the cloudy fraction can be fitted as
-`weights=jnp.stack([1 - f, f])`.
+`cloud_cover` is a leaf of the atmosphere, so the cloudy share can be fitted.
 
 ## The solver on layers of your own
 

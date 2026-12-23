@@ -241,6 +241,11 @@ model = SumPhysicalModel(
 )
 ```
 
+One planet has one atmosphere. ExoJAX components built from the same
+`Atmosphere` record hand it to the sum, which holds it once at
+`model.atmosphere`; `model.parts` gives each component with it again.
+Components built from two records are refused.
+
 Its photon flux is the component sum, and `contrast_at_time` divides that
 sum by stellar flux. An empty tuple raises `ValueError`. The phase-only
 `contrast` call requires callers to use the time-aware method with a star.
@@ -456,10 +461,11 @@ explicit phase-only approximation.
 
 ### `ExoJaxPhysicalModel`
 
-Reflected light of one plane-parallel column, computed from first principles
-given molecular mass mixing ratios (H2O, CO2, CH4, O2, O3, ...). The full
-constructor has many arguments; the usual entry point is
-`ExoJaxPhysicalModel.from_default_setup`. One of its arguments, `directions`,
+Reflected light of one plane-parallel column, computed from first principles.
+What the planet is (gravity, gas mass mixing ratios, bulk gas, temperatures,
+clouds, ground) is one `Atmosphere` record, which `ExoJaxEmissionModel` reads
+too. The usual entry point is `ExoJaxPhysicalModel.from_default_setup`, which
+takes the record and the grid. One of its arguments, `directions`,
 has no default: it says how the atmosphere is lit (see the next section).
 
 Building HITRAN (a molecular line database) line-opacity engines requires float64 and locally configured
@@ -470,18 +476,24 @@ precision.
 import jax.numpy as jnp
 from hwoutils.precision import enable_x64
 from skyscapes.physical_model import ExoJaxPhysicalModel
+from skyscapes.physical_model.exojax import (
+    Atmosphere,
+    FlatSurface,
+    PowerLawTPProfile,
+)
 
 enable_x64()
 
-model = ExoJaxPhysicalModel.from_default_setup(
-    log_mmrs={"H2O": jnp.array([-4.0]), "CO2": jnp.array([-3.5])},
-    T_eq_K=jnp.array([288.0]),
-    T_alpha=jnp.array([0.0]),
-    log_surface_albedo=jnp.array([-1.0]),
+air = Atmosphere(
+    species={"H2O": jnp.array([-4.0]), "CO2": jnp.array([-3.5])},
+    tp_profile=PowerLawTPProfile(
+        T_eq_K=jnp.array([288.0]), T_alpha=jnp.array([0.0])
+    ),
+    surface=FlatSurface(log_albedo=jnp.array([-1.0])),
     log_gravity_cgs=jnp.array([2.99]),
-    directions=6,
-    low_nm=400.0,
-    high_nm=1000.0,
+)
+model = ExoJaxPhysicalModel.from_default_setup(
+    air, directions=6, low_nm=400.0, high_nm=1000.0
 )
 ```
 
