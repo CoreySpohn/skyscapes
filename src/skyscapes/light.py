@@ -136,7 +136,12 @@ def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
 
 
 def lattice_flux(
-    scene: Scene, rule: BandRule, time_s, lattice: Lattice, pointing: Pointing
+    scene: Scene,
+    rule: BandRule,
+    time_s,
+    lattice: Lattice,
+    pointing: Pointing,
+    magnification=None,
 ) -> Array:
     """Return the disk's photons/s/m^2/nm on the points of a lattice, (Q, ny, nx).
 
@@ -146,7 +151,10 @@ def lattice_flux(
     read once in the middle of each cell of 0.125 lambda/D. The pointing puts the
     star on the axes of the lattice: its roll is the angle of +y of the detector from
     north through east, with east to the left at zero roll, and its offset is where the
-    star lands. For large surveys map with lax.map and reduce each cube in the body.
+    star lands. ``magnification`` s is for points that are drawn for a telescope 1/s as
+    wide: a point at an angle u holds the sky's light at u/s, and a cell of the lattice
+    covers 1/s^2 of its solid angle. None is 1. For large surveys map with lax.map and
+    reduce each cube in the body.
     """
     if pointing.roll_stop_deg is not None:
         raise ValueError("The roll changes: take the pointing at one instant")
@@ -184,6 +192,7 @@ def lattice_flux(
         dist_pc=scene.dist_pc,
         inclination_deg=scene.midplane_inc_deg,
         position_angle_deg=scene.midplane_position_angle_deg,
+        magnification=magnification,
     )
 
 

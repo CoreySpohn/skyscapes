@@ -251,6 +251,7 @@ class AbstractDisk(eqx.Module):
         dist_pc,
         inclination_deg,
         position_angle_deg,
+        magnification=None,
     ) -> Array:
         """Put this disk's light on the points of a lattice, as an optic takes it.
 
@@ -269,11 +270,18 @@ class AbstractDisk(eqx.Module):
             dist_pc: Distance of the system from the observer [pc].
             inclination_deg: Disk midplane inclination [deg].
             position_angle_deg: Disk major-axis position angle [deg].
+            magnification: Factor s by which the axes of the points show angles on
+                the sky larger than they are, or None for 1. The sky at an angle u
+                is at s u on the points, and ``pointing`` stays an angle on the sky.
 
         Returns:
             Photons/s/m^2/nm on each point, shape (Q, *lattice.grid.shape).
         """
         x, y = cells.coordinates()
+        area_sr = cells.cell_area("sr")
+        if magnification is not None:
+            x, y = x / magnification, y / magnification
+            area_sr = area_sr / magnification**2
         if pointing.offset_xy_arcsec is not None:
             aim = pointing.offset_xy_arcsec
             x, y = x - aim[0], y - aim[1]
@@ -293,7 +301,7 @@ class AbstractDisk(eqx.Module):
 
         together = max(1, _POINTS_AT_A_TIME // cells.shape[1])
         radiance = jax.lax.map(row, (east, north), batch_size=together)
-        light = jnp.moveaxis(radiance, 0, -2) * cells.cell_area("sr")
+        light = jnp.moveaxis(radiance, 0, -2) * area_sr
         return lattice.deposit_cells(light, cells)
 
     @abstractmethod

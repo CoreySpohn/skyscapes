@@ -140,6 +140,7 @@ class AYOExozodi(AbstractDisk):
         dist_pc,
         inclination_deg,
         position_angle_deg,
+        magnification=None,
     ) -> Array:
         """Integrate the disk over each cell exactly, and put it on the lattice.
 
@@ -149,14 +150,22 @@ class AYOExozodi(AbstractDisk):
         :meth:`AbstractDisk.light_on_lattice` for the arguments.
         """
         wide = self._integrate(
-            wavelength_nm, time_d, cells.padded(1), pointing, star, dist_pc
+            wavelength_nm,
+            time_d,
+            cells.padded(1),
+            pointing,
+            star,
+            dist_pc,
+            magnification,
         )
         here = wide[:, 1:-1, 1:-1]
         beside = wide[:, 1:-1, 2:] + wide[:, 1:-1, :-2]
         beside = beside + wide[:, 2:, 1:-1] + wide[:, :-2, 1:-1]
         return lattice.deposit_cells(here - (beside - 4 * here) / 24, cells)
 
-    def _integrate(self, wavelength_nm, time_d, cells, pointing, star, dist_pc):
+    def _integrate(
+        self, wavelength_nm, time_d, cells, pointing, star, dist_pc, magnification=None
+    ):
         """Return the light of each cell in photons/s/m^2/nm, shape (Q, ny, nx).
 
         The cells are in the detector frame, from the optical axis, and share their
@@ -171,10 +180,14 @@ class AYOExozodi(AbstractDisk):
         ny, nx = cells.shape
         row, col = jnp.indices((ny + 1, nx + 1))
         x, y = cells.pixel_to_unit(col - 0.5, row - 0.5)
+        (a, b), (c, d) = cells.basis
+        if magnification is not None:
+            # The corners and sides of the cells as angles on the sky.
+            x, y = x / magnification, y / magnification
+            a, b, c, d = (side / magnification for side in (a, b, c, d))
         aim = pointing.offset_xy_arcsec
         if aim is not None:
             x, y = x - aim[0], y - aim[1]
-        (a, b), (c, d) = cells.basis
         horizontal = _edge(x[:, :-1], y[:, :-1], a, c, radius)
         vertical = _edge(x[:-1], y[:-1], b, d, radius)
         total = jnp.diff(vertical, axis=1) - jnp.diff(horizontal, axis=0)

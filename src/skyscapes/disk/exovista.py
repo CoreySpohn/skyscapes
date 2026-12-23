@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.kernels import not_a_knot_operator
-from hwoutils.leaves import as_bulk_leaf, as_float_leaf
+from hwoutils.leaves import as_bulk_leaf, as_float_leaf, is_concrete
 from hwoutils.map_coordinates import map_coordinates
 from hwoutils.precision import like
 from jaxtyping import Array
@@ -142,6 +142,7 @@ class ExovistaDisk(AbstractDisk):
         dist_pc,
         inclination_deg,
         position_angle_deg,
+        magnification=None,
     ) -> Array:
         """Put the light of each pixel on the lattice from the middle of the pixel.
 
@@ -153,10 +154,20 @@ class ExovistaDisk(AbstractDisk):
         """
         grid = self.native_grid
         widest = np.hypot(*np.asarray(grid.basis)).max()
-        if widest * lattice.cutoff > 0.5:
+        finest = 0.5 / lattice.cutoff
+        if magnification is not None:
+            # The finest detail of the telescope, as an angle on the sky.
+            finest = finest / magnification
+        if is_concrete(finest) and widest > finest:
             raise ValueError(
                 f"the picture has pixels of {widest:.3g} arcsec, and this telescope "
-                f"needs pixels of {0.5 / lattice.cutoff:.3g} arcsec or less"
+                f"needs pixels of {float(finest):.3g} arcsec or less"
+            )
+        if not is_concrete(finest):
+            wavelength_nm = eqx.error_if(
+                wavelength_nm,
+                widest > finest,
+                "the picture has too wide pixels for a telescope of this size",
             )
         wave, planes = self._contrast_planes(wavelength_nm)
         flux = star.photon_flux_density(wave, time_d, dist_pc=dist_pc)
@@ -174,6 +185,8 @@ class ExovistaDisk(AbstractDisk):
         places = jnp.stack([jnp.ravel(x), jnp.ravel(y)], axis=-1)
         if pointing.offset_xy_arcsec is not None:
             places = places + pointing.offset_xy_arcsec
+        if magnification is not None:
+            places = places * magnification
         light = light.reshape(len(wave), -1)
 
         # A block of pixels at a time: each takes a weight for every row of points.
