@@ -25,7 +25,7 @@ def test_ayo_exozodi_python_numbers_become_strong_leaves():
 
 
 def test_flux_scale_from_numpy_takes_the_working_precision():
-    disk = AYOExozodi(flux_scale=np.float32(2.0))
+    disk = AYOExozodi(3.0, flux_scale=np.float32(2.0))
     assert disk.flux_scale.dtype == _working()
     assert CompositeDisk((disk,), flux_scale=np.float32(1.0)).flux_scale.dtype == (
         _working()

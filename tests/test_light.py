@@ -230,7 +230,7 @@ def test_tabulated_light():
         flux_density_jy=values[:, None],
         held="linear",
     )
-    disk = AYOExozodi(inner_radius_AU=0.1)
+    disk = AYOExozodi(3.0, inner_radius_AU=0.1)
     base = place(
         orbit([True], 0.8),
         120.0,

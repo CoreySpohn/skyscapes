@@ -521,6 +521,7 @@ def from_exovista(
     planet_spectra: Literal["auto", "time", "phase"] = "auto",
     epoch: Epoch | None = None,
     local_zodi: AbstractLocalZodi | _DefaultZodi | None = _DEFAULT_ZODI,
+    dust_free: bool = False,
 ) -> Scene:
     """Load an ExoVista FITS file into a ``Scene``.
 
@@ -566,6 +567,8 @@ def from_exovista(
             :class:`~skyscapes.scene.AYOZodi` (23 mag per square arcsecond), built
             at each call so it takes the precision of the scene; ``None`` stores
             no zodi.
+        dust_free: That the disk or the local zodi left out above is meant to be
+            missing; see :class:`~skyscapes.scene.Scene`.
 
     Returns:
         ``Scene`` with star, planets (tuple), disk, and midplane metadata.
@@ -657,6 +660,7 @@ def from_exovista(
             midplane_inc_deg=midplane_inc_deg,
             midplane_position_angle_deg=midplane_position_angle_deg,
             local_zodi=local_zodi,
+            dust_free=dust_free,
             ra_deg=star_header.get("RA"),
             dec_deg=star_header.get("DEC"),
         )

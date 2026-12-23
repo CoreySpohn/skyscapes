@@ -61,13 +61,15 @@ class AYOExozodi(AbstractDisk):
     10 pc, ``star.photon_flux_density`` scaled by ``(dist_pc / 10)**2``. At
     V this is Eq. C4 with ``F0V * 10**(-0.4 * MV)`` replaced by the star's
     own flux, and at other wavelengths the exozodi colour follows the star
-    (the grey-scatterer assumption of the ETC calibration task group). The
+    (the grey-scatterer assumption of the ETC calibration task group). So x is
+    the brightness in V of the dust of a real star. It is an AB surface
+    brightness at any other wavelength only for a star with a flat AB spectrum;
+    for the Sun the same x = 22 is 21.7 at 1000 nm. The
     flux multiplies the zero-magnitude response from
     ``zodi.exozodi.exozodi_flux_ratio_v``. A star with a flat AB spectrum
     and absolute magnitude 4.83 (a solar twin in this convention) gives one
-    zodi of exactly x AB mag arcsec^-2 at 1 AU: x is an AB surface brightness
-    at the observing wavelength, and MV_sun = 4.83 is applied in that AB
-    convention at every wavelength.
+    zodi of exactly x AB mag arcsec^-2 at 1 AU at every wavelength, since
+    MV_sun = 4.83 is applied in that AB convention at all of them.
 
     The star's ``flux_scale`` carries through, so a disk drawn against a
     scaled star scales with it. Face-on and inclined definitions differ by a
@@ -83,13 +85,13 @@ class AYOExozodi(AbstractDisk):
     Attributes:
         level_zodis: Exozodi level, in zodis.
         surface_brightness_mag_arcsec2: Surface brightness of one zodi at
-            the EEID of a solar twin, in mag arcsec^-2.
+            the EEID of a solar twin in V, in mag arcsec^-2.
         inner_radius_AU: Positive inner radius in AU, or None for the limb.
         flux_scale: Dimensionless factor on the radiance, default one; see
             :class:`~skyscapes.disk.AbstractDisk`.
     """
 
-    level_zodis: Array = eqx.field(default=3.0, converter=as_float_leaf)
+    level_zodis: Array = eqx.field(converter=as_float_leaf)
     surface_brightness_mag_arcsec2: Array = eqx.field(
         default=MAG_1ZODI_V_ARCSEC2, converter=as_float_leaf
     )
