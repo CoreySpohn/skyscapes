@@ -343,7 +343,55 @@ host parallax, and the star with 40 mas differs from the host by less, so its lo
 smaller. The star and the galaxy that are both at infinity share one track, so the
 dashed galaxy line lies on top of the wide star line.
 
-## What rendering does with them
+## Planet or background star
+
+A point beside a star in one image can be either. A second date tells them apart: a
+planet stays with its star on an orbit, and a background star is left behind.
+`Scene.background_track` is the way that a source behind the star takes against it, by
+default for one that is infinitely far away and has no motion of its own.
+
+Say that a first image shows a point 0.30 arcsec east and 0.10 arcsec north of the
+star. Take the track of that date away, and what is left is a trial place that holds
+for all dates. Add the track of another date to it, and the sum is where to look then.
+
+```{code-cell} ipython3
+first, second = 0.0, 300.0
+seen = jnp.array([0.30, 0.10])
+trial = seen - scene.background_track(first, observer)[0]
+later = trial + scene.background_track(second, observer)[0]
+print(f"a background star would be at {later[0]:.3f} east, {later[1]:.3f} north")
+```
+
+A point that is still at its first place 300 days later is no background star. Between
+the two answers stands the uncertainty of the source's own motion: give a few values of
+`pm_mas_per_yr` and `parallax_mas` to see how far the place spreads.
+
+## What a telescope reads
+
+`skyscapes.light.sources` gives the light, the place and the motion of all points in
+the sky in one exposure. The background stars have rows of their own after the planets.
+It takes the observer, and refuses a scene with a field when there is none.
+
+```{code-cell} ipython3
+from optixstuff.light import BandRule
+from optixstuff.spectral import Band
+
+from skyscapes.light import sources
+
+rule = BandRule.from_band(Band(500.0, 550.0))
+row = sources(scene, rule, 0.0, 3600.0, observer)
+for name, present, (east, north) in zip(
+    row.names, row.present, row.offset_arcsec, strict=True
+):
+    print(f"{name:9s} {east:7.3f} {north:7.3f}{'' if present else '  (empty slot)'}")
+```
+
+Galaxies are extended, so `skyscapes.light.galaxy_flux` puts them on the points of an
+optic, as `lattice_flux` does with a disk. The core of a galaxy with a large Sersic
+index is far steeper than such points can follow. It is integrated on rings around the
+center, and the image is then right to 1e-4 of its peak.
+
+## What the older renderer does with them
 
 The renderer treats a field source like a planet without an orbit, and a galaxy
 like a disk: its profile is sampled on the scene grid and passed through the

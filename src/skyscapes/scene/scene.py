@@ -385,7 +385,7 @@ class Scene(eqx.Module):
 
     @property
     def requires_observer(self) -> bool:
-        """Whether a field component needs an observer for differential parallax."""
+        """Whether something behind the star shifts with the place of the telescope."""
         return self.field_sources is not None or self.field_galaxies is not None
 
     def field_light_components(self) -> tuple[str, ...]:
@@ -1035,9 +1035,8 @@ class Scene(eqx.Module):
         """
         if self.field_sources is None:
             raise ValueError("this scene has no field sources")
-        return self._field_tracks(
-            self.field_sources, time_d, observer, ephemeris=ephemeris
-        )
+        tracks = self._field_tracks(self.field_sources, time_d, observer, ephemeris)
+        return jnp.moveaxis(tracks, -1, 0)
 
     def field_galaxy_offsets(self, time_d, observer, *, ephemeris=None) -> Array:
         """Star-relative (east, north) centres of the field galaxies [arcsec].
@@ -1067,9 +1066,8 @@ class Scene(eqx.Module):
         """
         if self.field_galaxies is None:
             raise ValueError("this scene has no field galaxies")
-        return self._field_tracks(
-            self.field_galaxies, time_d, observer, ephemeris=ephemeris
-        )
+        tracks = self._field_tracks(self.field_galaxies, time_d, observer, ephemeris)
+        return jnp.moveaxis(tracks, -1, 0)
 
     def field_galaxy_radiance(self, flux, centres_arcsec, *, grid):
         """Photon radiance of the field galaxies on a sky grid.
@@ -1120,8 +1118,59 @@ class Scene(eqx.Module):
         scaled = jnp.einsum("g,g,gyx->yx", flux, factor, density)
         return radiance_image(scaled, grid)
 
-    def _field_tracks(self, field, time_d, observer, *, ephemeris) -> Array:
-        """Offsets ``(2, F, T)`` of any stacked group with the field leaves."""
+    def background_track(
+        self,
+        time_d,
+        observer,
+        *,
+        pm_mas_per_yr=(0.0, 0.0),
+        parallax_mas=0.0,
+        ephemeris=None,
+    ) -> Array:
+        """How far a source behind the star has moved against it, in arcsec.
+
+        A point that follows this track from visit to visit is a star behind the target
+        and no planet. Added to one trial place, the same for all dates, it gives the
+        place at each date, to be compared with that of an orbit::
+
+            track = scene.background_track(days, observer)
+            places = place + track  # (T, 2), one for each visit
+
+        The trial place is that of ``FieldSources``: relative to the barycenter of the
+        system at the scene epoch, as seen from the barycenter of the solar system. A
+        source that an image shows at ``seen`` on day ``d`` has the trial place
+        ``seen - scene.background_track(d, observer)[0]``. So the track is not zero at
+        the epoch: it holds the parallax of that date and the reflex of the star.
+
+        Args:
+            time_d: Days from the scene epoch, scalar or ``(T,)``.
+            observer: Where the telescope is
+                (``orbix.observatory.AbstractObserver``).
+            pm_mas_per_yr: The source's own proper motion (east, north), shape
+                ``(..., 2)``, with the cos(dec) factor in east.
+            parallax_mas: Its own parallax, shape ``(...)``.
+            ephemeris: Optional ephemeris from :meth:`ephemeris` solved at these
+                dates; None solves it here.
+
+        Returns:
+            East and north, shape ``(..., T, 2)``.
+
+        Raises:
+            TypeError: If ``observer`` is not an ``AbstractObserver``.
+            ValueError: If the star has no proper motion or no place on the sky, or if
+                the observer's trajectory does not hold a date. Traced dates cannot be
+                checked, and give NaN there.
+        """
+        track = self._background_track(
+            time_d, observer, pm_mas_per_yr, parallax_mas, ephemeris
+        )
+        if is_concrete((observer, time_d)):
+            what = "the track of a source behind the star"
+            observer.require_covers(self.epoch, time_d, what)
+        return track
+
+    def _background_track(self, time_d, observer, pm_mas_per_yr, parallax_mas, eph):
+        """Return the track, NaN at a date that the observer's trajectory lacks."""
         frame = self.sky_frame
         if frame.pm_east_mas_per_yr is None:
             raise ValueError(
@@ -1135,23 +1184,20 @@ class Scene(eqx.Module):
                 "has no sky position; build it with ra_deg= and dec_deg="
             )
         time = jnp.atleast_1d(jnp.asarray(time_d))
-        east_au, north_au = frame.parallax_factor(time, observer)
-        reflex = self.star_reflex(time, ephemeris=ephemeris)
-        dt = days_to_years(time)
-        dplx = field.parallax_mas[:, None] - frame.parallax_mas
-        offset = []
-        for axis, factor, pm_host in (
-            (0, east_au, frame.pm_east_mas_per_yr),
-            (1, north_au, frame.pm_north_mas_per_yr),
-        ):
-            pm = (field.pm_east_mas_per_yr, field.pm_north_mas_per_yr)[axis]
-            base = (field.east_arcsec, field.north_arcsec)[axis]
-            offset.append(
-                base[:, None]
-                + mas_to_arcsec((pm[:, None] - pm_host) * dt + dplx * factor)
-                - reflex[axis]
-            )
-        return jnp.stack(offset, axis=0)
+        factor_AU = jnp.stack(frame.parallax_factor(time, observer), axis=-1)
+        host = jnp.stack((frame.pm_east_mas_per_yr, frame.pm_north_mas_per_yr))
+        pm = jnp.asarray(pm_mas_per_yr)[..., None, :] - host
+        parallax = jnp.asarray(parallax_mas)[..., None, None] - frame.parallax_mas
+        moved = pm * days_to_years(time)[:, None] + parallax * factor_AU
+        return mas_to_arcsec(moved) - self.star_reflex(time, ephemeris=eph).T
+
+    def _field_tracks(self, field, time_d, observer, ephemeris=None) -> Array:
+        """Offsets ``(F, T, 2)`` of any stacked group with the field leaves."""
+        pm = jnp.stack((field.pm_east_mas_per_yr, field.pm_north_mas_per_yr), axis=-1)
+        at = jnp.stack((field.east_arcsec, field.north_arcsec), axis=-1)
+        return at[:, None] + self._background_track(
+            time_d, observer, pm, field.parallax_mas, ephemeris
+        )
 
     @_batch_method
     def star_radial_velocity(self, time_d: Array, *, ephemeris=None) -> Array:

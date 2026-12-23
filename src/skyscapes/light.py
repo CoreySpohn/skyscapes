@@ -23,6 +23,7 @@ from optixstuff.exposure import Pointing
 from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule, Lattice, Passband, as_passband
 from optixstuff.spectral import Quadrature, Resolution
+from orbix.observatory import AbstractObserver
 
 from ._tables import is_table
 from .geometry import planet_geometry
@@ -35,7 +36,10 @@ integrated before it is put on a lattice."""
 
 
 class Sources(eqx.Module):
-    """Window means for a star and its planet slots, star first.
+    """Window means for a star, its planet slots and the stars behind it.
+
+    The star comes first, then the planets, then the slots of
+    ``Scene.field_sources``, named ``"field[0]"`` and so on.
 
     The axes are source S and wavelength Q. Offsets are (S, 2) east and
     north of the star. Diameters are (S,) in arcsec, zero for points.
@@ -77,8 +81,6 @@ def _resolve(scene, passband, times_s, tables=(), calibration=()):
     """Return a passband, its quadrature, and the operators that bring tables to it."""
     passband = as_passband(passband)
     require_float64("Scene light", scene, passband, times_s)
-    if scene.requires_observer:
-        raise ValueError("Field sources and galaxies need an observer")
     if scene.batch_shape or any(jnp.ndim(t) for t in times_s):
         raise ValueError("Map over systems or times")
     if not tables:
@@ -100,9 +102,8 @@ def _resolve(scene, passband, times_s, tables=(), calibration=()):
     return passband, quadrature, resolution
 
 
-def _star_at_nodes(scene, passband, quadrature, resolution, times_d):
-    """Return the unscaled light of the star at the nodes, shape (Q, T)."""
-    star, dist_pc = scene.star, scene.dist_pc
+def _star_at_nodes(star, dist_pc, passband, quadrature, resolution, times_d):
+    """Return the unscaled light of a star at the nodes, shape (Q, T)."""
     if is_table(star):
         return star._node_flux_density(
             quadrature, resolution, times_d, dist_pc=dist_pc
@@ -117,7 +118,23 @@ def _star_at_nodes(scene, passband, quadrature, resolution, times_d):
     return passband.moments(flux)
 
 
-def sources(scene: Scene, passband: Passband | BandRule, start_s, stop_s) -> Sources:
+def _field_at_nodes(field, *rest):
+    """Return the light of stacked sources behind the star, shape (F, Q, T)."""
+
+    def one(spectrum):
+        return spectrum.flux_scale * _star_at_nodes(spectrum, *rest)
+
+    light = eqx.filter_vmap(one)(field.spectrum)
+    return jnp.where(field.valid[:, None, None], light, 0.0)
+
+
+def sources(
+    scene: Scene,
+    passband: Passband | BandRule,
+    start_s,
+    stop_s,
+    observer: AbstractObserver | None = None,
+) -> Sources:
     """Mean flux and band photon centroid over seconds from the scene epoch.
 
     Five Gauss times share one orbital solve. A dark planet gets the plain
@@ -140,6 +157,9 @@ def sources(scene: Scene, passband: Passband | BandRule, start_s, stop_s) -> Sou
             ``coarse.condense(result.flux, axis=1)`` on the result for the full one.
         start_s: Start of the window in seconds from the scene epoch.
         stop_s: End of the window.
+        observer: Where the telescope is, ``ready.telescope.observer`` of an exposure.
+            Only stars and galaxies behind the target need it: they shift against the
+            target with the parallax.
     """
     tables = tuple(r.table for r in scene.spectral_reads() if r.path != "local_zodi")
     times = start_s, stop_s
@@ -151,29 +171,35 @@ def sources(scene: Scene, passband: Passband | BandRule, start_s, stop_s) -> Sou
     times_s = start_s + duration * jnp.asarray((points + 1) / 2)
     mean = jnp.asarray(weights / 2)
     geometry = planet_geometry(scene, times_s)
-    star = _star_at_nodes(scene, passband, quadrature, resolution, geometry.time_d)
-    star = scene.star.flux_scale * star
+    rest = scene.dist_pc, passband, quadrature, resolution, geometry.time_d
+    star = scene.star.flux_scale * _star_at_nodes(scene.star, *rest)
     flux = scene._node_planets(quadrature, resolution, geometry, star[None])[0]
+    names = [f"planet[{i}]" for i in range(scene.n_planets)]
+    offset_arcsec, valid = geometry.offset_arcsec, scene.valid
+    if (field := scene.field_sources) is not None:
+        names += [f"field[{i}]" for i in range(field.capacity)]
+        light = jnp.moveaxis(_field_at_nodes(field, *rest), 0, 1)
+        flux = jnp.concatenate((flux, light), axis=1)
+        tracks = scene._field_tracks(field, geometry.time_d, observer)
+        offset_arcsec = jnp.concatenate((offset_arcsec, tracks))
+        valid = jnp.concatenate((valid, field.valid))
     counted = passband.weights_nm * passband.response
     light = jnp.einsum("q,qkt->kt", counted, flux) * mean
     total = light.sum(axis=-1, keepdims=True)
     fraction = jnp.where(total == 0, mean, light / jnp.where(total == 0, 1, total))
-    center = jnp.einsum("kta,kt->ka", geometry.offset_arcsec, fraction)
+    center = jnp.einsum("kta,kt->ka", offset_arcsec, fraction)
     diameter = scene.star.angular_diameter_arcsec(scene.dist_pc)
     # The polynomial through the five samples, read at the edges of the window.
     to_ends = np.vander([-1.0, 1.0], 5) @ np.linalg.inv(np.vander(points, 5))
-    ends = jnp.einsum("et,kta->kea", to_ends, geometry.offset_arcsec)
+    ends = jnp.einsum("et,kta->kea", to_ends, offset_arcsec)
+    ends = jnp.where(valid[:, None, None], ends, 0)
     return Sources(
-        ("star", *(f"planet[{i}]" for i in range(scene.n_planets))),
-        jnp.concatenate((jnp.ones(1, bool), scene.valid)),
-        jnp.vstack((jnp.zeros(2), jnp.where(scene.valid[:, None], center, 0))),
-        jnp.concatenate(
-            (diameter[None], jnp.zeros_like(scene.valid, dtype=diameter.dtype))
-        ),
+        ("star", *names),
+        jnp.concatenate((jnp.ones(1, bool), valid)),
+        jnp.vstack((jnp.zeros(2), jnp.where(valid[:, None], center, 0))),
+        jnp.concatenate((diameter[None], jnp.zeros_like(valid, dtype=diameter.dtype))),
         jnp.vstack((star @ mean, (flux @ mean).T)),
-        jnp.concatenate(
-            (jnp.zeros((1, 2, 2)), jnp.where(scene.valid[:, None, None], ends, 0))
-        ),
+        jnp.concatenate((jnp.zeros((1, 2, 2)), ends)),
     )
 
 
@@ -216,6 +242,40 @@ def lattice_flux(
         inclination_deg=scene.midplane_inc_deg,
         position_angle_deg=scene.midplane_position_angle_deg,
         magnification=magnification,
+    )
+
+
+def galaxy_flux(
+    scene: Scene,
+    passband: Passband | BandRule,
+    time_s,
+    lattice: Lattice,
+    pointing: Pointing,
+    magnification=None,
+    observer: AbstractObserver | None = None,
+) -> Array:
+    """Return the galaxies' photons/s/m^2/nm on the points of a lattice, (Q, ny, nx).
+
+    What :func:`lattice_flux` does for the disk, for ``Scene.field_galaxies``, each at
+    its place at this time (:meth:`~skyscapes.scene.FieldGalaxies.light_on_lattice`
+    says how well). ``observer`` is as for :func:`sources`, the rest as there.
+    """
+    if pointing.roll_stop_deg is not None:
+        raise ValueError("The roll changes: take the pointing at one instant")
+    galaxies, times = scene.field_galaxies, (time_s, pointing.roll_deg)
+    if galaxies is None:
+        passband, *_ = _resolve(scene, passband, times)
+        return jnp.zeros((passband.nodes_nm.size, *lattice.grid.shape))
+    tables = (galaxies.spectrum,) if is_table(galaxies.spectrum) else ()
+    rest = _resolve(scene, passband, times, tables)
+    time_d = jnp.asarray(time_s / d2s)[None]
+    return galaxies.light_on_lattice(
+        _field_at_nodes(galaxies, scene.dist_pc, *rest, time_d)[..., 0],
+        scene._field_tracks(galaxies, time_d, observer)[:, 0],
+        lattice,
+        _cells_in_room(lattice),
+        pointing,
+        magnification,
     )
 
 
@@ -271,7 +331,8 @@ def _lit_disk(scene, passband, times_s):
         return passband.moments(light, breaks_nm, degree)
 
     time_d = jnp.asarray(time_d)
-    values = _star_at_nodes(scene, passband, quadrature, resolution, time_d[None])
+    rest = passband, quadrature, resolution, time_d[None]
+    values = _star_at_nodes(star, dist_pc, *rest)
     lit = _NodeStar(
         values[:, 0],
         star.angular_diameter_arcsec(dist_pc),
