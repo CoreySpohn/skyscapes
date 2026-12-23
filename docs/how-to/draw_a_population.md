@@ -250,5 +250,10 @@ Earth mass and Earth radius of each.
 planet with the orientation of its orbit, against the reference measure of orbix's
 classical orbit chart. Use it to weigh the orbits of a single planet.
 
+A fit of one star's planets takes its law from the population:
+{meth}`~skyscapes.population.OccurrencePopulation.orbit_law` returns the
+{class}`~skyscapes.population.OrbitLaw` that the separations, eccentricities and
+orientations of the draws follow, for the orbit blocks of a fit.
+
 Both need an eccentricity distribution, and x64 before you build the population, the
 stars and the scenes. Otherwise they raise an error.

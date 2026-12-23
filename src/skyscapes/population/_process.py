@@ -48,6 +48,7 @@ from ._tables import (
     _mass_radius_log_density,
     _type_albedo,
 )
+from .orbit_law import OrbitLaw, eccentricity_term
 
 
 class HostStars(eqx.Module):
@@ -282,7 +283,8 @@ class OccurrencePopulation(eqx.Module):
     :meth:`log_intensity` is the density of single planets at these rates, and
     :meth:`log_prob` the probability density of the planets of a star, without the
     orientation of their orbits: the planets of a star share a plane.
-    :meth:`hill_stable` tells which planets keep their distance.
+    :meth:`hill_stable` tells which planets keep their distance, and
+    :meth:`orbit_law` gives a fit the law of the orbit that the draws follow.
 
     The scenes are dust-free and unplaced. Keep HostStars alongside the
     scenes to identify each host. For a disk or local zodiacal light, build
@@ -325,6 +327,45 @@ class OccurrencePopulation(eqx.Module):
             Natural log of the expected planet count per host, shape ``(S,)``.
         """
         return jnp.log(self.rate(stars))
+
+    def orbit_law(self, stars):
+        """The law of the orbit of one planet, for a fit of the planets of a star.
+
+        It is the part of :meth:`mark_log_density` that a planet's orbit carries:
+        the separation of the occurrence table summed over mass, scaled by the
+        square root of the luminosity, the eccentricity of config.eccentricity
+        and an isotropic orientation with a uniform phase. So
+        ``mark_log_density`` less ``orbit_law(stars).log_prob(orbit)`` is the
+        log density of mass, radius and type at that separation. The law treats
+        planets as independent: it knows nothing of the midplane that the
+        planets of a drawn star share.
+
+        The separation law is a mixture of one log-uniform per cell, which has no
+        inverse CDF, so the law has no unit-cube map. Its support is the hull of
+        the cells; a cell without planets inside it is not reported as a wall.
+
+        Args:
+            stars: ``HostStars`` of length S.
+
+        Returns:
+            An ``OrbitLaw`` with batch shape (S,).
+
+        Raises:
+            ValueError: If the eccentricity distribution is absent.
+        """
+        if self.config.eccentricity is None:
+            raise ValueError(
+                "config.eccentricity is None (circular orbits), which has no "
+                "full-dimensional density; set an eccentricity distribution"
+            )
+        edges = self.occurrence.a_edges_AU
+        scale = jnp.sqrt(stars.luminosity_Lsun)[:, None]
+        cells = priorities.LogUniform(edges[:-1] * scale, edges[1:] * scale)
+        logits = jnp.log(self.occurrence.rate.sum(axis=1))
+        logits = jnp.broadcast_to(logits, (scale.shape[0], logits.shape[0]))
+        return OrbitLaw(
+            self.config.eccentricity, a_AU=priorities.Mixture(logits, cells)
+        )
 
     def _not_rates(self):
         """The reason to refuse a table of rates that is none."""
@@ -781,10 +822,9 @@ class OccurrencePopulation(eqx.Module):
             + jnp.where(support, log_e, 0.0)
             + jnp.log(jnp.where(share > 0, share, 1.0) / weights.sum(axis=-1))
         )
-        safe_e = jnp.where(eccentricity > 0, eccentricity, 1.0)
-        orientation = -jnp.log(2 * jnp.pi * safe_e)
         logp = jnp.where(support, logp, -jnp.inf)
-        return tuple(jnp.where(scene.valid, x, 0.0) for x in (logp, logp + orientation))
+        oriented = logp + eccentricity_term(eccentricity)
+        return tuple(jnp.where(scene.valid, x, 0.0) for x in (logp, oriented))
 
     def _planets(self, name, system, stars):
         """Read :meth:`_planets_one` for a batch, in double precision only."""

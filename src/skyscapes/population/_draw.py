@@ -16,9 +16,10 @@ from hwoutils.leaves import as_float_leaf, is_concrete, require_range
 from hwoutils.precision import like
 from jaxtyping import Array
 from orbix.equations.orbit import state_vector_to_keplerian
-from orbix.system import FrameOrbit, IsotropicInclination, from_axis_angle, rotate
+from orbix.system import FrameOrbit, from_axis_angle, rotate
 
 from ..habitable_zone import HZ_INNER_EEID, HZ_OUTER_EEID
+from .orientation import IsotropicInclination
 
 _ISOTROPIC_INCLINATION = IsotropicInclination()  # radians, density sin(i)/2
 
@@ -33,7 +34,7 @@ class PopulationConfig(eqx.Module):
         inclination_rad: Distribution of the planet inclination to the system midplane
             in radians, a scalar `priorities.AbstractDistribution` such as
             ``priorities.TruncatedDistribution(IsotropicInclination(), high=0.1)``
-            with `orbix.system.IsotropicInclination`, or ``None`` for coplanar
+            with `skyscapes.population.IsotropicInclination`, or ``None`` for coplanar
             orbits. The default is the ExoVista generator's, uniform on 0 to 5
             degrees.
         earth_candidate_probability: Probability that a planet inside the exoEarth
