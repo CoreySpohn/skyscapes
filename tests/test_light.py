@@ -15,6 +15,9 @@ from optixstuff import Pointing
 from optixstuff.grids import PixelGrid, SkyOrientation
 from optixstuff.light import BandRule, Lattice, Passband
 from optixstuff.spectral import Band
+from orbix.observatory import PrecomputedObserver
+from orbix.testing import FixedObserver
+from scipy.special import gammainc
 
 from skyscapes.disk import (
     AYOExozodi,
@@ -26,6 +29,7 @@ from skyscapes.light import (
     _cells_in_room,
     background,
     disk_radiance,
+    galaxy_flux,
     lattice_flux,
     place,
     sources,
@@ -34,6 +38,8 @@ from skyscapes.physical_model import GridPhysicalModel, LambertianPhysicalModel
 from skyscapes.population import HostStars
 from skyscapes.scene import (
     AYOZodi,
+    FieldGalaxies,
+    FieldSources,
     FlatStar,
     LeinertZodi,
     Planet,
@@ -56,6 +62,7 @@ def small_lattice():
     return Lattice(grid, 12.5, half=8)
 
 
+SUN = FixedObserver(jnp.zeros(3))
 AXIS = (GM_SUN_AU3_PER_D2 * (PERIOD / (2 * np.pi)) ** 2) ** (1 / 3)
 
 
@@ -281,7 +288,21 @@ def rough_scene(kind):
     planet = GridPhysicalModel(nm, [0.0, 180.0], contrast, held="linear")
     sky = place(orbit([True], 0.8), 120.0, -20.0, dust, AYOZodi())
     sky = eqx.tree_at(lambda s: s.star, sky, star)
-    return eqx.tree_at(lambda s: s.planets[0].physical_model, sky, planet)
+    sky = eqx.tree_at(lambda s: s.planets[0].physical_model, sky, planet)
+    other = 3.0 * np.roll(lines, 100, axis=0)
+    behind = Star(
+        wavelengths_nm=edges, times_d=jnp.zeros(1), flux_density_jy=other, held="bins"
+    )
+    field = FieldSources.from_sources(
+        east_arcsec=[0.1], north_arcsec=[0.0], spectra=[behind]
+    )
+    still = replace(sky.sky_frame, pm_east_mas_per_yr=0.0, pm_north_mas_per_yr=0.0)
+    return eqx.tree_at(
+        lambda s: (s.dynamics.frame, s.field_sources),
+        sky,
+        (still, field),
+        is_leaf=lambda x: x is None,
+    )
 
 
 @vv.case("stellar-photometry", "code-verification")
@@ -304,10 +325,10 @@ def test_a_band_holds_the_light_of_whole_spectra(kind, nodes, moved):
 
     @eqx.filter_jit
     def read(seen):
-        star, planet = sources(sky, seen, 0.0, 0.0).flux
+        star, planet, behind = sources(sky, seen, 0.0, 0.0, SUN).flux
         light = lattice_flux(sky, seen, 0.0, lattice, Pointing(0.0)).sum((1, 2))
         dust = disk_radiance(sky, seen, 0.0, at)
-        rows = star, planet, light, dust, background(sky, seen, 0.0)
+        rows = star, planet, behind, light, dust, background(sky, seen, 0.0)
         return jnp.stack(rows), seen.response
 
     @eqx.filter_jit
@@ -331,9 +352,10 @@ def test_a_band_holds_the_light_of_whole_spectra(kind, nodes, moved):
     star = sky.star.photon_flux_density(nm, 0.0, dist_pc=sky.dist_pc)
     planet = star * np.interp(nm, model.knots.nm, model.contrast_grid[0, :, 0])
     zodi = sky.local_zodi.photon_radiance(nm, sky.sky_frame, 0.0)
-    true = np.stack(
-        [star, planet, *(np.concatenate(x) for x in zip(*dust, strict=True)), zodi]
-    )
+    spectrum = jax.tree.map(lambda x: x[0], sky.field_sources.spectrum)
+    behind = spectrum.photon_flux_density(nm, 0.0, dist_pc=sky.dist_pc)
+    dust = (np.concatenate(x) for x in zip(*dust, strict=True))
+    true = np.stack([star, planet, behind, *dust, zodi])
     true = true * w * np.asarray(seen.curve(nm))
     values, response = read(seen)
     for degree in range(nodes):
@@ -415,3 +437,207 @@ def test_tabulated_light():
         np.testing.assert_array_max_ulp(
             condensed @ reduced.weights_nm, flux @ rule.weights_nm, maxulp=32
         )
+
+
+@vv.case("field-source-astrometry", "code-verification")
+def test_a_star_behind_the_target_has_a_row_of_its_own():
+    """Fails if a background star has the wrong place, or changes another source.
+
+    By hand, with vectors in AU: a target at 10 pc and a star at 400 pc fly straight on,
+    and a telescope 1 AU from the barycenter sees the angle between them. The offset of
+    a tangent plane leaves out second orders, 1e-7 arcsec here. A dark slot stays dark.
+    """
+    ra, dec, where_AU = 0.7, -0.3, np.array([0.6, -0.7, 0.4])
+    mas, parsec_AU = np.pi / 180 / 3.6e6, 180 / np.pi * 3600
+    north = np.array(
+        [-np.sin(dec) * np.cos(ra), -np.sin(dec) * np.sin(ra), np.cos(dec)]
+    )
+    east = np.array([-np.sin(ra), np.cos(ra), 0.0])
+    ahead = np.array([np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)])
+
+    alone = orbit([True, False], 0.5)
+    frame = replace(
+        alone.sky_frame,
+        ra_deg=np.degrees(ra),
+        dec_deg=np.degrees(dec),
+        pm_east_mas_per_yr=300.0,
+        pm_north_mas_per_yr=-200.0,
+    )
+    alone = eqx.tree_at(lambda s: s.dynamics.frame, alone, frame)
+    field = FieldSources.from_sources(
+        east_arcsec=[0.05],
+        north_arcsec=[-0.02],
+        pm_east_mas_per_yr=[7.0],
+        pm_north_mas_per_yr=[-4.0],
+        parallax_mas=[2.5],
+        spectra=[FlatStar(3.0, flux_scale=2.0)],
+        capacity=2,
+    )
+    scene = eqx.tree_at(
+        lambda s: s.field_sources, alone, field, is_leaf=lambda x: x is None
+    )
+    observer = FixedObserver(jnp.asarray(where_AU))
+    start_s, stop_s = 0.8 * 365.25 * d2s, 0.8 * 365.25 * d2s + 3000.0
+    seen = sources(scene, RULE, start_s, stop_s, observer)
+    assert seen.names == ("star", "planet[0]", "planet[1]", "field[0]", "field[1]")
+
+    def direction(offset_arcsec, pm, distance_pc, time_s):
+        years = time_s / d2s / 365.25
+        angle = 1e3 * np.asarray(offset_arcsec) + np.asarray(pm) * years
+        far = ahead + mas * (angle[0] * east + angle[1] * north)
+        far = far * distance_pc * parsec_AU - where_AU
+        return far / (far @ ahead)
+
+    for time_s, found in (
+        ((start_s + stop_s) / 2, seen.offset_arcsec[3]),
+        (start_s, seen.ends_arcsec[3, 0]),
+        (stop_s, seen.ends_arcsec[3, 1]),
+    ):
+        star = direction([0.05, -0.02], [7.0, -4.0], 400.0, time_s)
+        host = direction([0.0, 0.0], [300.0, -200.0], 10.0, time_s)
+        by_hand = [(star - host) @ axis / mas / 1e3 for axis in (east, north)]
+        np.testing.assert_allclose(found, by_hand, rtol=0, atol=2e-7)
+    motion = dict(pm_mas_per_yr=(7.0, -4.0), parallax_mas=2.5)
+    middle_d = (start_s + stop_s) / 2 / d2s
+    track = scene.background_track(middle_d, observer, **motion)[0]
+    np.testing.assert_allclose(
+        track + jnp.array([0.05, -0.02]), seen.offset_arcsec[3], rtol=0, atol=1e-12
+    )
+
+    np.testing.assert_allclose(seen.flux[3], 6.0, rtol=float(ulps(8, 1.0)))
+    dark = seen.flux[4], seen.offset_arcsec[4], seen.ends_arcsec[4], seen.present[4]
+    assert not any(np.any(x) for x in dark)
+    before = sources(alone, RULE, start_s, stop_s)
+    for name in ("present", "offset_arcsec", "diameter_arcsec", "ends_arcsec", "flux"):
+        got = getattr(seen, name)[:3]
+        np.testing.assert_allclose(got, getattr(before, name), rtol=1e-14)
+    with pytest.raises(TypeError, match="observer"):
+        sources(scene, RULE, start_s, stop_s)
+    days, there = jnp.arange(5.0), jnp.ones((5, 3))
+    short = PrecomputedObserver(days, there, epoch=scene.epoch)
+    scene.background_track(jnp.array([1.0, 3.0]), short)
+    with pytest.raises(ValueError, match="outside the observer's trajectory"):
+        scene.background_track(jnp.array([1.0, 9.0]), short)
+
+
+def test_each_star_behind_the_target_has_values_of_its_own():
+    """Fails if a value of one star reaches another one, or if an empty slot shines.
+
+    The derivative of every row with each value of the three slots: the place of a star
+    follows its own offset one to one, and its light its own scale. No star follows a
+    value of another one, and the empty third slot follows nothing: those are exact
+    zeros.
+    """
+    alone = orbit([True], 0.5)
+    names = ("ra_deg", "dec_deg", "pm_east_mas_per_yr", "pm_north_mas_per_yr")
+    frame = replace(alone.sky_frame, **dict.fromkeys(names, 0.0))
+    field = FieldSources.from_sources(
+        east_arcsec=[0.05, -0.1],
+        north_arcsec=[-0.02, 0.03],
+        spectra=[FlatStar(3.0), FlatStar(5.0)],
+        capacity=3,
+    )
+
+    def rows(east, north, scale):
+        stars = eqx.tree_at(
+            lambda f: (f.east_arcsec, f.north_arcsec, f.spectrum.flux_scale),
+            field,
+            (east, north, scale),
+        )
+        scene = eqx.tree_at(
+            lambda s: (s.dynamics.frame, s.field_sources),
+            alone,
+            (frame, stars),
+            is_leaf=lambda x: x is None,
+        )
+        seen = sources(scene, RULE, 0.0, 100.0, SUN)
+        return seen.offset_arcsec[2:], seen.flux[2:, 0]
+
+    values = field.east_arcsec, field.north_arcsec, field.spectrum.flux_scale
+    place, light = jax.jacfwd(rows, argnums=(0, 1, 2))(*values)
+    real = np.diag([1.0, 1.0, 0.0])
+    np.testing.assert_allclose(place[0][:, 0], real, rtol=1e-14)
+    np.testing.assert_allclose(place[1][:, 1], real, rtol=1e-14)
+    np.testing.assert_allclose(light[2], np.diag([3.0, 5.0, 0.0]), rtol=1e-14)
+    for slope in (*place, *light):
+        slope = np.asarray(slope).reshape(3, -1, 3)
+        for row in range(3):
+            others = [value for value in range(3) if value != row]
+            assert not slope[row][:, others].any() and not slope[2].any()
+
+
+@vv.case("galaxy-surface-brightness", "code-verification")
+@pytest.mark.parametrize(
+    ("index", "radius_lod", "ratio", "size"),
+    [(1.0, 0.25, 0.6, 1.0), (4.0, 1.0, 0.6, 1.3), (4.0, 0.02, 1.0, 1.0)],
+)
+def test_a_galaxy_on_a_lattice_gives_the_image_of_its_profile(
+    index, radius_lod, ratio, size
+):
+    """Fails if a galaxy is turned, moved or lit wrong, or its core is missed.
+
+    The point image is a square of a sinc along each axis, with no wave finer than the
+    lattice holds. By hand the image is an integral over ellipses in the light that they
+    enclose, so its nodes follow the cusp. The bound is 2e-4 of the peak of the image: a
+    read of the cells alone misses 5e-2 for an index of 4.
+    """
+    lod = 0.02
+    grid = PixelGrid.regular((101, 101), lod / 4, "arcsec")
+    lattice = Lattice(grid, 1 / lod, half=10)
+    galaxies = FieldGalaxies.from_galaxies(
+        east_arcsec=[0.04],
+        north_arcsec=[-0.03],
+        half_light_radius_arcsec=radius_lod * lod,
+        sersic_index=index,
+        axis_ratio=ratio,
+        position_angle_deg=35.0,
+        spectra=[FlatStar(2.0, flux_scale=1.5)],
+        capacity=2,
+    )
+    frame = replace(
+        place(orbit([True], 0.5), 40.0, 10.0, None, None).sky_frame,
+        pm_east_mas_per_yr=0.0,
+        pm_north_mas_per_yr=0.0,
+    )
+    scene = eqx.tree_at(
+        lambda s: (s.dynamics.frame, s.field_galaxies),
+        orbit([True], 0.5),
+        (frame, galaxies),
+        is_leaf=lambda x: x is None,
+    )
+    pointing = Pointing(25.0, offset_mas=(4.0, -3.0))
+    light = galaxy_flux(scene, RULE, 0.0, lattice, pointing, size, SUN)
+    np.testing.assert_allclose(light[0], light[1], rtol=1e-12)
+
+    def spot(x, y):
+        wide = lod * np.sqrt(2)
+        return (np.sinc(x / wide) * np.sinc(y / wide)) ** 2
+
+    shares, w = np.polynomial.legendre.leggauss(400)
+    shares, w = (shares + 1) / 2, w / 2
+    b = 1.6783469900166605 if index == 1 else 7.669249442500804
+    radii = np.geomspace(1e-9, 1e3, 40001)
+    inside = gammainc(2 * index, b * radii ** (1 / index))
+    radii = radius_lod * lod * np.interp(shares, inside, radii)[:, None]
+    turn = np.arange(200) * 2 * np.pi / 200
+    along, across = radii * np.cos(turn), ratio * radii * np.sin(turn)
+    angle, roll = np.radians(35.0), np.radians(25.0)
+    # The zero parallax of the galaxy and an observer at the barycenter move nothing.
+    east = 0.04 + along * np.sin(angle) - across * np.cos(angle)
+    north = -0.03 + along * np.cos(angle) + across * np.sin(angle)
+    x = size * (-east * np.cos(roll) + north * np.sin(roll) + 0.004)
+    y = size * (east * np.sin(roll) + north * np.cos(roll) - 0.003)
+
+    px, py = grid.coordinates()
+    middle = size * np.array(
+        [
+            -0.04 * np.cos(roll) - 0.03 * np.sin(roll) + 0.004,
+            0.04 * np.sin(roll) - 0.03 * np.cos(roll) - 0.003,
+        ]
+    )
+    got, want = [], []
+    for step in np.array([[0, 0], [0.4, 0], [0, 0.4], [-0.8, 0.8], [1.5, 1], [3, -1]]):
+        qx, qy = middle + lod * step
+        got.append(np.sum(np.asarray(light[0]) * spot(px - qx, py - qy)))
+        want.append(3.0 * w @ spot(x - qx, y - qy).mean(axis=1))
+    np.testing.assert_allclose(got, want, rtol=0, atol=2e-4 * max(want))
