@@ -172,8 +172,3 @@ spans 200 to 2000 nm.
 - There is no scattering (clouds and Rayleigh) in the thermal solver.
 - The planet is a uniformly emitting disk: no day-night contrast and no phase
   dependence.
-- A ground with an albedo above zero does not reflect the downwelling
-  atmospheric radiation. An isothermal atmosphere over ground of its own
-  temperature therefore sends out the Planck function for a black ground; over
-  a reflecting ground the flux falls short of it, by the albedo where the air
-  is thin.

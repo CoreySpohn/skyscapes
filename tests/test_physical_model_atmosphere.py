@@ -165,17 +165,76 @@ def test_one_leaf_of_the_record_moves_both_spectra(engines):
             np.testing.assert_allclose(slope, difference, rtol=1e-5, err_msg=name)
 
 
+def _depth(model):
+    """Optical depth of the gas in each layer, top first."""
+    engine = model.rt_engine
+    gas = model.absorption.compute(
+        model._gases_at(0),
+        model.layer_temperature(),
+        jnp.asarray(engine.pressure),
+        model._gravity(0),
+        engine,
+    )
+    return np.asarray(gas.dtau_total)
+
+
+@pytest.mark.parametrize("albedo", [0.0, 0.3, 0.9])
 @pytest.mark.parametrize("log_mmr", [-7.0, -2.0, 0.0])
-def test_isothermal_air_over_black_ground_sends_planck(engines, log_mmr):
-    """Thin or thick, air at the ground's temperature shows that temperature."""
+def test_isothermal_air_and_ground_emit_what_they_do_not_reflect(
+    engines, log_mmr, albedo
+):
+    """Known answer (Kirchhoff): the Planck function times one less the reflectance.
+
+    Light from space passes the air twice and the ground once, so the reflectance is the
+    albedo times the square of the transmission. Over black ground, and under thick air,
+    that leaves the Planck function. Fails if the ground does not reflect the light that
+    the air sends down.
+    """
     air = _air(
         species={"H2O": jnp.array([log_mmr])},
         tp_profile=PolynomialTPProfile(coefficients=jnp.array([[280.0]])),
-        surface=FlatSurface(log_albedo=jnp.array([-jnp.inf])),
+        surface=FlatSurface(log_albedo=jnp.log10(jnp.array([albedo]))),
     )
     model = ExoJaxEmissionModel.from_engines(engines[1], air)
-    expected = _planck(np.asarray(model.nu_grid.array()), 280.0)
-    np.testing.assert_allclose(model.emergent_flux()[0], expected, rtol=1e-6)
+    mus, weights = np.asarray(model.rt_engine.mus), np.asarray(model.rt_engine.weights)
+    rays = np.exp(-_depth(model).sum(0) / mus[:, None])
+    through = 2 * (mus * weights) @ rays
+    planck = _planck(np.asarray(model.nu_grid.array()), 280.0)
+    np.testing.assert_allclose(
+        model.emergent_flux()[0], (1 - albedo * through**2) * planck, rtol=1e-6
+    )
+
+
+def test_the_ground_reflects_what_the_air_above_it_sends_down(engines):
+    """Fails if the light that goes down is summed from the wrong end of the air.
+
+    Air that is warm above and cold below, over a ground of albedo 0.6. The truth is one
+    ray at a time through the layers, in plain sums.
+    """
+    albedo, ground_K = 0.6, 250.0
+    air = _air(
+        species={"H2O": jnp.array([-3.0])},
+        tp_profile=PolynomialTPProfile(coefficients=jnp.array([[240.0, -15.0]])),
+        surface=FlatSurface(log_albedo=jnp.log10(jnp.array([albedo]))),
+        surface_temperature_K=jnp.array([ground_K]),
+    )
+    model = ExoJaxEmissionModel.from_engines(engines[1], air)
+    engine, temperature = model.rt_engine, np.asarray(model.layer_temperature())
+    assert temperature[0] > temperature[-1] + 20
+    depth, nu = _depth(model), np.asarray(model.nu_grid.array())
+    glow = [_planck(nu, one) for one in temperature]
+    up = down = through = 0.0
+    for mu, w in zip(engine.mus, engine.weights, strict=True):
+        ray_up, ray_down = np.zeros(nu.size), np.zeros(nu.size)
+        for one, tau in zip(glow, depth, strict=True):
+            ray_down = ray_down * np.exp(-tau / mu) + one * -np.expm1(-tau / mu)
+        for one, tau in zip(glow[::-1], depth[::-1], strict=True):
+            ray_up = ray_up * np.exp(-tau / mu) + one * -np.expm1(-tau / mu)
+        up, down = up + 2 * mu * w * ray_up, down + 2 * mu * w * ray_down
+        through = through + 2 * mu * w * np.exp(-depth.sum(0) / mu)
+    assert np.max(abs(up - down) / down) > 0.1
+    truth = up + through * ((1 - albedo) * _planck(nu, ground_K) + albedo * down)
+    np.testing.assert_allclose(model.emergent_flux()[0], truth, rtol=1e-9)
 
 
 @pytest.mark.parametrize("directions", ["column", 4])

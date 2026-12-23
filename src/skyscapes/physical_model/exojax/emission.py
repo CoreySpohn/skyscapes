@@ -14,8 +14,6 @@ Known omissions:
   cloud-free, purely absorbing, plane-parallel column.
 - The planet is treated as a uniformly emitting disk, with no day-night
   contrast and no phase dependence.
-- Downwelling radiation reflected by a ground with emissivity below one
-  is neglected.
 
 Example::
 
@@ -82,16 +80,14 @@ _GROUND_OPTICAL_DEPTH = 1.0e3
 DEFAULT_EMISSION_MOLECULES: tuple[str, ...] = ("H2O", "CO2", "O3", "CH4", "N2O")
 
 
-def _top_of_atmosphere_flux(
-    dtau: Array, source: Array, mus: Array, weights: Array
-) -> Array:
-    """Emergent flux from layer optical depths and Planck sources.
+def _escaping_flux(dtau: Array, source: Array, mus: Array, weights: Array) -> Array:
+    """Flux that leaves the first of some layers, from their depths and Planck sources.
 
     The intensity at each quadrature angle is the sum over layers of the
     layer source weighted by the layer's share of the slant transmission
     (``exp(-tau_top / mu) - exp(-tau_bottom / mu)``), then integrated over
-    the hemisphere with weights ``2 mu w``. Layers are ordered top to
-    bottom; the last layer may be an opaque ground.
+    the hemisphere with weights ``2 mu w``. The layers start at the side that the
+    light leaves; the last one may be an opaque ground.
 
     Reference: Rybicki & Lightman (1979), Radiative Processes in
     Astrophysics, Sec. 1.4 (formal solution and angular flux integral).
@@ -419,13 +415,15 @@ class ExoJaxEmissionModel(AbstractExoJaxModel):
             photons_per_nm_per_m2_to_w_per_nm_per_m2(photons, wavelength_nm),
             wavelength_nm,
         )
-        # Kirchhoff: what the ground does not reflect, it emits.
-        source = source.at[-1].multiply(1.0 - albedo)
-        ground = jnp.full((1, self.n_nu), _GROUND_OPTICAL_DEPTH, dtype=dtau.dtype)
-        dtau = jnp.concatenate([dtau, ground])
         mus = jnp.asarray(np.asarray(self.rt_engine.mus), dtype=source.dtype)
         weights = jnp.asarray(np.asarray(self.rt_engine.weights), dtype=source.dtype)
-        return _top_of_atmosphere_flux(dtau, source, mus, weights)
+        # What the air sends down is what it would send up if it stood on its head.
+        # Kirchhoff: the ground reflects its share of that, and emits the rest.
+        down = _escaping_flux(dtau[::-1], source[-2::-1], mus, weights)
+        source = source.at[-1].set((1.0 - albedo) * source[-1] + albedo * down)
+        ground = jnp.full((1, self.n_nu), _GROUND_OPTICAL_DEPTH, dtype=dtau.dtype)
+        dtau = jnp.concatenate([dtau, ground])
+        return _escaping_flux(dtau, source, mus, weights)
 
     def emergent_flux(self) -> Array:
         """Flux leaving the top of the atmosphere, shape ``(K, n_nu)``.
