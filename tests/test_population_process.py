@@ -1084,3 +1084,61 @@ def test_stars_that_are_none_are_refused(process, worlds):
         process.earth_like(system, _hosts())
     with pytest.raises(ValueError, match="max_planets"):
         PopulationConfig(max_planets=0)
+
+
+def test_draws_follow_the_orbit_law(process):
+    """Fails if a draw and the law a fit uses disagree about an orbit.
+
+    The mean of the law's log density over draws from the population is, per
+    dex dey dln(a), the sum over separation cells of w ln(w / width), less the
+    entropy of the uniform eccentricity on [0.1, 0.4] (ln 0.3 with its sign),
+    less the mean of ln(e) and ln(2 pi). Four standard errors of 1536 draws.
+    """
+    # A star of luminosity 2, so that a law that forgot sqrt(L) misses the draws.
+    host = jax.tree.map(lambda x: x[2:], _hosts())
+    scenes = eqx.filter_jit(process.mark_sample)(
+        jax.random.key(3), 1536, host, dust_free=True
+    )
+    law = process.orbit_law(host)
+    orbit, *_ = jax.jit(process.mark_read)(scenes)
+    values = np.asarray(law.log_prob(orbit))
+    assert law.unit_size is None
+
+    weight = np.array([1.0, 1.0]) / 2.0
+    width = np.log(np.array([2.0, 8.0]) / np.array([0.5, 2.0]))
+    mean_log_e = (0.4 * np.log(0.4) - 0.1 * np.log(0.1) - 0.3) / 0.3
+    known = (
+        np.sum(weight * np.log(weight / width))
+        - np.log(0.3)
+        - mean_log_e
+        - np.log(2 * np.pi)
+    )
+    error = values.std(ddof=1) / np.sqrt(values.size)
+    assert abs(values.mean() - known) < 4 * error
+
+
+def test_mark_density_less_orbit_law_ignores_the_orbit(process, marks):
+    """Fails if the mark density and the orbit law state an orbit differently.
+
+    At fixed separation, mass, radius and type the difference is the density of
+    mass, radius and type, whatever the eccentricity and the angles are.
+    Float64 rotations permit 2e-12.
+    """
+    host, scenes = marks
+    scenes = jax.tree.map(lambda x: x[:64], scenes)
+    law = process.orbit_law(host)
+    orbit, mass, radius, label = jax.jit(process.mark_read)(scenes)
+    other = law.sample(jax.random.key(7), mu_AU3_per_d2=jnp.full(64, 3e-4))
+    other = eqx.tree_at(
+        lambda o: (o.a_AU, o.n_rad_per_d), other, (orbit.a_AU, orbit.n_rad_per_d)
+    )
+    build = eqx.filter_jit(process.mark_build)
+    moved = build(host, other, mass, radius, label, dust_free=True)
+    read = jax.jit(process.mark_read)(moved)[0]
+    density = eqx.filter_jit(process.mark_log_density)
+    np.testing.assert_allclose(
+        density(scenes, host)[:, 0] - law.log_prob(orbit),
+        density(moved, host)[:, 0] - law.log_prob(read),
+        atol=2e-12,
+        rtol=0,
+    )

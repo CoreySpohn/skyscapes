@@ -16,7 +16,8 @@ Public API:
 - :func:`kipping_eccentricity`, :func:`rayleigh_eccentricity` -- eccentricity
   distributions (`priorities` records) for ``PopulationConfig.eccentricity``.
 - :class:`OrbitLaw`, :class:`AbstractOrbitLaw` -- the density of whole orbits, for a
-  draw and a fit, with :class:`IsotropicInclination` for the orientation.
+  draw and a fit, with :class:`IsotropicInclination` for the orientation and
+  :func:`size_term` for a size law in a volume of its own.
 - :func:`earth_like` -- the exoEarth-candidate box of ``get_earth_like_planet_indices``.
 """
 
@@ -31,7 +32,7 @@ from ._tables import (
     mass_to_radius,
     radius_to_mass,
 )
-from .orbit_law import AbstractOrbitLaw, OrbitLaw
+from .orbit_law import AbstractOrbitLaw, OrbitLaw, size_term
 from .orientation import IsotropicInclination
 
 __all__ = [
@@ -50,4 +51,5 @@ __all__ = [
     "mass_to_radius",
     "radius_to_mass",
     "rayleigh_eccentricity",
+    "size_term",
 ]

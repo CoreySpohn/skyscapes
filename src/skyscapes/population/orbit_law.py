@@ -20,7 +20,7 @@ from hwoutils.constants import two_pi
 from hwoutils.precision import like, require_float64
 from jax import Array
 from orbix.equations.orbit import mean_motion
-from orbix.system.frame_orbit import FrameOrbit, _element_dtype
+from orbix.system.frame_orbit import FrameOrbit
 
 from .orientation import IsotropicInclination
 
@@ -200,6 +200,23 @@ def size_term(log_p, log_volume) -> Array:
     return jnp.where(jnp.isneginf(log_p), -jnp.inf, log_p + log_volume)
 
 
+def eccentricity_term(eccentricity) -> Array:
+    """``-ln(2 pi e)``, which turns a density per ``e`` into one per ``dex dey``.
+
+    The periapsis direction is uniform. At ``e = 0`` the term ``-ln(e)`` is left
+    out, so that the value and its gradient stay finite; a caller for which the
+    density there is zero or infinite says so itself.
+
+    Args:
+        eccentricity: Eccentricities.
+
+    Returns:
+        The term, with the shape of the eccentricities.
+    """
+    safe = jnp.where(eccentricity > 0, eccentricity, 1.0)
+    return -jnp.log(two_pi * safe)
+
+
 class OrbitLaw(AbstractOrbitLaw):
     """Independent size and eccentricity, isotropic orientation, uniform phase.
 
@@ -254,9 +271,8 @@ class OrbitLaw(AbstractOrbitLaw):
         """
         require_float64("OrbitLaw.log_prob", self)
         e = jnp.hypot(like(orbit.ex, self), like(orbit.ey, self))
-        safe_e = jnp.where(e > 0, e, 1.0)
         out = jnp.where(
-            e > 0, self.eccentricity.log_prob(e) - jnp.log(two_pi * safe_e), -jnp.inf
+            e > 0, self.eccentricity.log_prob(e) + eccentricity_term(e), -jnp.inf
         )
         if self.a_AU is not None:
             a = like(orbit.a_AU, self)
@@ -279,15 +295,17 @@ class OrbitLaw(AbstractOrbitLaw):
         """
         size_law = self.a_AU if self.a_AU is not None else self.period_d
         parameters = jax.tree.leaves((self.eccentricity, size_law))
-        dtype = _element_dtype(
-            tuple(filter(eqx.is_inexact_array, parameters)), mu_AU3_per_d2, epoch_d
+        dtype = jnp.result_type(
+            *filter(eqx.is_inexact_array, parameters),
+            *jax.tree.leaves((mu_AU3_per_d2, epoch_d)),
+            0.0,
         )
         mu = jnp.asarray(mu_AU3_per_d2, dtype=dtype)
         batch = _batch_shape(self.eccentricity, size_law, mu)
         k_e, k_size, k_phase, k_quat = jax.random.split(key, 4)
         e = _draw(self.eccentricity, k_e, batch, dtype=dtype)
         size = _draw(size_law, k_size, batch, dtype=dtype)
-        dtype = _element_dtype(dtype, e, size)
+        dtype = jnp.result_type(dtype, e, size, 0.0)
         mu = jnp.asarray(mu, dtype=dtype)
         size = jnp.asarray(size, dtype=dtype)
         a = (
