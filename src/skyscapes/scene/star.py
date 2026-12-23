@@ -19,6 +19,7 @@ so the band integral is exact in the table however rough it is.
 """
 
 from abc import abstractmethod
+from collections.abc import Callable
 from typing import ClassVar, Literal
 
 import equinox as eqx
@@ -111,6 +112,51 @@ class AbstractStar(eqx.Module):
         return self.flux_scale * self._photon_flux_density(
             wavelength_nm, time_d, dist_pc=dist_pc
         )
+
+    def photon_flux_density_times(
+        self,
+        share,
+        wavelength_nm: Array,
+        time_d: Array,
+        *,
+        dist_pc: Array,
+        breaks_nm=(),
+        degree: int | None = None,
+    ) -> Array:
+        """Photon flux density times something else that depends on wavelength.
+
+        A disk reads the light that it scatters with this and does not multiply two
+        spectra itself: where the star stands for a whole band at a few nodes, the
+        product has to be formed before it comes to the nodes.
+
+        Args:
+            share: Function of wavelengths in nm of any shape, which returns that shape
+                with any axes to the right.
+            wavelength_nm: Wavelengths [nm], any shape.
+            time_d: Time, scalar days from the scene epoch.
+            dist_pc: Observer distance [pc].
+            breaks_nm: Wavelengths between which ``share`` is smooth, or a polynomial.
+            degree: Its degree there, or None for a smooth one.
+
+        Returns:
+            The product [ph s^-1 m^-2 nm^-1], with the shape that ``share`` has.
+        """
+        wave = jnp.asarray(wavelength_nm)
+        flux = self.photon_flux_density(wave, time_d, dist_pc=dist_pc)
+        return _times(share(wave), flux)
+
+    def tinted(self, share, wavelength_nm: Array, time_d: Array, **where):
+        """Return a star whose light at these wavelengths is this one times a share.
+
+        Args:
+            share: As in :meth:`photon_flux_density_times`.
+            wavelength_nm: Wavelengths [nm] at which the new star is read, no others.
+            time_d: Time, scalar days from the scene epoch.
+            **where: ``dist_pc``, ``breaks_nm`` and ``degree`` of that method.
+        """
+        light = self.photon_flux_density_times(share, wavelength_nm, time_d, **where)
+        width = self.angular_diameter_arcsec(where["dist_pc"])
+        return _NodeStar(light, width, None, like(1.0, light))
 
     @abstractmethod
     def _photon_flux_density(
@@ -210,6 +256,11 @@ class AbstractStar(eqx.Module):
             An empty array of breakpoint wavelengths [nm].
         """
         return np.empty(0)
+
+
+def _times(share, flux):
+    """Multiply by a flux that lacks the axes on the right of a share."""
+    return share * flux.reshape(flux.shape + (1,) * (jnp.ndim(share) - flux.ndim))
 
 
 class FlatStar(AbstractStar):
@@ -686,6 +737,9 @@ class _NodeStar(AbstractStar):
             the observer, whatever ``dist_pc`` is given.
         smooth_spectrum: False; the values hold only at their nodes, and
             it has no knots to integrate between.
+        product: Function of a share of the light, its breaks and its degree that
+            returns the unscaled values at the nodes of the star times that share, or
+            None. Then a share is read at the nodes.
     """
 
     values: Array
@@ -694,6 +748,7 @@ class _NodeStar(AbstractStar):
     flux_scale: Array
     calibration: Array = eqx.field(default_factory=lambda: jnp.zeros((0,)))
     calibration_bands: tuple = eqx.field(static=True, default=())
+    product: Callable | None = None
     apparent_spectrum: ClassVar[bool] = True
     smooth_spectrum: ClassVar[bool] = False
 
@@ -724,6 +779,25 @@ class _NodeStar(AbstractStar):
                 "star of one node with Sources.node_star(w, q)"
             )
         return jnp.broadcast_to(self.values, shape)
+
+    def photon_flux_density_times(
+        self,
+        share,
+        wavelength_nm: Array,
+        time_d: Array,
+        *,
+        dist_pc: Array,
+        breaks_nm=(),
+        degree: int | None = None,
+    ) -> Array:
+        """Node values of the product of star and share, time and distance fixed."""
+        if self.product is None:
+            return super().photon_flux_density_times(
+                share, wavelength_nm, time_d, dist_pc=dist_pc
+            )
+        if jnp.shape(wavelength_nm) != jnp.shape(self.values):
+            raise ValueError("read this star at all of its nodes together")
+        return self.flux_scale * self.product(share, breaks_nm, degree)
 
     def calibration_flux_density(self, band, time_d, *, dist_pc: Array) -> Array:
         """Return the band mean ``Scene.sources`` computed for this calibration band.

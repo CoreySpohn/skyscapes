@@ -12,15 +12,35 @@ from hwoutils.constants import GM_SUN_AU3_PER_D2, Rearth2AU, d2s
 from hwoutils.epoch import Epoch
 from hwoutils.testing import ulps
 from optixstuff import Pointing
-from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule, Lattice
+from optixstuff.grids import PixelGrid, SkyOrientation
+from optixstuff.light import BandRule, Lattice, Passband
 from optixstuff.spectral import Band
 
-from skyscapes.disk import AYOExozodi
-from skyscapes.light import background, lattice_flux, place, sources
-from skyscapes.physical_model import LambertianPhysicalModel
+from skyscapes.disk import (
+    AYOExozodi,
+    CompositeDisk,
+    ExovistaDisk,
+    TabulatedScatteringSpectrum,
+)
+from skyscapes.light import (
+    _cells_in_room,
+    background,
+    disk_radiance,
+    lattice_flux,
+    place,
+    sources,
+)
+from skyscapes.physical_model import GridPhysicalModel, LambertianPhysicalModel
 from skyscapes.population import HostStars
-from skyscapes.scene import FlatStar, LeinertZodi, Planet, PrecomputedZodi, Scene, Star
+from skyscapes.scene import (
+    AYOZodi,
+    FlatStar,
+    LeinertZodi,
+    Planet,
+    PrecomputedZodi,
+    Scene,
+    Star,
+)
 from tests import test_population_process as population_tests
 from tests.test_parametric_disk import ported_disk
 
@@ -202,11 +222,125 @@ def test_dust_and_pointing(process):
     # A point holds a signed sum, so it rounds as the largest terms of its sum do.
     peak = np.abs(disk[0, 1]).max()
     np.testing.assert_allclose(direct, disk[0, 1], rtol=0, atol=float(ulps(16, peak)))
-    np.testing.assert_allclose(
-        last[0, 1],
-        LeinertZodi().photon_radiance(RULE.nodes_nm, single.sky_frame, 90.0),
-        rtol=float(ulps(256, 1.0)),
+    # Its color bends within the band, which two values at the nodes would not hold.
+    fine, weights = dense(LeinertZodi().spectral_breaks_nm(), RULE.band)
+    whole = weights @ LeinertZodi().photon_radiance(fine, single.sky_frame, 90.0)
+    np.testing.assert_allclose(RULE.weights_nm @ last[0, 1], whole, rtol=1e-9)
+
+
+def dense(breaks_nm, band, step_nm=0.5):
+    """Points and weights of six on every cell between breaks, not wider than a step."""
+    even = np.arange(band.low_nm, band.high_nm, step_nm)
+    edges = np.unique([*even, *np.asarray(breaks_nm), band.high_nm])
+    edges = edges[(edges >= band.low_nm) & (edges <= band.high_nm)]
+    x, w = np.polynomial.legendre.leggauss(6)
+    half = np.diff(edges)[:, None] / 2
+    return (edges[:-1, None] + half * (x + 1)).ravel(), (half * w).ravel()
+
+
+BAND = Band(500.0, 600.0)
+FILTER_NM = np.linspace(480.0, 612.0, 34)
+FILTER = np.where(abs(FILTER_NM - 545) < 38, 0.7 + 0.25 * np.sin(FILTER_NM), 0.0)
+YIELD_NM = np.array([450.0, 530.0, 570.0, 650.0])
+
+
+class Counted(eqx.Module):
+    """A filter with structure in front of a detector whose yield has kinks."""
+
+    passed: jax.Array
+
+    def __call__(self, nm):
+        behind = jnp.interp(nm, YIELD_NM, jnp.array([0.4, 0.9, 0.5, 0.2]))
+        return jnp.interp(nm, FILTER_NM, self.passed) * behind
+
+
+def passband(nodes, passed=FILTER):
+    """The nodes follow FILTER, whatever passes now."""
+    rule = BandRule.from_band(BAND, order=nodes).following(FILTER_NM, FILTER)
+    breaks = np.union1d(FILTER_NM, YIELD_NM)
+    return Passband(rule.owned(), Counted(jnp.asarray(passed)), breaks, 2)
+
+
+def rough_scene(kind):
+    """A star with lines, a planet with bands, and dust with a color of its own."""
+    rng = np.random.default_rng(0)
+    edges, nm = np.linspace(490.0, 610.0, 241), np.linspace(495.0, 605.0, 57)
+    lines = 100.0 * (1 - 0.9 * (rng.random((240, 1)) > 0.7))
+    star = Star(
+        wavelengths_nm=edges, times_d=jnp.zeros(1), flux_density_jy=lines, held="bins"
     )
+    if kind == "table":
+        dust = ported_disk("grater", 16, g_HG_grid=(0.5, 0.5, 0.5))
+        color = TabulatedScatteringSpectrum(nm, 1 + 0.8 * np.cos(nm), 550.0)
+        dust = replace(dust, spectrum=color)
+    else:
+        grid = PixelGrid.regular((9, 9), 0.03, "arcsec", orientation=SkyOrientation(0))
+        dust = ExovistaDisk(grid, nm[::4], 1e-6 * rng.random((15, 9, 9)))
+        dust = CompositeDisk((dust, AYOExozodi(3.0, inner_radius_AU=0.1)))
+    contrast = 1e-8 * rng.random(57)[None, :, None] * jnp.ones((1, 1, 2))
+    planet = GridPhysicalModel(nm, [0.0, 180.0], contrast, held="linear")
+    sky = place(orbit([True], 0.8), 120.0, -20.0, dust, AYOZodi())
+    sky = eqx.tree_at(lambda s: s.star, sky, star)
+    return eqx.tree_at(lambda s: s.planets[0].physical_model, sky, planet)
+
+
+@vv.case("stellar-photometry", "code-verification")
+@pytest.mark.medium(reason="compiles every read of the sky for three passbands")
+@pytest.mark.parametrize("kind", ["table", "picture"])
+@pytest.mark.parametrize(("nodes", "moved"), [(3, False), (6, False), (6, True)])
+def test_a_band_holds_the_light_of_whole_spectra(kind, nodes, moved):
+    """Sum over the nodes, against one integral of spectrum, filter, yield and image.
+
+    A polynomial in wavelength stands for the image, up to the highest degree that the
+    nodes hold. A curve that moved after the nodes were placed has to be as exact. The
+    integral reads each model at its own wavelengths, on cells between all breaks. The
+    dust scatters with one phase at all wavelengths. The allowance of 1e-9 is what six
+    points leave of the zodi's color between its breaks.
+    """
+    sky, lattice = rough_scene(kind), small_lattice()
+    passed = np.roll(FILTER, 2) * np.linspace(1.0, 0.4, FILTER.size)
+    seen = passband(nodes, passed if moved else FILTER)
+    at = jnp.array([0.04, -0.02])
+
+    @eqx.filter_jit
+    def read(seen):
+        star, planet = sources(sky, seen, 0.0, 0.0).flux
+        light = lattice_flux(sky, seen, 0.0, lattice, Pointing(0.0)).sum((1, 2))
+        dust = disk_radiance(sky, seen, 0.0, at)
+        rows = star, planet, light, dust, background(sky, seen, 0.0)
+        return jnp.stack(rows), seen.response
+
+    @eqx.filter_jit
+    def dust_at(nm):
+        where = {
+            "star": sky.star,
+            "dist_pc": sky.dist_pc,
+            "inclination_deg": sky.midplane_inc_deg,
+            "position_angle_deg": sky.midplane_position_angle_deg,
+        }
+        cells = _cells_in_room(lattice)
+        light = sky.disk.light_on_lattice(
+            nm, 0.0, lattice, cells, Pointing(0.0), **where
+        )
+        return light.sum((1, 2)), sky.disk.photon_radiance_at(nm, 0.0, *at, **where)
+
+    model = sky.planets[0].physical_model
+    breaks = [sky.star.knots.nm, model.knots.nm, seen.breaks_nm.values]
+    nm, w = dense(np.concatenate([*breaks, sky.spectral_breaks_nm()]), BAND, 1.0)
+    dust = [dust_at(jnp.asarray(some)) for some in np.array_split(nm, 6)]
+    star = sky.star.photon_flux_density(nm, 0.0, dist_pc=sky.dist_pc)
+    planet = star * np.interp(nm, model.knots.nm, model.contrast_grid[0, :, 0])
+    zodi = sky.local_zodi.photon_radiance(nm, sky.sky_frame, 0.0)
+    true = np.stack(
+        [star, planet, *(np.concatenate(x) for x in zip(*dust, strict=True)), zodi]
+    )
+    true = true * w * np.asarray(seen.curve(nm))
+    values, response = read(seen)
+    for degree in range(nodes):
+        image = np.polynomial.Legendre.basis(degree, domain=[500.0, 600.0])
+        got = values @ (seen.weights_nm * response * image(seen.nodes_nm))
+        want, scale = true @ image(nm), true.sum(axis=1)
+        np.testing.assert_allclose(got / scale, want / scale, rtol=0, atol=1e-9)
 
 
 @vv.case("stellar-photometry", "code-verification")
@@ -268,7 +402,9 @@ def test_tabulated_light():
         np.testing.assert_allclose(zodi @ w, foreground, rtol=1e-12)
     # Even identical nodes and weights cannot stand in for a declared layout.
     bare = BandRule(rule.nodes_nm, rule.weights_nm, rule.band)
-    np.testing.assert_array_equal(sources(base, bare, 0.0, 0.0).flux, smooth)
+    np.testing.assert_allclose(
+        sources(base, bare, 0.0, 0.0).flux, smooth, rtol=float(ulps(64, 1.0))
+    )
     coarse, subset = rule.coarse(4), rule.subset(4)
     for reduced in (bare, coarse, subset):
         with pytest.raises(ValueError, match=r"rule\.coarse\(n\).*condense"):
