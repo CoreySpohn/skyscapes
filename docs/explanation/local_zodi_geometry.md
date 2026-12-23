@@ -205,8 +205,9 @@ covers that check.
 
 - {func}`orbix.observatory.ecliptic_pointing` and
   {class}`orbix.observatory.L2HaloObserver` document the geometry used here.
-- The coronagraphoto page "Simulating zodi with a telescope orbit" threads the two
-  angles through a per-frame simulation.
+- The coronagraphoto page
+  [Exposure times through a year](https://coronagraphoto.readthedocs.io/en/latest/how-to/exposure_times_for_a_scene.html)
+  follows the local sky of one star through its dates.
 - [Leinert et al. 1998](https://ui.adsabs.harvard.edu/abs/1998A%26AS..127....1L/abstract)
   contains the tabulation.
 
