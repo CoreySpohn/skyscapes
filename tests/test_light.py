@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.constants import GM_SUN_AU3_PER_D2, Rearth2AU, d2s
+from hwoutils.constants import GM_SUN_AU3_PER_D2, Rearth2AU, arcsec2rad, d2s
 from hwoutils.epoch import Epoch
 from hwoutils.testing import ulps
 from optixstuff import Pointing
@@ -17,7 +17,7 @@ from optixstuff.light import BandRule, Lattice, Passband
 from optixstuff.spectral import Band
 from orbix.observatory import PrecomputedObserver
 from orbix.testing import FixedObserver
-from scipy.special import gammainc
+from scipy.special import gammainc, gammaln
 
 from skyscapes.disk import (
     AYOExozodi,
@@ -29,6 +29,7 @@ from skyscapes.light import (
     _cells_in_room,
     background,
     disk_radiance,
+    galaxy_brightness,
     galaxy_flux,
     lattice_flux,
     place,
@@ -641,3 +642,20 @@ def test_a_galaxy_on_a_lattice_gives_the_image_of_its_profile(
         got.append(np.sum(np.asarray(light[0]) * spot(px - qx, py - qy)))
         want.append(3.0 * w @ spot(x - qx, y - qy).mean(axis=1))
     np.testing.assert_allclose(got, want, rtol=0, atol=2e-4 * max(want))
+
+    # Away from the core the brightness at a point is what the lattice holds there.
+    far = np.hypot(px - middle[0], py - middle[1]) > 4 * lod
+    x, y = px[far][::97], py[far][::97]
+    bright = galaxy_brightness(scene, RULE, 0.0, (x, y), pointing, size, SUN)
+    east, north = -x / size + 0.004, y / size + 0.003
+    east, north = (
+        east * np.cos(roll) + north * np.sin(roll),
+        -east * np.sin(roll) + north * np.cos(roll),
+    )
+    along = (east - 0.04) * np.sin(angle) + (north + 0.03) * np.cos(angle)
+    across = (north + 0.03) * np.sin(angle) - (east - 0.04) * np.cos(angle)
+    r = np.hypot(along, across / ratio) / (radius_lod * lod)
+    norm = 2 * np.pi * index * np.exp(gammaln(2 * index)) / b ** (2 * index)
+    norm = norm * ratio * (radius_lod * lod * arcsec2rad) ** 2 * size**2
+    hand = 3.0 * np.exp(-b * r ** (1 / index)) / norm
+    np.testing.assert_allclose(bright[0], hand, rtol=1e-9)

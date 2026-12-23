@@ -9,11 +9,12 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array
 from optixstuff.exposure import Pointing
-from optixstuff.grids import Image, Measure, PixelGrid, SkyOrientation
+from optixstuff.grids import Image, Measure, PixelGrid
 from optixstuff.light import Lattice
 
 from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
+from .._on_sky import on_sky
 
 _POINTS_AT_A_TIME = 4096
 """About how many sky positions a disk is read at together, to bound the memory."""
@@ -277,15 +278,10 @@ class AbstractDisk(eqx.Module):
         Returns:
             Photons/s/m^2/nm on each point, shape (Q, *lattice.grid.shape).
         """
-        x, y = cells.coordinates()
         area_sr = cells.cell_area("sr")
         if magnification is not None:
-            x, y = x / magnification, y / magnification
             area_sr = area_sr / magnification**2
-        if pointing.offset_xy_arcsec is not None:
-            aim = pointing.offset_xy_arcsec
-            x, y = x - aim[0], y - aim[1]
-        east, north = SkyOrientation(pointing.roll_deg).detector_to_sky(x, y)
+        east, north = on_sky(*cells.coordinates(), pointing, magnification)
 
         @jax.checkpoint
         def row(at):

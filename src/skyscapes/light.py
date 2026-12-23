@@ -25,6 +25,7 @@ from optixstuff.light import BandRule, Lattice, Passband, as_passband
 from optixstuff.spectral import Quadrature, Resolution
 from orbix.observatory import AbstractObserver
 
+from ._on_sky import on_sky
 from ._tables import is_table
 from .geometry import planet_geometry
 from .scene import Scene
@@ -33,6 +34,9 @@ from .scene.star import _NodeStar, _times
 _CELLS_PER_WAVE = 8
 """Cells per shortest wave of the lattice, so 0.125 lambda/D: how finely a disk is
 integrated before it is put on a lattice."""
+
+_PLACES_AT_A_TIME = 4096
+"""Places at which a disk is read together, to bound the memory."""
 
 
 class Sources(eqx.Module):
@@ -266,17 +270,101 @@ def galaxy_flux(
     if galaxies is None:
         passband, *_ = _resolve(scene, passband, times)
         return jnp.zeros((passband.nodes_nm.size, *lattice.grid.shape))
-    tables = (galaxies.spectrum,) if is_table(galaxies.spectrum) else ()
-    rest = _resolve(scene, passband, times, tables)
-    time_d = jnp.asarray(time_s / d2s)[None]
     return galaxies.light_on_lattice(
-        _field_at_nodes(galaxies, scene.dist_pc, *rest, time_d)[..., 0],
-        scene._field_tracks(galaxies, time_d, observer)[:, 0],
+        *_galaxies(scene, passband, times, observer),
         lattice,
         _cells_in_room(lattice),
         pointing,
         magnification,
     )
+
+
+def even_flux(lattice: Lattice) -> Array:
+    """Return the light of an even sky on the points of a lattice, (ny, nx).
+
+    The sky has one photon/s/m^2/nm/sr on the axes of the lattice, and ends with its
+    room as that of :func:`lattice_flux` does. What an optic makes of it, taken from
+    its image of a sky without an end, is what comes from beyond the room.
+    """
+    cells = _cells_in_room(lattice)
+    return lattice.deposit_cells(jnp.full(cells.shape, cells.cell_area("sr")), cells)
+
+
+def disk_brightness(
+    scene: Scene,
+    passband: Passband | BandRule,
+    time_s,
+    places_arcsec,
+    pointing: Pointing,
+    magnification=None,
+) -> Array:
+    """Return the disk's photons/s/m^2/nm/sr at places on the axes of an optic, (Q, M).
+
+    It is what :func:`lattice_flux` puts on a lattice, per solid angle on these axes.
+
+    Args:
+        scene: The scene.
+        passband: As for :func:`sources`.
+        time_s: Time in seconds from the scene epoch.
+        places_arcsec: Places (x, y) from the optical axis, two arrays of M numbers.
+        pointing: As for :func:`lattice_flux`.
+        magnification: As for :func:`lattice_flux`.
+    """
+    times = time_s, pointing.roll_deg
+    if scene.disk is None:
+        passband, *_ = _resolve(scene, passband, times)
+        return jnp.zeros((passband.nodes_nm.size, *jnp.shape(places_arcsec[0])))
+    passband, disk, star = _lit_disk(scene, passband, times)
+
+    def at(place):
+        return disk.photon_radiance_at(
+            passband.nodes_nm,
+            time_s / d2s,
+            *place,
+            star=star,
+            dist_pc=scene.dist_pc,
+            inclination_deg=scene.midplane_inc_deg,
+            position_angle_deg=scene.midplane_position_angle_deg,
+        )
+
+    places = on_sky(*places_arcsec, pointing, magnification)
+    radiance = jax.lax.map(at, places, batch_size=_PLACES_AT_A_TIME).T
+    return radiance if magnification is None else radiance / magnification**2
+
+
+def galaxy_brightness(
+    scene: Scene,
+    passband: Passband | BandRule,
+    time_s,
+    places_arcsec,
+    pointing: Pointing,
+    magnification=None,
+    observer: AbstractObserver | None = None,
+) -> Array:
+    """Return the galaxies' photons/s/m^2/nm/sr at places on the axes of an optic.
+
+    What :func:`disk_brightness` does for the disk, with ``observer`` as for
+    :func:`sources`. The core of a galaxy can be far narrower than the places are apart.
+    """
+    galaxies, times = scene.field_galaxies, (time_s, pointing.roll_deg)
+    if galaxies is None:
+        passband, *_ = _resolve(scene, passband, times)
+        return jnp.zeros((passband.nodes_nm.size, *jnp.shape(places_arcsec[0])))
+    flux, centers = _galaxies(scene, passband, times, observer)
+    east, north = on_sky(*places_arcsec, pointing, magnification)
+    density = galaxies.surface_density(east, north, *centers.T)
+    radiance = flux.T @ density
+    return radiance if magnification is None else radiance / magnification**2
+
+
+def _galaxies(scene, passband, times_s, observer):
+    """Return the light of each galaxy at the nodes, (G, Q), and its center, (G, 2)."""
+    galaxies = scene.field_galaxies
+    tables = (galaxies.spectrum,) if is_table(galaxies.spectrum) else ()
+    rest = _resolve(scene, passband, times_s, tables)
+    time_d = jnp.asarray(times_s[0] / d2s)[None]
+    flux = _field_at_nodes(galaxies, scene.dist_pc, *rest, time_d)[..., 0]
+    return flux, scene._field_tracks(galaxies, time_d, observer)[:, 0]
 
 
 def disk_radiance(

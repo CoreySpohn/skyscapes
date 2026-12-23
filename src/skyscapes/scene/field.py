@@ -12,8 +12,8 @@ from hwoutils.constants import arcsec2rad
 from hwoutils.leaves import as_float_leaf, is_traced
 from jaxtyping import Array
 from numpy.polynomial.legendre import leggauss
-from optixstuff.grids import SkyOrientation
 
+from .._on_sky import on_sky
 from .star import AbstractStar
 
 
@@ -521,11 +521,7 @@ class FieldGalaxies(eqx.Module):
             Photons/s/m^2/nm on each point, shape (Q, *lattice.grid.shape).
         """
         size = 1.0 if magnification is None else magnification
-        x, y = (axis / size for axis in cells.coordinates())
-        if pointing.offset_xy_arcsec is not None:
-            aim = pointing.offset_xy_arcsec
-            x, y = x - aim[0], y - aim[1]
-        east, north = SkyOrientation(pointing.roll_deg).detector_to_sky(x, y)
+        east, north = on_sky(*cells.coordinates(), pointing, magnification)
         area = cells.pixel_area / size**2
         # Nodes in the fourth root of the radius: there a cusp is close to a polynomial.
         nodes, weights = leggauss(_CORE_RINGS)
