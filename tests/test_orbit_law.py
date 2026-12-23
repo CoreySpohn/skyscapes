@@ -523,3 +523,26 @@ def test_orbit_law_with_typed_uniforms(method):
     if method == "from_unit":
         precision_pair(draw, args, bound=float(ulps(16, np.float32(1))))
     assert_precision_closed(draw, *jax.tree.map(narrow, args))
+
+
+def test_the_unit_map_is_isotropic_and_has_an_inverse():
+    """Fails if an angle of the unit map is lost, doubled or measured the wrong way.
+
+    Uniform coordinates give an isotropic orientation: each axis of the orbit frame
+    has mean zero and second moment 1/3 per component, within 4 standard errors at
+    N = 4096 (seed 0). The inverse returns coordinates that give the same positions.
+    """
+    n = 4096
+    law = OrbitLaw(E_LAW, a_AU=priorities.Uniform(1.0, 2.0))
+    cube = jax.random.uniform(jax.random.key(0), (n, 6))
+    orbit = law.from_unit(cube, mu_AU3_per_d2=GM)
+    basis = orbit.plane_basis() / orbit.a_AU[:, None, None]
+    normal = jnp.cross(basis[..., 0], basis[..., 1])
+    for axis in (basis[..., 0], basis[..., 1], normal):
+        np.testing.assert_allclose(axis.mean(0), 0, atol=4 * np.sqrt(1 / 3 / n))
+        second = (axis[:, :, None] * axis[:, None, :]).mean(0)
+        np.testing.assert_allclose(second, np.eye(3) / 3, atol=4 * np.sqrt(0.1 / n))
+    again = law.from_unit(law.to_unit(orbit), mu_AU3_per_d2=GM)
+    times = jnp.array([0.0, 123.0])
+    for one, two in zip(orbit.at(times), again.at(times), strict=True):
+        np.testing.assert_allclose(two, one, rtol=1e-8, atol=1e-10)
