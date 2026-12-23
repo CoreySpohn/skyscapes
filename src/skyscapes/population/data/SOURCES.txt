@@ -10,12 +10,6 @@ NominalOcc_Mass.csv.gz, NominalOcc_Radius.csv.gz
     The copy of the radius table in the ExoVista clone it was taken from differs in
     modification date from the mass table (a local re-export); the values are used as given.
 
-planetbins.dat
-    ExoVista src/exovista/data/planetbins.dat: radius bin edges and, for each radius
-    bin, the stellar-flux edges (in Earth units) of the sub-bins that the occurrence
-    grid is split on. sha256 2d91c81da273c3a787c0981829d52039ca4006578d5a4668bb757231c9dd15aa
-    of the original; this copy has a final newline added.
-
 albedo_list.csv
     ExoVista src/exovista/data/albedo_list.csv: the planet types, their radius and
     scaled-semi-major-axis ranges, selection weights and the exoEarth-candidate flag.
@@ -43,6 +37,14 @@ albedo_spectra.npz
       Warm_Neptune_1AU_Clouds.txt   b0b922516b0148027b56578eff2aef85979516269eb091fca453d0ec41988b96
       Warm_Neptune_1AU_NoClouds.txt bae0ecda93e2ae9c111f52e976ba20f3f0e16943649a7daf3aa8480b017286e4
       Warm_Neptune_2AU.txt          8020531f0c63d91361f0b41f188283fc491425ff13da7cf7f4e69aef363fbb8b
+
+free_places.npz
+    The chance that a place around a star is free for a planet: no heavier planet is
+    closer than 6 mutual Hill radii. By mass of the star, scaled separation and mass
+    of the planet, for the rates above and the scatter between mass and radius. It is
+    a result: tools/build_free_places.py makes it from seed 0 with 100,000 stars for
+    each stellar mass, and gives it back bit for bit. The file carries the rates, the
+    distance and the scatter that it was made for, and is refused for any other.
 
 ExoVista is distributed under the NASA Open Source Agreement 1.3; the tables are
 public and are used here with that attribution.

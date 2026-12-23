@@ -57,8 +57,8 @@ separation estimate.
 - New here: [build a scene one piece at a time](tutorials/first_scene.md), then
   [follow a system over an observing season](tutorials/system_through_time.md).
 - Doing a task: the [how-to guides](how-to/add_a_disk.md) cover disks, zodiacal light,
-  ExoVista files, band contrasts, populations, habitable zones, PHOENIX stars and
-  thermal emission.
+  ExoVista files, band contrasts, populations, habitable zones, PHOENIX stars,
+  thermal emission and reflected light.
 - Understanding the model: start with [what a scene holds](explanation/the_scene.md).
 - Looking something up: the [API reference](autoapi/index).
 
@@ -92,6 +92,7 @@ how-to/draw_a_population
 how-to/habitable_zone
 how-to/phoenix_star
 how-to/thermal_emission
+how-to/reflected_light
 ```
 
 ```{toctree}

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from typing import ClassVar, final
+from typing import Literal, final
 
 import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 import zodi
 from hwoutils.constants import MJD_ZERO_JD, um2nm
-from hwoutils.conversions import um_to_nm
+from hwoutils.conversions import (
+    ab_mag_per_arcsec2_to_w_per_nm_per_m2_per_sr,
+    um_to_nm,
+    w_per_nm_per_m2_to_photons_per_nm_per_m2,
+)
 from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import like
@@ -19,10 +23,10 @@ from optixstuff.spectral import Knots, as_knots, digest_knots
 from orbix.observatory import ecliptic_pointing
 from orbix.system import SkyFrame
 from zodi.tables import TABLE19_WAVELENGTH_UM
-from zodi.units import intensity_from_ab_mag_arcsec2, power_to_photon_intensity
 
 from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
+from .._tables import check_held, read_table
 
 
 class AbstractLocalZodi(eqx.Module):
@@ -148,10 +152,8 @@ class AYOZodi(AbstractLocalZodi):
             mag_v=like(self.surface_brightness_mag_arcsec2, wave),
             reference_wavelength_nm=like(self.reference_wavelength_nm, wave),
         )
-        return (
-            power_to_photon_intensity(intensity_from_ab_mag_arcsec2(mag, wave), wave)
-            / um2nm
-        )
+        radiance_w = ab_mag_per_arcsec2_to_w_per_nm_per_m2_per_sr(mag, wave)
+        return w_per_nm_per_m2_to_photons_per_nm_per_m2(radiance_w, wave)
 
 
 @final
@@ -222,7 +224,12 @@ class LeinertZodi(AbstractLocalZodi):
 
 @final
 class PrecomputedZodi(AbstractLocalZodi):
-    """Linearly interpolated photon radiance supplied in per-steradian units.
+    """Tabulated photon radiance supplied in per-steradian units.
+
+    ``held`` says what the numbers are. ``"linear"``: points of a curve, one at
+    each wavelength, with a straight line between two of them. ``"bins"``: each
+    is the mean over wavelength of the photon radiance over one bin, in the unit
+    of the table, and the wavelengths are the edges, one more than the numbers.
 
     The sky frame and time are accepted and ignored. Values outside the
     supplied wavelength support are NaN.
@@ -232,41 +239,58 @@ class PrecomputedZodi(AbstractLocalZodi):
     rule with the operator a ``Resolution`` holds for it.
 
     Attributes:
-        knots: Wavelengths of the table [nm], increasing, shape ``(N,)``, static.
-        radiance_phot_per_s_m2_nm_sr: Photon radiance at those wavelengths
-            [ph s^-1 m^-2 nm^-1 sr^-1], shape ``(N,)``.
+        knots: Wavelengths of the table [nm], increasing, static: the points, or
+            the edges of the bins.
+        radiance_phot_per_s_m2_nm_sr: Photon radiance at the points or in the
+            bins [ph s^-1 m^-2 nm^-1 sr^-1].
         flux_scale: Dimensionless factor on the local zodi alone.
-        spectral_degree: Polynomial degree between knots: one, linear.
+        held: ``"linear"`` or ``"bins"``, static.
     """
 
     knots: Knots = eqx.field(static=True, converter=as_knots)
     radiance_phot_per_s_m2_nm_sr: Array = eqx.field(converter=as_float_leaf)
     flux_scale: Array = eqx.field(converter=as_float_leaf)
-    spectral_degree: ClassVar[int] = 1
+    held: str = eqx.field(static=True)
 
     def __init__(
         self,
         wavelengths_nm: Array,
         radiance_phot_per_s_m2_nm_sr: Array,
         flux_scale: Array | float = 1.0,
+        *,
+        held: Literal["linear", "bins"] | None = None,
     ):
         """Store a photon radiance table in ph s^-1 m^-2 nm^-1 sr^-1.
 
         Args:
-            wavelengths_nm: Wavelengths of the table [nm], increasing, shape
-                ``(N,)``: a ``Knots`` or a concrete host array, kept in float64.
-            radiance_phot_per_s_m2_nm_sr: Photon radiance at those wavelengths
-                [ph s^-1 m^-2 nm^-1 sr^-1], shape ``(N,)``.
+            wavelengths_nm: Wavelengths of the table [nm], increasing: a
+                ``Knots`` or a concrete host array, kept in float64. The points,
+                or the edges of the bins.
+            radiance_phot_per_s_m2_nm_sr: Photon radiance at the points or in
+                the bins [ph s^-1 m^-2 nm^-1 sr^-1], 1D.
             flux_scale: Dimensionless factor on the local zodi alone, default one.
+            held: ``"linear"`` or ``"bins"``. It must be given.
         """
         self.flux_scale = flux_scale
         self.knots = wavelengths_nm
         self.radiance_phot_per_s_m2_nm_sr = radiance_phot_per_s_m2_nm_sr
+        check_held(
+            held,
+            len(self.knots),
+            self.radiance_phot_per_s_m2_nm_sr.shape[-1],
+            "PrecomputedZodi",
+        )
+        self.held = held
 
     @property
     def knot_digest(self) -> str:
-        """Digest of the static knots under linear interpolation."""
-        return digest_knots(self.knots, "linear")
+        """Digest of the static knots and ``held``."""
+        return digest_knots(self.knots, self.held)
+
+    @property
+    def spectral_degree(self) -> int:
+        """Polynomial degree between knots: 1 points, 0 bins."""
+        return 1 if self.held == "linear" else 0
 
     @property
     def wavelengths_nm(self) -> np.ndarray:
@@ -288,26 +312,28 @@ class PrecomputedZodi(AbstractLocalZodi):
         radiance = self.radiance_phot_per_s_m2_nm_sr
         dtype = _working_dtype(wavelength_nm, radiance, self.flux_scale)
         wave = jnp.asarray(wavelength_nm, dtype=dtype)
-        outside = jnp.asarray(jnp.nan, dtype=dtype)
-        return interp_linear(
-            wave, self.knots.array(dtype), radiance, left=outside, right=outside
+        return read_table(
+            self.held, self.knots.array(dtype), radiance, wave, points=_points
         )
 
     def spectral_interpolant(self):
-        """Return the linear interpolation of a radiance table on the knots.
+        """Return the read of a radiance table on the knots.
 
         Returns:
-            A function ``f(values, wavelength_nm)``, linear in values of shape
-            ``(N,)``.
+            A function ``f(values, wavelength_nm)``, linear in values of one
+            entry per knot; the entry at the last edge of a bin table is not read.
         """
         knots = self.spectral_breaks_nm()
+        held = self.held
 
         def interpolant(values, wavelength_nm):
             dtype = _working_dtype(wavelength_nm, values)
-            return interp_linear(
-                jnp.asarray(wavelength_nm, dtype=dtype),
+            return read_table(
+                held,
                 jnp.asarray(knots, dtype=dtype),
                 jnp.asarray(values, dtype=dtype),
+                jnp.asarray(wavelength_nm, dtype=dtype),
+                points=_clamped_points,
             )
 
         return interpolant
@@ -329,8 +355,23 @@ class PrecomputedZodi(AbstractLocalZodi):
         """
         rule = resolution.rule(quadrature, self)
         if rule.kind == "table":
-            values = rule.apply(self.radiance_phot_per_s_m2_nm_sr)
+            table = self.radiance_phot_per_s_m2_nm_sr
+            if self.held == "bins":
+                # The operator takes one value per knot and never reads the last.
+                table = jnp.concatenate((table, table[-1:]))
+            values = rule.apply(table)
         else:
             points = quadrature.nodes_nm if rule.kind == "identity" else rule.fine_nm
             values = rule.apply(self._photon_radiance(points, sky_frame, time_d))
         return self.flux_scale * values
+
+
+def _points(wavelength_nm, knots, radiance):
+    """Straight lines between the points of a radiance table, NaN outside."""
+    outside = jnp.asarray(jnp.nan, dtype=wavelength_nm.dtype)
+    return interp_linear(wavelength_nm, knots, radiance, left=outside, right=outside)
+
+
+def _clamped_points(wavelength_nm, knots, radiance):
+    """Straight lines between the points, the end values outside."""
+    return interp_linear(wavelength_nm, knots, radiance)

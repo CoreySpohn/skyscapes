@@ -15,7 +15,7 @@ import jax.numpy as jnp
 from jaxtyping import Array
 
 from .base import AbstractClouds, Contribution
-from .clouds import DEFAULT_CLOUD_LOG_SIGMA
+from .clouds import DEFAULT_CLOUD_LOG_SIGMA, N_CLOUD_MOMENTS
 
 
 class MieCloud(AbstractClouds):
@@ -95,11 +95,11 @@ class MieCloud(AbstractClouds):
         # layers. Unlike GrayCloud's scalar ssa/g, Mie clouds vary the
         # scattering properties across the spectrum.
         ssa_per_nu = jnp.broadcast_to(self.ssa_grid[None, :], dtau.shape)
-        g_per_nu = jnp.broadcast_to(self.g_grid[None, :], dtau.shape)
         dtau_scatter = ssa_per_nu * dtau
-        g_weighted_num = g_per_nu * dtau_scatter
+        # Only g is known for each wavelength, so the moments are g^l.
+        order = jnp.arange(N_CLOUD_MOMENTS)
         return Contribution(
             dtau_total=dtau,
             dtau_scatter=dtau_scatter,
-            g_weighted_num=g_weighted_num,
+            moments=self.g_grid[None, :] ** order[:, None],
         )

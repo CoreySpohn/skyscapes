@@ -158,7 +158,7 @@ def test_dust_and_pointing(process):
     dust = ported_disk("grater", 16, g_HG_grid=(0.5, 0.5, 0.5))
 
     def draw(key):
-        systems = process.sample(key, stars, 2, dust_free=True)
+        systems = process.sample(key, stars, 2, stable=False, dust_free=True)
 
         def attach(system, ra, dec, scale):
             disk = eqx.tree_at(lambda d: d.flux_scale, dust, scale)
@@ -226,10 +226,16 @@ def test_tabulated_light():
         wavelengths_nm=knots,
         times_d=jnp.zeros(1),
         flux_density_jy=values[:, None],
-        interpolation_method="linear",
+        held="linear",
     )
     disk = AYOExozodi(inner_radius_AU=0.1)
-    base = place(orbit([True], 0.8), 120.0, -20.0, disk, PrecomputedZodi(knots, values))
+    base = place(
+        orbit([True], 0.8),
+        120.0,
+        -20.0,
+        disk,
+        PrecomputedZodi(knots, values, held="linear"),
+    )
     sky = eqx.tree_at(lambda s: s.star, base, star)
     rule = BandRule.from_band(RULE.band, order=2, breaks_nm=(520.0, 550.0, 580.0))
     lattice = small_lattice()

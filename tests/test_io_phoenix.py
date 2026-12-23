@@ -293,6 +293,7 @@ def test_castelli_kurucz_synthetic_units_and_missing_gravity(
         radius_m=Rsun2m,
         wavelength_range_nm=None,
         fetch=paths.__getitem__,
+        held="linear",
     )
     bands = (Band(1300.0, 1700.0), Band(4000.0, 5000.0))
     rule = Quadrature.build(bands, star)
@@ -338,7 +339,9 @@ def test_castelli_kurucz_phoenix_overlap_bin_flux():
         radius_m=Rsun2m,
         wavelength_range_nm=(900.0, 5100.0),
     )
-    ck = from_castelli_kurucz(10000, 4.0, fetch=lambda _: ck_path, **kwargs)
+    ck = from_castelli_kurucz(
+        10000, 4.0, fetch=lambda _: ck_path, **kwargs, held="linear"
+    )
     ph = from_phoenix(10000, 4.0, fetch=lambda _: ph_path, **kwargs)
     bands = Band(1000.0, 5000.0).split(8)
 
@@ -353,12 +356,12 @@ def test_castelli_kurucz_phoenix_overlap_bin_flux():
 
 
 def test_loaded_knots_are_the_file_grid():
-    """Fails if the loader rounds the file grid on its way to the knots.
+    """Fails if the loader rounds the file grid or crops into a bin.
 
-    Exact digest. The star's knots are the float64 file
-    wavelengths of the fixture node, read here with the FITS reader and cut
-    to the requested range; rounding them to float32 would
-    change the digest.
+    Exact digest. The star holds bins: its knots are the float64 midpoints of
+    the whole file grid of the fixture node, read here with the FITS reader,
+    around the file wavelengths inside the requested range. Rounding them to
+    float32, or taking midpoints after the cut, would change the digest.
     """
     star = from_phoenix(
         5800.0,
@@ -371,5 +374,9 @@ def test_loaded_knots_are_the_file_grid():
     with fits.open(fixture_path(5800)) as hdul:
         angstrom = np.asarray(hdul[1].data["WAVELENGTH"], dtype=np.float64)
     wave = (angstrom * u.AA).to_value(u.nm)
-    wave = wave[(wave >= 400.0) & (wave <= 900.0)]
-    assert star.knots.digest == Knots(wave).digest
+    middles = 0.5 * (wave[1:] + wave[:-1])
+    ends = 2 * wave[[0, -1]] - middles[[0, -1]]
+    edges = np.concatenate((ends[:1], middles, ends[1:]))
+    inside = np.flatnonzero((wave >= 400.0) & (wave <= 900.0))
+    assert star.held == "bins"
+    assert star.knots.digest == Knots(edges[inside[0] : inside[-1] + 2]).digest

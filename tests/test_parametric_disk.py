@@ -1040,7 +1040,7 @@ def _kinked_star():
         times_d=jnp.array([0.0]),
         flux_density_jy=jnp.array([[2000.0], [4000.0], [2500.0], [3000.0]]),
         luminosity_Lsun=1.0,
-        interpolation_method="linear",
+        held="linear",
     )
 
 

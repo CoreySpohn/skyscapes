@@ -273,9 +273,11 @@ closed-form sanity checks. Most-used variant in early-stage work.
 
 ### `GridPhysicalModel`
 
-Wraps an externally computed contrast cube as a 2-D `interpax` spline
-over `(wavelength, phase_angle)` per planet. Differentiable through
-the interpolation. `from_exovista` uses this model for legacy files
+Wraps an externally computed contrast cube over `(wavelength, phase_angle)`
+per planet. `held` says what the cube holds along wavelength: `"linear"` for
+points of a curve, `"bins"` for means over bins, with `knots` their edges and one
+row fewer (see [Bring a spectrum](source_models.md#bring-a-spectrum)). Phase is read with
+straight lines. Differentiable through the read. `from_exovista` uses this model for legacy files
 under `planet_spectra="auto"`, or for any supported layout when
 `planet_spectra="phase"` is explicitly selected.
 
@@ -288,6 +290,7 @@ model = GridPhysicalModel(
     knots=np.linspace(400, 1000, 60),  # (n_wl,), static host knots
     phase_angle_deg=jnp.linspace(0, 180, 19),  # (n_phase,)
     contrast_grid=...,  # (K, n_wl, n_phase)
+    held="linear",  # or "bins", with n_wl + 1 edges as knots
 )
 ```
 
@@ -310,6 +313,7 @@ table = GridPhysicalModel(
     knots=np.linspace(400.0, 1000.0, 13),
     phase_angle_deg=jnp.rad2deg(phase_nodes),
     contrast_grid=jnp.tile(nodes[0][None, None, :], (1, 13, 1)),
+    held="linear",
 )
 print(table)
 query = jnp.deg2rad(jnp.array([[37.0, 100.0]]))
@@ -355,6 +359,7 @@ coarse_table = GridPhysicalModel(
     knots=np.linspace(400.0, 1000.0, 13),
     phase_angle_deg=jnp.rad2deg(coarse_nodes),
     contrast_grid=jnp.tile(coarse_values[0][None, None, :], (1, 13, 1)),
+    held="linear",
 )
 coarse_tabulated = coarse_table.contrast_at_time(
     phase_angle_rad=fine[None, :], wavelength_nm=550.0, **fine_args
@@ -391,8 +396,9 @@ the pipeline.
 ### `TimeSeriesPhysicalModel`
 
 Preserves an externally computed contrast history on a
-`(wavelength, days from the scene epoch)` grid for each planet. Linear interpolation
-uses the recorded physical times, including unevenly spaced epochs.
+`(wavelength, days from the scene epoch)` grid for each planet. `held` says what
+the table holds along wavelength, as for `GridPhysicalModel`. Linear interpolation
+in time uses the recorded physical times, including unevenly spaced epochs.
 Two epochs with the same orbital phase can retain different contrasts.
 Phase angle, distance, and radius are accepted for interface
 compatibility but are ignored: their effects are already encoded in
@@ -413,6 +419,7 @@ model = TimeSeriesPhysicalModel(
     times_d=jnp.array([0.0, 1.0]),
     contrast_grid=jnp.array([[[1e-10, 2e-10], [3e-10, 4e-10]]]),
     # contrast_grid shape: (K=1, W=2, T=2)
+    held="linear",
 )
 contrast = model.contrast_at_time(
     phase_angle_rad=jnp.array([[0.4, 0.4]]),
@@ -449,10 +456,11 @@ explicit phase-only approximation.
 
 ### `ExoJaxPhysicalModel`
 
-Full ExoJAX 2-stream radiative transfer. Computes reflectivity from
-first principles given molecular mass mixing ratios (H2O, CO2, CH4,
-O2, O3, ...). The full constructor has many arguments; the
-usual entry point is `ExoJaxPhysicalModel.from_default_setup`:
+Reflected light of one plane-parallel column, computed from first principles
+given molecular mass mixing ratios (H2O, CO2, CH4, O2, O3, ...). The full
+constructor has many arguments; the usual entry point is
+`ExoJaxPhysicalModel.from_default_setup`. One of its arguments, `directions`,
+has no default: it says how the atmosphere is lit (see the next section).
 
 Building HITRAN (a molecular line database) line-opacity engines requires float64 and locally configured
 line lists. A model using only tabulated cross sections supports either
@@ -471,6 +479,7 @@ model = ExoJaxPhysicalModel.from_default_setup(
     T_alpha=jnp.array([0.0]),
     log_surface_albedo=jnp.array([-1.0]),
     log_gravity_cgs=jnp.array([2.99]),
+    directions=6,
     low_nm=400.0,
     high_nm=1000.0,
 )
@@ -487,10 +496,58 @@ The opacity grid must resolve molecular lines, so the model is fine-grained and 
 to build; the [spectral grid notes](#exojax-spectral-grid-notes) at the end of this
 page give the resolving power to use and the options that set it.
 
+### How the atmosphere is lit: `directions`
+
+With `directions="column"` one column is computed in light that comes evenly
+from all sides, with ExoJAX's two-stream solver, and the share that comes back
+is multiplied by 2/3, Lambert's phase function and $(R_p/a)^2$. A planet then
+has the same colors and the same depth of every band at every phase. The factor
+2/3 and Lambert's curve are those of a matte ball, not of an atmosphere.
+
+With a number, each place of the disk is lit from the direction of the star and
+read from the direction of the observer. {func}`~skyscapes.physical_model.reflect`
+solves the layers once for that many Gauss directions per hemisphere, and the
+{class}`~skyscapes.physical_model.Reflection` it returns gives the light at any
+phase angle. Gas and cloud keep their own phase functions, light scattered once
+takes them in full, and no factor is applied afterwards.
+
+For an Earth under a water cloud over half the planet (ground albedo 0.15,
+synthetic absorption), `"column"` over the solve with angles is:
+
+| Phase angle [deg] | 30 | 60 | 75 | 90 | 105 | 120 | 135 |
+|---|---|---|---|---|---|---|---|
+| Brightness at 550 nm | 1.18 | 1.18 | 1.13 | 1.03 | 0.87 | 0.67 | 0.44 |
+| Brightness at 850 nm | 1.24 | 1.18 | 1.11 | 1.00 | 0.84 | 0.64 | 0.40 |
+
+The solve with angles gives these, where `"column"` has the value in brackets at
+every phase:
+
+| Phase angle [deg] | 30 | 60 | 75 | 90 | 105 | 120 | 135 |
+|---|---|---|---|---|---|---|---|
+| Color, 450 over 850 nm (1.18) | 1.29 | 1.20 | 1.16 | 1.13 | 1.10 | 1.06 | 0.94 |
+| Depth of oxygen in 5.4 nm (0.700) | 0.657 | 0.675 | 0.689 | 0.706 | 0.728 | 0.756 | 0.794 |
+| Depth of water at 940 nm (0.534) | 0.622 | 0.601 | 0.578 | 0.545 | 0.501 | 0.447 | 0.389 |
+
+Use `"column"` for searches and first fits, where it is about a thousand times
+faster, and a number where colors, band depths or two phases of one planet
+matter. `directions=6` differs from 16 directions by at most 1.3 percent for
+that Earth at phases 30 to 135 degrees; 8 by 0.2 percent. The solve needs
+float64.
+
+The cost of the solve grows with the number of points of the model's
+wavenumber grid, the number of layers and the cube of `directions`. A grid that
+resolves molecular lines has over a hundred thousand points, where the solve
+takes minutes; build no wider and no finer a grid than the question needs.
+
+Neither choice treats polarization (for deep clear gas the geometric albedo is
+6 percent higher with it), the round shape of the air near the limb (do not
+trust phases beyond 150 degrees), the glint of an ocean, or weather and spots
+that turn with the planet.
+
 ### `PrecomputedPhysicalModel`
 
-Wraps an ExoJAX model's full per-planet reflectivity grid as a fast
-lookup. Once the underlying `ExoJaxPhysicalModel` is built,
+Wraps an ExoJAX model's full per-planet reflectivity grid, or its solve with
+`directions`, as a fast lookup. Once the underlying `ExoJaxPhysicalModel` is built,
 freeze it for inner-loop reuse:
 
 ```python notest
@@ -510,7 +567,8 @@ contrast = cached.contrast(
 ```
 
 `from_physical_model` accepts an `ExoJaxPhysicalModel` (the
-classmethod calls the model's public `reflectivity()`).
+classmethod calls the model's public `reflectivity()`, or `reflection()` for a
+model with `directions`).
 The cache can also be persisted to disk via `.save(path)` and reloaded
 via `PrecomputedPhysicalModel.load(path)`.
 
@@ -524,8 +582,10 @@ ExoJAX figure depends on the spectral grid and hardware. In order from cheapest:
 
 - `LambertianPhysicalModel` is closed form.
 - `GridPhysicalModel` is one 2-D interpolation lookup.
-- `PrecomputedPhysicalModel` is a 1-D interpolation of a stored reflectivity.
-- `ExoJaxPhysicalModel` runs a full 2-stream radiative transfer, and is by far the slowest.
+- `PrecomputedPhysicalModel` is a 1-D interpolation of a stored reflectivity; a
+  stored solve with `directions` also integrates the disk at each call.
+- `ExoJaxPhysicalModel` with `"column"` runs a two-stream radiative transfer.
+- `ExoJaxPhysicalModel` with a number of `directions` is by far the slowest.
 
 Time your own setup before relying on a number.
 

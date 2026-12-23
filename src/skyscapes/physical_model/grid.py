@@ -1,9 +1,8 @@
-"""Grid-interpolated contrast (per-planet 2D interpax)."""
+"""Contrast tabulated over wavelength and phase angle, one table per planet."""
 
 from __future__ import annotations
 
 import equinox as eqx
-import interpax
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -13,12 +12,20 @@ from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 
 from .._dtype import _working_dtype
-from .._tables import checked_wavelength
+from .._tables import check_held, checked_wavelength, read_table
 from .base import AbstractPhysicalModel
 
 
 class GridPhysicalModel(AbstractPhysicalModel):
-    """Per-planet 2D interpolated contrast over (wavelength, phase-angle).
+    """Per-planet contrast tabulated over (wavelength, phase angle).
+
+    ``held`` says what the numbers are along wavelength. ``"linear"``: points of
+    a curve, one at each wavelength, with a straight line between two of them.
+    ``"bins"``: each is the mean over wavelength of the contrast over one bin,
+    and the wavelengths are the edges of the bins, one more than the numbers.
+    Along phase the table is always read with straight lines. A contrast in bins
+    times a star in bins is the product of two means, not the mean of the
+    product: where both have lines inside one bin, tabulate the planet's light.
 
     Distance and planet radius are ignored -- the grid already encodes
     a flux ratio. The wavelength grid is a static ``Knots``, so the table's
@@ -32,11 +39,14 @@ class GridPhysicalModel(AbstractPhysicalModel):
     the interpolation promotes it at use.
 
     Attributes:
-        knots: Wavelength grid [nm], shape ``(n_wl,)``, static.
+        knots: Wavelength grid [nm], static: the points, or the edges of the
+            bins.
         phase_angle_deg: 1-D phase-angle grid [deg], shape ``(n_phase,)``.
-        contrast_grid: Contrast cube, shape ``(K, n_wl, n_phase)``.
+        contrast_grid: Contrast cube, shape ``(K, n_rows, n_phase)``, one row
+            per point or bin.
         phase_bounds_deg: Optional sampled phase limits [deg], shape ``(K, 2)``.
             The first knots outside these limits hold the endpoint spectra.
+        held: ``"linear"`` or ``"bins"``, static. It must be given.
     """
 
     knots: Knots = eqx.field(static=True, converter=as_knots)
@@ -47,10 +57,30 @@ class GridPhysicalModel(AbstractPhysicalModel):
         kw_only=True,
         converter=lambda x: None if x is None else as_float_leaf(x),
     )
+    held: str = eqx.field(static=True, default=None, kw_only=True)
+
+    def __check_init__(self):
+        """Require ``held`` and a number of rows that fits it."""
+        check_held(
+            self.held,
+            len(self.knots),
+            self.contrast_grid.shape[-2],
+            f"{type(self).__name__} contrast_grid",
+        )
+
+    @property
+    def spectral_degree(self) -> int:
+        """Polynomial degree between knots: 1 points, 0 bins."""
+        return 1 if self.held == "linear" else 0
+
+    @property
+    def _knot_method(self) -> str:
+        """The read between knots, named in the digest."""
+        return self.held
 
     @property
     def wavelengths_nm(self) -> np.ndarray:
-        """The wavelength grid [nm], float64 on the host."""
+        """The points or bin edges [nm], float64 on the host."""
         return self.knots.nm
 
     @property
@@ -111,7 +141,7 @@ class GridPhysicalModel(AbstractPhysicalModel):
         contrast_grid = self.contrast_grid.astype(dtype)
 
         def per_planet(grid_k, phase_row, bounds):
-            # grid_k: (n_wl, n_phase); phase_row: (T,)
+            # grid_k: (n_rows, n_phase); phase_row: (T,)
             phase_axis = phase_angle_deg
             if bounds is not None:
                 # Place the endpoint spectra at their measured angles. Otherwise
@@ -122,14 +152,13 @@ class GridPhysicalModel(AbstractPhysicalModel):
                 phase_axis = phase_axis.at[left].set(lo).at[right].set(hi)
                 phase_row = jnp.clip(phase_row, lo, hi)
             wl_arr = jnp.broadcast_to(wl_arr_scalar, phase_row.shape)
-            return interpax.interp2d(
-                wl_arr,
-                phase_row,
+            return read_table(
+                self.held,
                 wavelengths_nm,
-                phase_axis,
                 grid_k,
-                method="linear",
-                extrap=False,
+                wl_arr,
+                at=phase_row,
+                at_knots=phase_axis,
             )
 
         return jax.vmap(per_planet)(

@@ -220,6 +220,7 @@ def test_cached_setup_roundtrip_using_fake_engines(tmp_path, monkeypatch):
         T_alpha=jnp.full((K,), 0.07),
         log_surface_albedo=jnp.full((K,), jnp.log10(0.3)),
         log_gravity_cgs=jnp.full((K,), jnp.log10(981.0)),
+        directions="column",
         low_nm=400.0,
         high_nm=1000.0,
         n_layers=20,
@@ -340,6 +341,41 @@ def test_a_read_between_close_knots_follows_the_line(repeated, jit):
         rtol=float(ulps(8, 1.0)),
         atol=0,
     )
+
+
+@pytest.mark.parametrize(
+    "directions",
+    [
+        "column",
+        pytest.param(
+            4,
+            marks=pytest.mark.float64_only(
+                reason="the solve with directions refuses float32"
+            ),
+        ),
+    ],
+)
+def test_a_computed_spectrum_is_points_by_either_route(directions):
+    """Fails if one route of a computed atmosphere is not read as points.
+
+    Truth: halfway in wavenumber between two grid points the contrast is the mean
+    of the contrasts at the two, live and cached. Sixty-four roundings cover two
+    solves of one program and the interpolation.
+    """
+    model = make_physical_model(K=1, n_nu=4, n_layers=3, directions=directions)
+    # A surface that brightens along the grid, so that the two ends differ.
+    model = eqx.tree_at(lambda m: m.surface.spectrum, model, jnp.linspace(0.2, 1.0, 4))
+    nu = model.nu_grid.values
+    wave = wavenumber_cm_to_nm(np.array([nu[1], (nu[1] + nu[2]) / 2, nu[2]]))
+    phase, distance, radius = jnp.full((1, 1), 0.7), jnp.ones((1, 1)), jnp.ones(1)
+    for source in (model, PrecomputedPhysicalModel.from_physical_model(model)):
+        assert source.held == "linear"
+        assert source.spectral_degree == 1
+        low, middle, high = source.contrast_cube(phase, distance, wave, radius)
+        np.testing.assert_allclose(
+            middle, (low + high) / 2, rtol=float(ulps(64, 1.0)), atol=0
+        )
+        assert np.all(np.abs(high - low) > 0)
 
 
 def test_a_scalar_read_accepts_one_wavelength_only():

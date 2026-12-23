@@ -117,7 +117,10 @@ relative to the host is defined against them. A host with no motion takes zeros.
 planet = Planet(
     jnp.ones(1),
     GridPhysicalModel(
-        jnp.array([400.0, 700.0]), jnp.array([0.0, 180.0]), jnp.full((1, 2, 2), 1e-10)
+        jnp.array([400.0, 700.0]),
+        jnp.array([0.0, 180.0]),
+        jnp.full((1, 2, 2), 1e-10),
+        held="linear",
     ),
 )
 scene = Scene.from_classical(
@@ -162,7 +165,10 @@ observer = L2HaloObserver.from_default()
 planet = Planet(
     jnp.ones(1),
     GridPhysicalModel(
-        jnp.array([400.0, 700.0]), jnp.array([0.0, 180.0]), jnp.full((1, 2, 2), 1e-10)
+        jnp.array([400.0, 700.0]),
+        jnp.array([0.0, 180.0]),
+        jnp.full((1, 2, 2), 1e-10),
+        held="linear",
     ),
 )
 

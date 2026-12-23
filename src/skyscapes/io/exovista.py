@@ -234,6 +234,27 @@ def _load_spots(hdul: fits.HDUList, star_ext: int, times_d) -> StarSpots | None:
     )
 
 
+def _bin_edges_nm(centers_nm: np.ndarray) -> np.ndarray:
+    """Edges of the spectral channels an ExoVista file averages over [nm].
+
+    ExoVista (``generate_scene.py``) writes each stellar flux and planet
+    contrast as a mean over a channel whose edges are the geometric means of
+    neighboring file wavelengths; the two end channels continue the ratio of
+    their neighbor. The mean is weighted by frequency, which differs from a
+    mean over wavelength of F_nu only at second order in the channel width.
+    """
+    if centers_nm.size < 2:
+        raise ValueError("An ExoVista spectrum needs at least two wavelengths.")
+    extended = np.concatenate(
+        (
+            [centers_nm[0] ** 2 / centers_nm[1]],
+            centers_nm,
+            [centers_nm[-1] ** 2 / centers_nm[-2]],
+        )
+    )
+    return np.sqrt(extended[:-1] * extended[1:])
+
+
 def _load_star(hdul: fits.HDUList, fits_ext: int = 4) -> Star:
     """Load the FITS star extension into a Star."""
     obj_data = hdul[fits_ext].data
@@ -258,10 +279,10 @@ def _load_star(hdul: fits.HDUList, fits_ext: int = 4) -> Star:
     return Star(
         fixed_diameter_arcsec=fixed_diameter_arcsec,
         luminosity_Lsun=luminosity_Lsun,
-        wavelengths_nm=wavelengths_nm,
+        wavelengths_nm=_bin_edges_nm(wavelengths_nm),
         times_d=times_d,
         flux_density_jy=flux_density_jy,
-        interpolation_method="linear",
+        held="bins",
         spots=_load_spots(hdul, fits_ext, times_d),
     )
 
@@ -321,9 +342,10 @@ def _load_single_planet(
     position, velocity = _first_state(data[0])
     times_d = _simulation_times_d(data[:, 0])
     model = TimeSeriesPhysicalModel(
-        wavelengths_nm=wavelengths_nm,
+        wavelengths_nm=_bin_edges_nm(wavelengths_nm),
         times_d=times_d,
         contrast_grid=data[:, 16:].T.astype(np.float32)[None, ...],
+        held="bins",
     )
     planet = Planet(Rp_Rearth=jnp.array([float(header["R"])]), physical_model=model)
     return planet, position, velocity, float(header["M"]) * Mearth2kg / Msun2kg, times_d
@@ -352,7 +374,7 @@ def _phase_model(model: TimeSeriesPhysicalModel, beta_rad) -> GridPhysicalModel:
         # Each stored epoch contributes equally to an unresolved spectrum.
         contrast_grid = np.broadcast_to(
             spectra.mean(axis=1, dtype=np.float64, keepdims=True).astype(spectra.dtype),
-            (wavelengths_nm.size, regular_grid.size),
+            (spectra.shape[0], regular_grid.size),
         )
         bounds = regular_grid[[0, -1]]
     else:
@@ -367,6 +389,7 @@ def _phase_model(model: TimeSeriesPhysicalModel, beta_rad) -> GridPhysicalModel:
         phase_angle_deg=regular_grid,
         contrast_grid=np.maximum(contrast_grid[None, ...], 0.0),
         phase_bounds_deg=bounds[None, :],
+        held=model.held,
     )
 
 

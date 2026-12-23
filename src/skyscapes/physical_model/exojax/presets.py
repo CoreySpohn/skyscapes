@@ -26,6 +26,7 @@ Example::
 
     log_mmrs = vmr_dict_to_log_mmr_dict(EARTH_MODERN_VMRS, K=1)
     model = ExoJaxPhysicalModel.from_default_setup(
+        directions=6,
         log_mmrs=log_mmrs,
         T_eq_K=jnp.full((1,), 288.0),
         T_alpha=jnp.full((1,), 0.07),

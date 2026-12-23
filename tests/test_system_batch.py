@@ -254,7 +254,7 @@ def test_other_model_padding(kind):
     waves = jnp.linspace(500.0, 700.0, 6)
     if kind == "grid":
         model = GridPhysicalModel(
-            waves, jnp.linspace(0.0, 180.0, 6), jnp.full((6, 6, 6), 1e-9)
+            waves, jnp.linspace(0.0, 180.0, 6), jnp.full((6, 6, 6), 1e-9), held="linear"
         )
     elif kind == "cached":
         model = PrecomputedPhysicalModel(
@@ -264,7 +264,7 @@ def test_other_model_padding(kind):
         model = BlackbodyPhysicalModel(jnp.full(6, 300.0))
     else:
         model = TimeSeriesPhysicalModel(
-            waves, jnp.array([0.0]), jnp.full((6, 6, 1), 1e-9)
+            waves, jnp.array([0.0]), jnp.full((6, 6, 1), 1e-9), held="linear"
         )
     source = _scene(3, 6, model)
     batch = stack_scenes([source])

@@ -10,7 +10,7 @@ from jaxtyping import Array
 from optixstuff.spectral import Knots
 
 from .._sample_time import SampleOrigin
-from .._tables import knots_of
+from .._tables import check_held, knots_of, read_table
 from .base import AbstractPhysicalModel
 
 
@@ -25,7 +25,12 @@ def _wavelength_grid(values) -> HostGrid:
 class TimeSeriesPhysicalModel(AbstractPhysicalModel):
     """Tabulated planet-to-star contrast over wavelength and days from the scene epoch.
 
-    Linear interpolation preserves nonnegative contrast inside the table.
+    ``held`` says what the numbers are along wavelength. ``"linear"``: points of
+    a curve, one at each wavelength, with a straight line between two of them.
+    ``"bins"``: each is the mean over wavelength of the contrast over one bin,
+    and the wavelengths are the edges of the bins, one more than the numbers.
+    Neither read can make a nonnegative table negative. In time the table is
+    always read with straight lines.
     Multiple epochs define bounded temporal support: queries before the
     first epoch or after the last return NaN. A single epoch explicitly
     represents a constant snapshot at any time. Wavelength support is
@@ -40,14 +45,16 @@ class TimeSeriesPhysicalModel(AbstractPhysicalModel):
     knots and cannot be integrated over a band.
 
     Attributes:
-        wavelengths_nm: Finite, strictly increasing grid [nm], shape ``(W,)``,
-            static.
+        wavelengths_nm: Finite, strictly increasing grid [nm], static: the
+            points, or the edges of the bins.
         times_d: Increasing sample days, shape ``(T,)``. For a shared-epoch
             import, add ``sample_origin.days`` on the host to recover scene days.
-        contrast_grid: Finite, nonnegative flux ratios, shape ``(K, W, T)``.
+        contrast_grid: Finite, nonnegative flux ratios, shape ``(K, W, T)``,
+            with one row ``W`` per point or bin.
             A declared bulk field: ExoVista planet contrast cubes are float32
             on disk, and a float32 cube is retained under x64.
         sample_origin: First-sample offset of a shared-epoch import, or None.
+        held: ``"linear"`` or ``"bins"``, static. It must be given.
     """
 
     wavelengths_nm: HostGrid = eqx.field(static=True, converter=_wavelength_grid)
@@ -55,6 +62,17 @@ class TimeSeriesPhysicalModel(AbstractPhysicalModel):
     contrast_grid: Array = eqx.field(converter=as_bulk_leaf)
 
     sample_origin: SampleOrigin | None = None
+    held: str = eqx.field(static=True, default=None, kw_only=True)
+
+    @property
+    def spectral_degree(self) -> int:
+        """Polynomial degree between knots: 1 points, 0 bins."""
+        return 1 if self.held == "linear" else 0
+
+    @property
+    def _knot_method(self) -> str:
+        """The read between knots, named in the digest."""
+        return self.held
 
     @property
     def knots(self) -> Knots:
@@ -86,13 +104,16 @@ class TimeSeriesPhysicalModel(AbstractPhysicalModel):
                 raise ValueError(f"{name} must be finite and strictly increasing")
 
         contrast = np.asarray(self.contrast_grid)
-        if contrast.ndim != 3 or contrast.shape[1:] != (
-            len(self.wavelengths_nm),
-            self.times_d.size,
-        ):
+        if contrast.ndim != 3 or contrast.shape[2] != self.times_d.size:
             raise ValueError(
                 "contrast_grid must have shape (K, W, T) matching the grids"
             )
+        check_held(
+            self.held,
+            len(self.wavelengths_nm),
+            contrast.shape[1],
+            f"{type(self).__name__} contrast_grid",
+        )
         if (
             np.iscomplexobj(contrast)
             or not np.all(np.isfinite(contrast))
@@ -180,26 +201,21 @@ class TimeSeriesPhysicalModel(AbstractPhysicalModel):
                 if wavelength_grid.size == 1:
                     values = jnp.broadcast_to(grid[0, 0], times.shape)
                 else:
-                    values = interpax.interp1d(
-                        wavelengths,
-                        wavelength_grid,
-                        grid[:, 0],
-                        method="linear",
-                        extrap=outside,
+                    values = read_table(
+                        self.held, wavelength_grid, grid[:, 0], wavelengths
                     )
             elif wavelength_grid.size == 1:
                 values = interpax.interp1d(
                     times, time_grid, grid[0], method="linear", extrap=outside
                 )
             else:
-                values = interpax.interp2d(
-                    wavelengths,
-                    times,
+                values = read_table(
+                    self.held,
                     wavelength_grid,
-                    time_grid,
                     grid,
-                    method="linear",
-                    extrap=outside,
+                    wavelengths,
+                    at=times,
+                    at_knots=time_grid,
                 )
             in_spectrum = (wavelengths >= wavelength_grid[0]) & (
                 wavelengths <= wavelength_grid[-1]
