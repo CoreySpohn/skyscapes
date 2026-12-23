@@ -1,57 +1,76 @@
-"""Surface reflectivity components."""
+"""Ground components: what reflects, and by one less than that what emits."""
 
 from __future__ import annotations
 
 import equinox as eqx
 import jax.numpy as jnp
-from hwoutils.leaves import as_float_leaf
+import numpy as np
+from hwoutils.leaves import HostGrid, as_float_leaf
 from jaxtyping import Array
+from optixstuff.spectral import same_wavelength
 
 from .base import AbstractSurface
 
 
 class WavelengthDependentSurface(AbstractSurface):
-    """Wavelength-dependent surface reflectivity.
+    """A ground whose albedo changes with wavelength.
 
-    The bottom-of-atmosphere reflectivity is
-    ``10**log_albedo * spectrum``: the ``log_albedo`` PyTree leaf is a
-    per-planet fittable scaling, and ``spectrum`` is a fixed
-    wavelength-dependent profile (vegetation red-edge, water
-    absorption, snow/ice, ...) shared across planets.
+    The albedo is ``10**log_albedo * spectrum``: ``log_albedo`` is a
+    fittable scaling per planet and ``spectrum`` a shape (vegetation red edge,
+    water, snow, ...) shared across planets, read as a straight line in
+    wavelength between its knots. Each model reads it on its own grid, so one
+    ground serves reflected and thermal light; its knots must cover that grid.
 
     Attributes:
         log_albedo: Log10 surface albedo scaling per planet, shape ``(K,)``.
-        spectrum: Wavelength-dependent reflectivity profile,
-            shape ``(n_nu,)``. Defaults to flat ones for "no spectral
-            shape; albedo is constant across the band".
+        wavelength_nm: Ascending knots [nm] of the shape, static.
+        spectrum: Shape of the albedo at the knots.
     """
 
     log_albedo: Array = eqx.field(converter=as_float_leaf)
+    wavelength_nm: HostGrid = eqx.field(static=True, converter=HostGrid)
     spectrum: Array = eqx.field(converter=as_float_leaf)
 
-    def compute_refl(self, log_albedo_scalar: Array, n_nu: int) -> Array:
-        """Return wavelength-dependent surface reflectivity.
+    def __check_init__(self):
+        """Refuse knots out of order or without a value each."""
+        knots = self.wavelength_nm.values
+        if np.any(np.diff(knots) <= 0) or jnp.shape(self.spectrum) != knots.shape:
+            raise ValueError("spectrum needs one value at each ascending wavelength_nm")
 
-        ``n_nu`` is accepted for parity with :class:`FlatSurface` but
-        unused -- the wavelength axis comes from ``self.spectrum``.
+    def compute_refl(self, k: int, wavelength_nm: np.ndarray) -> Array:
+        """Albedo of planet ``k``'s ground.
 
         Args:
-            log_albedo_scalar: Log10 surface albedo scaling of one planet,
-                scalar.
-            n_nu: Number of wavenumber grid points; unused.
+            k: Planet index.
+            wavelength_nm: Host array of wavelengths [nm].
 
         Returns:
-            Surface reflectivity (dimensionless), shape ``(n_nu,)``.
+            Albedo at each wavelength.
+
+        Raises:
+            ValueError: If the knots do not cover the wavelengths.
         """
-        return (10.0**log_albedo_scalar) * self.spectrum
+        knots = self.wavelength_nm.values
+        low, high = knots[0], knots[-1]
+        at = np.asarray(wavelength_nm, np.float64)
+        below = (at < low) & ~same_wavelength(at, low)
+        above = (at > high) & ~same_wavelength(at, high)
+        if np.any(below | above):
+            raise ValueError(
+                f"the ground is given from {low:g} to {high:g} nm, but the model "
+                f"reads it from {at.min():g} to {at.max():g} nm"
+            )
+        dtype = self.spectrum.dtype
+        shape = jnp.interp(
+            jnp.asarray(np.clip(at, low, high), dtype=dtype),
+            jnp.asarray(knots, dtype=dtype),
+            self.spectrum,
+        )
+        return (10.0 ** self.log_albedo[k]) * shape
 
 
 class FlatSurface(AbstractSurface):
-    """Wavelength-independent (gray) Lambertian surface.
-
-    Equivalent to ``WavelengthDependentSurface`` with a flat spectrum
-    but structurally explicit; useful when callers want to document
-    "I am intentionally using a featureless surface".
+    """A gray ground. ``log_albedo = -inf`` is a black one.
 
     Attributes:
         log_albedo: Log10 surface albedo per planet, shape ``(K,)``.
@@ -59,46 +78,15 @@ class FlatSurface(AbstractSurface):
 
     log_albedo: Array = eqx.field(converter=as_float_leaf)
 
-    def compute_refl(self, log_albedo_scalar: Array, n_nu: int) -> Array:
-        """Return scalar albedo broadcast across the wavenumber grid.
+    def compute_refl(self, k: int, wavelength_nm: np.ndarray) -> Array:
+        """Albedo of planet ``k``'s ground.
 
         Args:
-            log_albedo_scalar: Log10 surface albedo of one planet, scalar.
-            n_nu: Number of wavenumber grid points.
+            k: Planet index.
+            wavelength_nm: Host array of wavelengths [nm]; only its shape
+                is used.
 
         Returns:
-            Surface reflectivity (dimensionless), shape ``(n_nu,)``.
+            The same albedo at each wavelength.
         """
-        return (10.0**log_albedo_scalar) * jnp.ones(n_nu)
-
-
-class EmittingSurface(eqx.Module):
-    """Opaque thermal-emitting ground: ``emissivity * B_nu(T_surface)``.
-
-    The ground is a gray or spectrally shaped blackbody with emissivity
-    ``1 - reflectance`` (Kirchhoff). Downwelling atmospheric radiation
-    reflected by a ground with emissivity below one is neglected, so for
-    ``emissivity < 1`` the emergent flux is a lower bound.
-
-    Attributes:
-        temperature_K: Surface temperature [K], shape ``(K,)``.
-        emissivity: Scalar emissivity per planet, shape ``(K,)``.
-        spectrum: Wavelength-dependent emissivity shape on the wavenumber
-            grid, shape ``(n_nu,)``; flat ones for a gray ground. The
-            emissivity used is ``emissivity[k] * spectrum``.
-    """
-
-    temperature_K: Array = eqx.field(converter=as_float_leaf)
-    emissivity: Array = eqx.field(converter=as_float_leaf)
-    spectrum: Array = eqx.field(converter=as_float_leaf)
-
-    def compute_emissivity(self, k: int) -> Array:
-        """Emissivity of planet ``k`` on the wavenumber grid, shape ``(n_nu,)``.
-
-        Args:
-            k: Planet index along the ``K`` axis.
-
-        Returns:
-            Emissivity (dimensionless), shape ``(n_nu,)``.
-        """
-        return self.emissivity[k] * self.spectrum
+        return (10.0 ** self.log_albedo[k]) * jnp.ones(np.shape(wavelength_nm))

@@ -183,6 +183,11 @@ def test_cached_setup_roundtrip_using_fake_engines(tmp_path, monkeypatch):
     """
     import skyscapes.physical_model.exojax.physical_model as exojax_pm_mod
     from skyscapes.physical_model import ExoJaxPhysicalModel
+    from skyscapes.physical_model.exojax import (
+        Atmosphere,
+        FlatSurface,
+        PowerLawTPProfile,
+    )
 
     K = 1
     model = make_physical_model(K=K)
@@ -197,7 +202,7 @@ def test_cached_setup_roundtrip_using_fake_engines(tmp_path, monkeypatch):
                 "opa": s.opa,
                 "rayleigh_xs": s.rayleigh_xs,
             }
-            for s in model.species
+            for s in model.opacities
         }
         bulk_prebuilt = {
             "name": model.bulk.name,
@@ -215,11 +220,14 @@ def test_cached_setup_roundtrip_using_fake_engines(tmp_path, monkeypatch):
     monkeypatch.setattr(exojax_pm_mod, "build_exojax_engines", fake_build)
 
     kwargs = dict(
-        log_mmrs={"H2O": jnp.full((K,), -3.0)},
-        T_eq_K=jnp.full((K,), 288.0),
-        T_alpha=jnp.full((K,), 0.07),
-        log_surface_albedo=jnp.full((K,), jnp.log10(0.3)),
-        log_gravity_cgs=jnp.full((K,), jnp.log10(981.0)),
+        atmosphere=Atmosphere(
+            species={"H2O": jnp.full((K,), -3.0)},
+            tp_profile=PowerLawTPProfile(
+                T_eq_K=jnp.full((K,), 288.0), T_alpha=jnp.full((K,), 0.07)
+            ),
+            surface=FlatSurface(log_albedo=jnp.full((K,), jnp.log10(0.3))),
+            log_gravity_cgs=jnp.full((K,), jnp.log10(981.0)),
+        ),
         directions="column",
         low_nm=400.0,
         high_nm=1000.0,
@@ -364,7 +372,9 @@ def test_a_computed_spectrum_is_points_by_either_route(directions):
     """
     model = make_physical_model(K=1, n_nu=4, n_layers=3, directions=directions)
     # A surface that brightens along the grid, so that the two ends differ.
-    model = eqx.tree_at(lambda m: m.surface.spectrum, model, jnp.linspace(0.2, 1.0, 4))
+    model = eqx.tree_at(
+        lambda m: m.atmosphere.surface.spectrum, model, jnp.linspace(0.2, 1.0, 4)
+    )
     nu = model.nu_grid.values
     wave = wavenumber_cm_to_nm(np.array([nu[1], (nu[1] + nu[2]) / 2, nu[2]]))
     phase, distance, radius = jnp.full((1, 1), 0.7), jnp.ones((1, 1)), jnp.ones(1)

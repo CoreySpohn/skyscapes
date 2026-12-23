@@ -245,9 +245,9 @@ def test_exovista_disk_and_planet_share_east_north_chart(fits_fixture):
     offset = np.average(
         -(col - centre[1]) * near[0] + (row - centre[0]) * near[1], weights=brightness
     )
-    assert offset > 2.0, (
-        f"disk near side lies {offset:.2f} px from the orbit's near side"
-    )
+    assert (
+        offset > 2.0
+    ), f"disk near side lies {offset:.2f} px from the orbit's near side"
 
 
 def test_exovista_cube_is_used_as_written(fits_fixture):

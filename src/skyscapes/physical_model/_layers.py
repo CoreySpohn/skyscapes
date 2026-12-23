@@ -30,6 +30,7 @@ and the contrast of a planet is ``(Rp / a)^2 / pi`` times the integral of
 
 from __future__ import annotations
 
+from dataclasses import replace
 from math import factorial
 
 import equinox as eqx
@@ -300,6 +301,9 @@ class Reflection(eqx.Module):
         share: Share of each layer's uncut depth scattered by each kind,
             (waves, kinds, layers).
         moments: Legendre moments of each kind, (order, kinds, waves or 1).
+        cover: None for one column. For a planet of two parts, the share of its
+            disk under the first; the arrays above then start with an axis of
+            length 2.
     """
 
     matrices: Array
@@ -307,6 +311,15 @@ class Reflection(eqx.Module):
     keep: Array
     share: Array
     moments: Array
+    cover: Array | None = None
+
+    def _mixed(self, read):
+        """``read`` each of the two columns and mix by their shares of the disk."""
+        one, two = (
+            read(jax.tree.map(lambda x, i=i: x[i], replace(self, cover=None)))
+            for i in (0, 1)
+        )
+        return self.cover * one + (1 - self.cover) * two
 
     def _phase(self, cos_angle, i):
         """Each kind's phase function at wavelength ``i``, shape angle + (kinds,)."""
@@ -327,6 +340,8 @@ class Reflection(eqx.Module):
         Returns:
             ``r``, one for a matte white surface, shape ``(places, waves)``.
         """
+        if self.cover is not None:
+            return self._mixed(lambda r: r.reflection_factor(mu, mu0, cos_azimuth))
         mu, mu0, cos_azimuth = jnp.broadcast_arrays(
             *(jnp.atleast_1d(jnp.asarray(a)) for a in (mu, mu0, cos_azimuth))
         )
@@ -362,6 +377,8 @@ class Reflection(eqx.Module):
             Shape ``phase_angle_rad.shape + (waves,)``. A matte white ball gives
             2/3 of Lambert's phase function. Multiply by ``(Rp / a)**2``.
         """
+        if self.cover is not None:
+            return self._mixed(lambda r: r.contrast_curve(phase_angle_rad))
         angle = jnp.asarray(phase_angle_rad, self.matrices.dtype)
         # At new phase the lit disk has no width, and its places no direction.
         limit = jnp.pi - jnp.sqrt(jnp.finfo(angle.dtype).eps)

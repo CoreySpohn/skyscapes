@@ -25,10 +25,10 @@ from scipy.special import expn
 
 from skyscapes.physical_model import AbstractPhysicalModel, ExoJaxEmissionModel
 from skyscapes.physical_model.exojax import (
-    ConstantMmr,
-    EmittingSurface,
-    MolecularSpecies,
+    Atmosphere,
+    FlatSurface,
     PolynomialTPProfile,
+    WavelengthDependentSurface,
     build_exojax_emission_engines,
     log_gravity_cgs_from_mass_radius,
 )
@@ -119,26 +119,30 @@ def engines():
     )
 
 
-def _model(engines, coefficients, species=(), **kwargs):
-    return ExoJaxEmissionModel.from_engines(
-        engines=engines,
-        species=species,
-        temperature_coefficients=jnp.asarray([coefficients]),
+def _model(engines, coefficients, species=(), ground_K=None, albedo=None):
+    """One planet over a black ground, unless an albedo is given."""
+    names = [name for name, _ in species]
+    air = Atmosphere(
+        species={name: jnp.array([-2.0]) for name in names},
+        tp_profile=PolynomialTPProfile(coefficients=jnp.asarray([coefficients])),
+        surface=FlatSurface(log_albedo=jnp.array([-jnp.inf]))
+        if albedo is None
+        else albedo,
         log_gravity_cgs=jnp.array([2.99]),
-        **kwargs,
+        surface_temperature_K=None if ground_K is None else jnp.array([ground_K]),
+    )
+    prebuilt = {
+        name: {"molmass": 44.0, "opa": opa, "rayleigh_xs": jnp.zeros(N_NU)}
+        for name, opa in species
+    }
+    return ExoJaxEmissionModel.from_engines(
+        dict(engines, species_prebuilt=prebuilt), air
     )
 
 
 def _species(xs):
-    return (
-        MolecularSpecies(
-            profile=ConstantMmr(log_mmr=jnp.array([-2.0])),
-            name="FAKE",
-            molmass=44.0,
-            opa=_ConstantOpa(xs),
-            rayleigh_xs=jnp.zeros(N_NU),
-        ),
-    )
+    """One fake gas of the given constant cross-section."""
+    return (("FAKE", _ConstantOpa(xs)),)
 
 
 def test_constants_parity_with_hwoutils():
@@ -189,7 +193,7 @@ def test_earth_twin_profile_spans_216_to_286_kelvin(engines):
     model = _model(engines, EARTH_TWIN_COEFFS)
     layers = np.asarray(model.layer_temperature())
     assert 215.0 < layers.min() < 217.0
-    ground = float(model.surface.temperature_K[0])
+    ground = float(model.atmosphere.tp_profile.temperature(model.surface_pressure_bar))
     assert 285.5 < ground < 286.5
     assert layers.max() < ground
 
@@ -212,8 +216,8 @@ def test_pressure_column_ends_at_the_declared_surface(surface_bar, precision):
     )
     model = _model(built, (280.0, 40.0))
     np.testing.assert_allclose(
-        model.surface.temperature_K,
-        np.asarray([280.0 + 40.0 * np.log10(surface_bar)], dtype=precision),
+        model.atmosphere.tp_profile.temperature(model.surface_pressure_bar),
+        np.asarray(280.0 + 40.0 * np.log10(surface_bar), dtype=precision),
         rtol=1e-12,
     )
     assert rt.pressure[-1] < surface_bar
@@ -225,7 +229,7 @@ def test_compute_tarr_matches_temperature(engines):
     model = _model(engines, EARTH_TWIN_COEFFS)
     np.testing.assert_allclose(
         model.layer_temperature(),
-        model.tp_profile.temperature(model.rt_engine.pressure),
+        model.atmosphere.tp_profile.temperature(model.rt_engine.pressure),
         rtol=1e-12,
     )
 
@@ -242,11 +246,7 @@ def test_zero_opacity_emits_the_ground_blackbody(engines, ground_K):
     inverse uses two logarithms of photon-scale quantities (up to 50 in
     natural logarithm), a difference and a division.
     """
-    model = _model(
-        engines,
-        (200.0, 0.0, 0.0),
-        surface_temperature_K=jnp.array([ground_K]),
-    )
+    model = _model(engines, (200.0, 0.0, 0.0), ground_K=ground_K)
     nu = np.asarray(model.nu_grid)
     np.testing.assert_allclose(
         model.emergent_flux()[0],
@@ -262,7 +262,7 @@ def test_zero_opacity_emits_the_ground_blackbody(engines, ground_K):
 
 @vv.case("planet-thermal-emission", "code-verification")
 def test_emissivity_scales_the_ground_emission(engines):
-    """A gray ground emits e times the Planck flux.
+    """A gray ground of albedo A emits 1 - A times the Planck flux.
 
     Allow four conditioned exponent operations, 16 for the Planck source
     and angular quadrature, and one for multiplication by emissivity.
@@ -270,8 +270,8 @@ def test_emissivity_scales_the_ground_emission(engines):
     model = _model(
         engines,
         (200.0,),
-        surface_temperature_K=jnp.array([290.0]),
-        surface_emissivity=jnp.array([0.7]),
+        ground_K=290.0,
+        albedo=FlatSurface(log_albedo=jnp.array([np.log10(0.3)])),
     )
     nu = np.asarray(model.nu_grid)
     np.testing.assert_allclose(
@@ -297,7 +297,7 @@ def test_isothermal_atmosphere_is_a_blackbody_at_any_opacity(engines, xs):
         engines,
         (temperature,),
         species=_species(xs),
-        surface_temperature_K=jnp.array([temperature]),
+        ground_K=temperature,
     )
     nu = np.asarray(model.nu_grid)
     np.testing.assert_allclose(
@@ -318,7 +318,7 @@ def test_thick_atmosphere_hides_a_hotter_ground(engines):
         engines,
         (250.0,),
         species=_species(1.0e-14),
-        surface_temperature_K=jnp.array([320.0]),
+        ground_K=320.0,
     )
     nu = np.asarray(model.nu_grid)
     np.testing.assert_allclose(
@@ -345,7 +345,7 @@ def test_finite_gray_slab_matches_analytic_angular_integral(engines, tau):
         engines,
         (220.0,),
         species=_species(xs),
-        surface_temperature_K=jnp.array([320.0]),
+        ground_K=320.0,
     )
     nu = np.asarray(model.nu_grid)
     atmosphere = _blackbody_flux_cgs(nu, 220.0)
@@ -371,7 +371,7 @@ def test_two_temperature_layers_keep_top_to_bottom_order(upper_K, lower_K):
         built,
         (upper_K + 1.5 * slope, slope),
         species=_species(xs),
-        surface_temperature_K=jnp.array([320.0]),
+        ground_K=320.0,
     )
     nu = np.asarray(model.nu_grid)
     upper = _blackbody_flux_cgs(nu, upper_K)
@@ -400,7 +400,7 @@ def test_gray_species_column_opacity_has_independent_cgs_normalization():
     )
     model = _model(built, (250.0,), species=_species(1.0e-24))
     dtau = model.absorption.compute(
-        model.species,
+        model._gases_at(0),
         model.layer_temperature(),
         model.rt_engine.pressure,
         10**2.99,
@@ -424,7 +424,7 @@ def test_flux_density_matches_si_planck_at_the_observer(engines):
     interpolation of a smooth Planck curve on the 400-point grid (1e-4).
     """
     ground_K = 288.0
-    model = _model(engines, (200.0,), surface_temperature_K=jnp.array([ground_K]))
+    model = _model(engines, (200.0,), ground_K=ground_K)
     wavelength_m = np.array([6.0e-6, 10.0e-6, 15.0e-6])
     flux = model.flux_density_jy(
         wavelength_m * 1e9, jnp.array([1.0]), distance_pc=10.0
@@ -459,8 +459,14 @@ def test_flux_density_matches_si_planck_at_the_observer(engines):
 
 def test_flux_interpolation_preserves_nonnegativity_at_an_emissivity_step(engines):
     """Resampling a nonnegative spectrum cannot undershoot an emissivity step."""
-    spectrum = jnp.where(jnp.arange(N_NU) < N_NU // 2, 0.0, 1.0)
-    model = _model(engines, (288.0,), surface_emissivity_spectrum=spectrum)
+    knots = np.sort(1.0e7 / np.asarray(engines["nu_grid"]))
+    # Albedo one up to the middle wavelength (no emission), zero beyond it.
+    step = WavelengthDependentSurface(
+        log_albedo=jnp.zeros(1),
+        wavelength_nm=knots,
+        spectrum=jnp.where(jnp.arange(N_NU) < N_NU // 2, 0.0, 1.0),
+    )
+    model = _model(engines, (288.0,), albedo=step)
     nu = np.asarray(model.nu_grid)
     target_nu = np.linspace(nu[N_NU // 2 - 3], nu[N_NU // 2 + 3], 101)
     flux = np.asarray(model.flux_density_jy(1.0e7 / target_nu, jnp.array([1.0]), 10.0))
@@ -509,8 +515,12 @@ def test_jit_equals_eager_and_gradient_matches_finite_difference(engines):
     """JIT reproduces eager, and d(flux)/d(ground T) matches a central difference."""
     model = _model(engines, (200.0,), species=_species(1.0e-24))
 
+    model = _model(engines, (200.0,), species=_species(1.0e-24), ground_K=280.0)
+
     def mean_flux(ground_K):
-        moved = eqx.tree_at(lambda m: m.surface.temperature_K, model, ground_K)
+        moved = eqx.tree_at(
+            lambda m: m.atmosphere.surface_temperature_K, model, ground_K
+        )
         return jnp.mean(moved.emergent_flux())
 
     np.testing.assert_allclose(
@@ -553,16 +563,6 @@ def test_log_gravity_from_mass_radius_gives_earth_surface_gravity():
     assert g_cgs == pytest.approx(980.0, rel=2e-3)
 
 
-def test_emitting_surface_emissivity_combines_scalar_and_spectrum():
-    """The emissivity on the grid is the scalar times the spectral shape."""
-    surface = EmittingSurface(
-        temperature_K=jnp.array([288.0]),
-        emissivity=jnp.array([0.9]),
-        spectrum=jnp.array([1.0, 0.5, 0.0]),
-    )
-    np.testing.assert_allclose(surface.compute_emissivity(0), [0.9, 0.45, 0.0])
-
-
 # ---------------------------------------------------------------------------
 # Earth twin with cached HITRAN line lists
 # ---------------------------------------------------------------------------
@@ -576,11 +576,14 @@ def earth_twin():
             "data-absent: HITRAN line lists for "
             f"{_LINE_LIST_MOLECULES} not cached in {_DATABASES_DIR}"
         )
-    return ExoJaxEmissionModel.from_default_setup(
-        log_mmrs={m: jnp.array([v]) for m, v in EARTH_TWIN_LOG_MMRS.items()},
-        temperature_coefficients=jnp.array([EARTH_TWIN_COEFFS]),
+    air = Atmosphere(
+        species={m: jnp.array([v]) for m, v in EARTH_TWIN_LOG_MMRS.items()},
+        tp_profile=PolynomialTPProfile(coefficients=jnp.array([EARTH_TWIN_COEFFS])),
+        surface=FlatSurface(log_albedo=jnp.array([-jnp.inf])),
         log_gravity_cgs=jnp.array([2.9917]),
-        surface_pressure_bar=10**EARTH_TWIN_LOG_P0,
+    )
+    return ExoJaxEmissionModel.from_default_setup(
+        air, surface_pressure_bar=10**EARTH_TWIN_LOG_P0
     )
 
 
@@ -611,7 +614,9 @@ def test_earth_twin_window_sees_the_ground(earth_twin):
             for wl, temperature in zip(wavelengths_um, temperatures_K, strict=True)
         )
     )
-    ground = float(earth_twin.surface.temperature_K[0])
+    ground = float(
+        earth_twin.atmosphere.tp_profile.temperature(earth_twin.surface_pressure_bar)
+    )
     assert np.median(_band(earth_twin, 10.5, 11.5)) == pytest.approx(ground, abs=4.0)
 
 
@@ -639,7 +644,7 @@ def test_earth_twin_ozone_and_water_bands_are_cooler_than_the_window(earth_twin)
 @pytest.mark.slow
 def test_ozone_uses_line_lists_in_the_infrared(earth_twin):
     """The thermal builder gives O3 a HITRAN opacity, not the PSG table."""
-    o3 = next(s for s in earth_twin.species if s.name == "O3")
+    o3 = next(s for s in earth_twin.opacities if s.name == "O3")
     assert isinstance(o3.opa, OpaPremodit)
 
 
@@ -658,12 +663,17 @@ def test_earth_twin_cia_cools_oxygen_band_preserves_window(earth_twin):
         surface_pressure_bar=10**EARTH_TWIN_LOG_P0,
         cia_pairs=("O2-O2", "N2-N2"),
     )
+    prebuilt = {
+        s.name: {"molmass": s.molmass, "opa": s.opa, "rayleigh_xs": s.rayleigh_xs}
+        for s in earth_twin.opacities
+    }
+    air = eqx.tree_at(
+        lambda a: a.cia_vmr,
+        earth_twin.atmosphere,
+        {"N2": jnp.array(0.78), "O2": jnp.array(0.21)},
+    )
     cia = ExoJaxEmissionModel.from_engines(
-        engines=engines,
-        species=earth_twin.species,
-        temperature_coefficients=earth_twin.tp_profile.coefficients,
-        log_gravity_cgs=earth_twin.log_gravity_cgs,
-        cia_vmr={"N2": 0.78, "O2": 0.21},
+        dict(engines, species_prebuilt=prebuilt), air
     )
     delta = np.asarray(
         cia.brightness_temperature() - earth_twin.brightness_temperature()
