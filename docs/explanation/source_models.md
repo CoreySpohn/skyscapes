@@ -569,3 +569,9 @@ averages each stellar flux and planet contrast over a channel around the
 wavelength it writes. `from_phoenix` builds bins: the STScI files were resampled
 so as to conserve flux. The Castelli and Kurucz files do not say, so
 `from_castelli_kurucz` takes `held` from you.
+
+A computed atmosphere gives points too, on the wavenumber grid it was built on,
+with a straight line in wavenumber between two of them. `ExoJaxPhysicalModel`,
+`PrecomputedPhysicalModel` and `ExoJaxEmissionModel` say so with
+`held = "linear"`, by either route of `directions`, so what is said above about
+points holds for the spacing of that grid.

@@ -157,9 +157,9 @@ def test_exovista_flux_preserved_with_standard_phase(
 
     The 600 nm contrasts and photon fluxes are recorded outputs for demo
     planets 0, 2, 4 at FITS epochs 0, 10, 25: the values of the file channel
-    that holds 600 nm, since the spectra are means over channels. Time-indexed spectra must be
-    unchanged by corrections to the imported orbit. The tolerance allows
-    float32 solver tables on any backend.
+    that holds 600 nm, since the spectra are means over channels. Time-indexed
+    spectra must be unchanged by corrections to the imported orbit. The
+    tolerance allows float32 solver tables on any backend.
 
     Green (1985), Spherical Astronomy, ch. 17; Brandt et al. (2021),
     AJ 162, 186: raw z points away. Brown (2005), ApJ 624, 1010, Eq. 4
