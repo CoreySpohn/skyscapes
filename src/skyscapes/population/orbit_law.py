@@ -121,6 +121,18 @@ class AbstractOrbitLaw(eqx.Module):
         """
         raise NotImplementedError(f"{type(self).__name__} has no unit-cube map")
 
+    def unit_of(self, elements) -> Array:
+        """Return the coordinates at which :meth:`elements` gives these values.
+
+        Args:
+            elements: Values in the order of :attr:`unit_names`, shape
+                (..., unit_size).
+
+        Raises:
+            NotImplementedError: The law has no unit-cube map.
+        """
+        raise NotImplementedError(f"{type(self).__name__} has no unit-cube map")
+
     def to_unit(self, orbit: FrameOrbit) -> Array:
         """Return unit coordinates at which :meth:`from_unit` gives ``orbit``.
 
@@ -497,6 +509,28 @@ class OrbitLaw(AbstractOrbitLaw):
             ),
         )
 
+    def unit_of(self, elements) -> Array:
+        """Return the coordinates at which :meth:`elements` gives these values.
+
+        Args:
+            elements: ``e``, the size and the four angles or cosine, (..., 6).
+
+        Returns:
+            Coordinates of shape (..., 6), those of angles not wrapped.
+        """
+        values = jnp.moveaxis(jnp.asarray(elements), -1, 0)
+        e, size, peri, cos_i, node, longitude = values
+        law = self.a_AU if self.a_AU is not None else self.period_d
+        parts = (
+            self.eccentricity.cdf(e),
+            law.cdf(size),
+            peri / two_pi,
+            0.5 * (cos_i + 1.0),
+            node / two_pi,
+            longitude / two_pi,
+        )
+        return jnp.stack(jnp.broadcast_arrays(*parts), axis=-1)
+
     def to_unit(self, orbit: FrameOrbit) -> Array:
         """Return unit coordinates at which :meth:`from_unit` gives ``orbit``.
 
@@ -510,15 +544,13 @@ class OrbitLaw(AbstractOrbitLaw):
             Coordinates of shape B + (6,), those of angles not wrapped.
         """
         classical = orbit.to_classical()
-        size = self.a_AU if self.a_AU is not None else self.period_d
-        value = classical["a_AU"] if self.a_AU is not None else orbit.period_d
         argument, anomaly = classical["w_rad"], classical["M0_rad"]
         parts = (
-            self.eccentricity.cdf(classical["e"]),
-            size.cdf(value),
-            -anomaly / two_pi,
-            0.5 * (jnp.cos(classical["i_rad"]) + 1.0),
-            classical["W_rad"] / two_pi,
-            (argument + anomaly) / two_pi,
+            classical["e"],
+            classical["a_AU"] if self.a_AU is not None else orbit.period_d,
+            -anomaly,
+            jnp.cos(classical["i_rad"]),
+            classical["W_rad"],
+            argument + anomaly,
         )
-        return jnp.stack(jnp.broadcast_arrays(*parts), axis=-1)
+        return self.unit_of(jnp.stack(jnp.broadcast_arrays(*parts), axis=-1))
