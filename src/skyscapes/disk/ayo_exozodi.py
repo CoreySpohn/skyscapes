@@ -164,7 +164,7 @@ class AYOExozodi(AbstractDisk):
         return lattice.deposit_cells(here - (beside - 4 * here) / 24, cells)
 
     def _integrate(
-        self, wavelength_nm, time_d, cells, pointing, star, dist_pc, magnification
+        self, wavelength_nm, time_d, cells, pointing, star, dist_pc, magnification=None
     ):
         """Return the light of each cell in photons/s/m^2/nm, shape (Q, ny, nx).
 
