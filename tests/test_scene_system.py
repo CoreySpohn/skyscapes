@@ -247,13 +247,16 @@ def test_bin_contrast_weights_flux_and_has_point_limit(tabulated):
             times_d=jnp.array([0.0, 200.0]),
             flux_density_jy=photons_per_nm_per_m2_to_jy(wave / 500, wave)[:, None]
             * jnp.array([[1.0, 2.0]]),
-            interpolation_method="linear",
+            held="linear",
         )
     else:
         star = FlatStar(1.0)
     p = _make_planet(0.3, 1.0)
     model = GridPhysicalModel(
-        wave, jnp.array([0.0, 180.0]), (wave / 500)[None, :, None] * jnp.ones((1, 1, 2))
+        wave,
+        jnp.array([0.0, 180.0]),
+        (wave / 500)[None, :, None] * jnp.ones((1, 1, 2)),
+        held="linear",
     )
     p = eqx.tree_at(lambda p: p.physical_model, p, model)
     system = _system(star, (p, p))
@@ -291,7 +294,7 @@ def test_band_contrasts_resolves_planetary_break():
     """
     wave = jnp.array([450.0, 530.0, 650.0])
     contrast = jnp.array([0.0, 1.0, 0.0])[None, :, None] * jnp.ones((1, 1, 2))
-    model = GridPhysicalModel(wave, jnp.array([0.0, 180.0]), contrast)
+    model = GridPhysicalModel(wave, jnp.array([0.0, 180.0]), contrast, held="linear")
     system = _system(FlatStar(1.0), (Planet(jnp.ones(1), SumPhysicalModel((model,))),))
     np.testing.assert_array_equal(system.spectral_breaks_nm(), wave)
     rule = Quadrature.build([Band(450.0, 650.0)], system)
@@ -334,7 +337,7 @@ def test_sum_flux_preserves_components_bins_and_gradients():
         times_d=times,
         flux_density_jy=photons_per_nm_per_m2_to_jy(1e5 * wave / 5000, wave)[:, None]
         * jnp.array([[1.0, 2.0]]),
-        interpolation_method="linear",
+        held="linear",
     )
     reflected = _make_planet(0.3, 1.0)
     emitted = eqx.tree_at(
@@ -561,7 +564,7 @@ def test_band_contrast_tophat_and_narrow_limits(tabulated):
                 jnp.array([1.0, 8.0, 2.0, 5.0]), wave
             )[:, None]
             * jnp.array([[1.0, 2.0]]),
-            interpolation_method="linear",
+            held="linear",
         )
     planet = eqx.tree_at(
         lambda p: p.physical_model,
@@ -672,10 +675,10 @@ def test_band_contrast_triangle_and_temperature_gradient():
         wavelengths_nm=wave,
         times_d=times,
         flux_density_jy=jnp.array([[1.0], [3.0], [1.0]]),
-        interpolation_method="linear",
+        held="linear",
     )
     table_planet = TimeSeriesPhysicalModel(
-        wave, times, jnp.array([0.1, 0.3, 0.7])[None, :, None]
+        wave, times, jnp.array([0.1, 0.3, 0.7])[None, :, None], held="linear"
     )
     bounded = _system(table_star, (Planet(jnp.ones(1), table_planet),))
     wide = Quadrature.build([Band(3500.0, 6500.0)], band)

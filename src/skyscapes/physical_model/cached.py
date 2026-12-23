@@ -6,6 +6,10 @@ radiative transfer once. ``contrast`` becomes a linear interpolation +
 Lambert phase + ``(Rp/d)^2`` lookup -- microseconds per call vs.
 seconds for an ExoJAX 2-stream RT.
 
+A source model with ``directions`` has no reflectivity that serves all phases.
+Its solve (a :class:`~skyscapes.physical_model.Reflection`) is stored instead,
+and each call reads it at the phase angles asked for.
+
 Use cases:
   - Coronagraphoto simulations where the physics is fixed across
     many evaluations (orbits, wavelengths, time samples).
@@ -15,8 +19,9 @@ Use cases:
 Not for HMC retrievals where parameters vary -- the underlying
 expensive model is the right tool there.
 
-The cache file format is a NumPy ``.npz`` containing ``reflectivity``,
-``nu_grid``, and an integer ``cache_format_version`` array checked on load.
+The cache file format is a NumPy ``.npz`` containing ``reflectivity``
+(or the arrays of a ``Reflection``), ``nu_grid``, and an integer
+``cache_format_version`` array checked on load.
 """
 
 from __future__ import annotations
@@ -33,12 +38,19 @@ from optixstuff.spectral import Knots
 
 from .._repr import indent
 from .._tables import wavenumber_knots
+from ._layers import Reflection
 from .base import AbstractPhysicalModel
-from .lambertian import project_reflected
+from .lambertian import project_reflected, project_reflection
 
 # Bump when the cache file layout changes in a way that invalidates
 # previously-saved caches.
 CACHE_FORMAT_VERSION = 2
+_REFLECTION_ARRAYS = ("matrices", "depth", "keep", "share", "moments")
+
+
+def _as_reflected(value):
+    """Keep a solve with directions; make anything else a float leaf."""
+    return value if isinstance(value, Reflection) else as_float_leaf(value)
 
 
 class PrecomputedPhysicalModel(AbstractPhysicalModel):
@@ -48,18 +60,28 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
         reflectivity: Per-planet plane-parallel reflectivity ``R(nu)``
             on the wavenumber grid, shape ``(K, n_nu)``. Already
             includes all the physics of the original physical model
-            (absorption, Rayleigh, clouds, surface).
+            (absorption, Rayleigh, clouds, surface). For a source model
+            with ``directions``, its ``Reflection`` with a leading ``K`` axis.
         nu_grid: Wavenumber grid [cm^-1], shape ``(n_nu,)``: static float64
             host data, the exact values the source model was built on.
         n_nu: Length of ``nu_grid`` (static for JIT).
     """
 
-    reflectivity: Array = eqx.field(converter=as_float_leaf)
+    reflectivity: Array | Reflection = eqx.field(converter=_as_reflected)
     nu_grid: HostGrid = eqx.field(static=True, converter=HostGrid)
     n_nu: int = eqx.field(static=True)
 
-    # The spectrum is linear in wavenumber between grid points.
+    # The spectrum is points on the grid, a straight line in wavenumber between
+    # two of them.
+    held: ClassVar[str] = "linear"
     _knot_method: ClassVar[str] = "linear-in-wavenumber"
+
+    @property
+    def directions(self) -> int | str:
+        """How the source atmosphere was lit: a number, or ``"column"``."""
+        if isinstance(self.reflectivity, Reflection):
+            return self.reflectivity.matrices.shape[-1]
+        return "column"
 
     @property
     def knots(self) -> Knots:
@@ -72,9 +94,9 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
     ) -> PrecomputedPhysicalModel:
         """Pre-compute the reflectivity from an existing physical model.
 
-        Calls the model's public ``reflectivity()`` once and packages the
-        result. Requires the model to expose ``reflectivity()``,
-        ``nu_grid``, and ``n_nu`` --
+        Calls the model's public ``reflectivity()``, or ``reflection()`` for a
+        model with ``directions``, once and packages the result. Requires the
+        model to expose ``reflectivity()``, ``nu_grid``, and ``n_nu`` --
         presently :class:`ExoJaxPhysicalModel` is the supported source.
 
         Args:
@@ -84,7 +106,10 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
             Pre-computed model holding the source model's reflectivity.
         """
         try:
-            reflectivity = model.reflectivity()
+            if getattr(model, "directions", "column") == "column":
+                reflectivity = model.reflectivity()
+            else:
+                reflectivity = model.reflection()
         except AttributeError as e:  # pragma: no cover
             raise TypeError(
                 f"{type(model).__name__} does not expose "
@@ -122,7 +147,12 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
                     f"current code version is {CACHE_FORMAT_VERSION}. "
                     f"Delete the file to rebuild."
                 )
-            reflectivity = jnp.asarray(data["reflectivity"])
+            if "reflectivity" in data:
+                reflectivity = jnp.asarray(data["reflectivity"])
+            else:
+                reflectivity = Reflection(
+                    *(jnp.asarray(data[name]) for name in _REFLECTION_ARRAYS)
+                )
             nu_grid = np.asarray(data["nu_grid"], dtype=np.float64)
         return cls(
             reflectivity=reflectivity,
@@ -142,11 +172,18 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
         """
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if self.directions == "column":
+            arrays = {"reflectivity": np.asarray(self.reflectivity)}
+        else:
+            arrays = {
+                name: np.asarray(getattr(self.reflectivity, name))
+                for name in _REFLECTION_ARRAYS
+            }
         np.savez(
             path,
             cache_format_version=np.asarray(CACHE_FORMAT_VERSION),
-            reflectivity=np.asarray(self.reflectivity),
             nu_grid=self.nu_grid.values,
+            **arrays,
         )
 
     def contrast(
@@ -201,7 +238,8 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
         Returns:
             Contrast (planet-to-star flux ratio), shape ``(W, K, T)``.
         """
-        return project_reflected(
+        angles = self.directions != "column"
+        return (project_reflection if angles else project_reflected)(
             self.reflectivity,
             self.nu_grid.values,
             phase_angle_rad=phase_angle_rad,
@@ -216,19 +254,20 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
         Returns:
             Multi-line summary string.
         """
-        K = int(self.reflectivity.shape[0])
         wl_min = float(self.knots.nm[0])
         wl_max = float(self.knots.nm[-1])
-        peak_mean = float(jnp.mean(self.reflectivity.max(axis=-1)))
+        if self.directions == "column":
+            K = int(self.reflectivity.shape[0])
+            peak_mean = float(jnp.mean(self.reflectivity.max(axis=-1)))
+            detail = f", mean peak R = {peak_mean:.3f}"
+            cost = "(no RT cost; reflectivity sampled at call time)"
+        else:
+            K = int(self.reflectivity.matrices.shape[0])
+            detail = f", directions = {self.directions}"
+            cost = "(solved once; the disk is integrated at call time)"
         lines = [
             f"PrecomputedPhysicalModel(K={K}, n_nu={self.n_nu})",
-            (
-                f"  Wavelength: {wl_min:.0f}-{wl_max:.0f} nm, "
-                f"mean peak R = {peak_mean:.3f}"
-            ),
-            indent(
-                "(no RT cost; reflectivity sampled at call time)",
-                prefix="  ",
-            ),
+            f"  Wavelength: {wl_min:.0f}-{wl_max:.0f} nm{detail}",
+            indent(cost, prefix="  "),
         ]
         return "\n".join(lines)

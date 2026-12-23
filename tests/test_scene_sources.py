@@ -12,6 +12,7 @@ check only the total. The PHOENIX 5800 K table is the offline test fixture
 piece.
 """
 
+from itertools import pairwise
 from pathlib import Path
 
 import equinox as eqx
@@ -67,7 +68,7 @@ def _fetch(teff_K):
     return str(DATA / f"phoenixm00_{teff_K}_test.fits")
 
 
-def _phoenix(method="linear", flux_scale=1.0):
+def _phoenix(flux_scale=1.0):
     star = from_phoenix(
         5800.0,
         4.5,
@@ -81,13 +82,15 @@ def _phoenix(method="linear", flux_scale=1.0):
         times_d=jnp.zeros(1),
         flux_density_jy=star.flux_density_jy,
         luminosity_Lsun=star.luminosity_Lsun,
-        interpolation_method=method,
+        held=star.held,
         flux_scale=flux_scale,
     )
 
 
 def _table_planet(knots, values):
-    return TimeSeriesPhysicalModel(knots, np.zeros(1), values[None, :, None])
+    return TimeSeriesPhysicalModel(
+        knots, np.zeros(1), values[None, :, None], held="linear"
+    )
 
 
 def _scene(star, models, **kwargs):
@@ -152,21 +155,20 @@ def _star_at(star, x):
 
 
 @vv.case("stellar-photometry", "code-verification")
-@pytest.mark.parametrize("method", ["linear", "cubic"])
-def test_star_node_values_integrate_a_phoenix_table_exactly(rule, method):
+def test_star_node_values_integrate_a_phoenix_table_exactly(rule):
     """Fails if the star's node values are point samples or misplaced on the nodes.
 
     Truth: the PHOENIX photon table times a cubic response, integrated with
     eight Gauss points on every cell between knots, exact for the degree-4
-    (linear table) or degree-6 (cubic table) integrand on each cell; the star
+    integrand on each cell (the table read as points); the star
     is evaluated through its own point interpolant, independently of the
     operator. Tolerance 1e-12 relative, basis floating-point (measured 2e-16).
     The scale (1.7) must be applied once. Mutation controls on the same
-    values, each measured on this fixture: point samples (1e-2 and 3e-3),
-    the band mean at every node (5e-3 and 2e-3) and node rows reversed within
-    each piece (3e-4 and 5e-3) all miss by more than 1e-4.
+    values, each measured on this fixture: point samples (1e-2), the band
+    mean at every node (5e-3) and node rows reversed within each piece (3e-4)
+    all miss by more than 1e-4.
     """
-    star = _phoenix(method, flux_scale=1.7)
+    star = _phoenix(flux_scale=1.7)
     scene = _scene(star, ())
     resolution = scene.resolution(rule)
     sources = scene.sources(rule, resolution, TIMES)
@@ -207,7 +209,10 @@ def test_tabulated_planet_flux_is_reduced_with_the_star(rule):
     star = _phoenix()
     absorber = _table_planet(ALBEDO_NM, ALBEDO * 1e-9)
     pair = TimeSeriesPhysicalModel(
-        ALBEDO_NM, np.zeros(1), np.stack([ALBEDO, 2 * ALBEDO])[:, :, None] * 1e-9
+        ALBEDO_NM,
+        np.zeros(1),
+        np.stack([ALBEDO, 2 * ALBEDO])[:, :, None] * 1e-9,
+        held="linear",
     )
     composite = SumPhysicalModel((absorber, _table_planet(RAMP_NM, RAMP * 1e-9)))
     scene = Scene.from_classical(
@@ -254,6 +259,247 @@ def test_tabulated_planet_flux_is_reduced_with_the_star(rule):
     albedo = np.interp(x, ALBEDO_NM, ALBEDO) * 1e-9
     truth = np.sum(wx * _star_at(star, x) * albedo * _response(x, 1))
     assert abs(_band_sum(rule, shortcut, 1) / truth - 1) > 1e-2
+
+
+H_PHOTON_JY = h / 1e-26  # F_nu [Jy] = photons [ph/s/m^2/nm] x h x lambda [nm] x this
+BIN_EDGES = 761.0 * np.exp(np.arange(-9, 9) / 140)
+
+
+def _bin_tables(source, edges, means, held="bins"):
+    """One source whose spectrum is ``means``, photons per bin or per point."""
+    edges = np.asarray(edges)
+    at = (edges[1:] + edges[:-1]) / 2 if held == "bins" else edges
+    wave = edges
+    if source == "star":
+        jy = means * H_PHOTON_JY * at
+        star = Star(
+            wavelengths_nm=wave,
+            times_d=jnp.zeros(1),
+            flux_density_jy=jy[:, None],
+            held=held,
+        )
+        return _scene(star, ()), lambda sources: sources.star
+    if source == "planet":
+        model = GridPhysicalModel(
+            wave,
+            jnp.array([0.0, 180.0]),
+            jnp.repeat(jnp.asarray(means)[None, :, None], 2, axis=2),
+            held=held,
+        )
+        return _scene(FlatStar(1.0), (model,)), lambda s: s.planets[:, :, 0]
+    zodi = PrecomputedZodi(wave, means, held=held)
+    return _scene(FlatStar(1.0), (), local_zodi=zodi), None
+
+
+def _channel_means(source, edges, means, channels, order, held="bins"):
+    """The mean over each channel of a table, from its node values."""
+    rule = Quadrature.build(
+        [Band(float(a), float(b)) for a, b in channels], order=order
+    )
+    scene, pick = _bin_tables(source, edges, means, held)
+    if source == "zodi":
+        zodi = scene.local_zodi
+        values = zodi.node_radiance(rule, Resolution.build(rule, zodi), None, 0.0)
+    else:
+        values = pick(scene.sources(rule, scene.resolution(rule), TIMES))[..., 0]
+    widths = np.array([b - a for a, b in channels])
+    return np.sum(np.asarray(rule.weights_nm) * np.asarray(values), axis=1) / widths
+
+
+def _means_of(total_at, edges):
+    """Means between the edges of a function given by its running integral."""
+    return np.diff(total_at(edges)) / np.diff(edges)
+
+
+@pytest.mark.parametrize("source", ["star", "planet", "zodi"])
+def test_a_table_of_bins_is_read_as_means(source):
+    """Fails if a bin mean is read as a point, or a bin ends in the wrong place.
+
+    Known answer from outside the code: three bins of one width with means 1,
+    0.4 and 1. A channel on the middle one reads 0.4; the same numbers as
+    points at the middles of the bins read 0.4 plus a quarter of the step of
+    0.6, 0.55. Then sixteen random means: channels that are the bins, channels
+    half a bin off (the parts of two bins) and one band over thirteen bins.
+    Truth is the running sum of means times widths, piecewise linear, so every
+    value is exact; rtol 1e-14 covers the Gauss sums in float64.
+    """
+    three = np.array([700.0, 710.0, 720.0, 730.0])
+    means = np.array([1.0, 0.4, 1.0])
+    middle = [(710.0, 720.0)]
+    got = _channel_means(source, three, means, middle, 1)
+    np.testing.assert_allclose(got, 0.4, rtol=1e-14)
+    points = (three[1:] + three[:-1]) / 2
+    got = _channel_means(source, points, means, middle, 4, held="linear")
+    np.testing.assert_allclose(got, 0.55, rtol=1e-14)
+
+    values = 1 - 0.7 * np.random.default_rng(5).uniform(0, 1, BIN_EDGES.size - 1) ** 3
+    total = np.concatenate(([0.0], np.cumsum(values * np.diff(BIN_EDGES))))
+    inner = BIN_EDGES[2:-2]
+    moved = inner[:-1] + np.diff(inner) / 2
+    for edges, order in ((inner, 1), (inner, 4), (moved, 4), (inner[[0, -1]], 4)):
+        got = _channel_means(source, BIN_EDGES, values, list(pairwise(edges)), order)
+        truth = _means_of(lambda x: np.interp(x, BIN_EDGES, total), edges)
+        np.testing.assert_allclose(got, truth, rtol=1e-14)
+
+
+@pytest.mark.parametrize("resolving_power", [140, 280])
+def test_channels_read_the_depth_of_a_line_band_from_its_bin_means(resolving_power):
+    """Fails if means of a line spectrum lose depth between table and channel.
+
+    Sixty Lorentzian lines of 24 pm between 759.5 and 770 nm on a grid of
+    2 pm, averaged over bins of resolving power 140 or 280 and read by channels
+    of 140. Channels on the bin edges, and at 280 also channels moved by half
+    a channel, are whole bins: their depth is the true one to rounding (1e-12).
+    The same means taken as points lose more than 3 percent of the deepest
+    depth, and channels that halve the bins of a table of 140 lose a fifth.
+    """
+    rng = np.random.default_rng(5)
+    fine = np.arange(710.0, 815.0, 0.002)
+    centers = np.concatenate(
+        (rng.uniform(759.5, 762.5, 30), np.linspace(762.8, 770.0, 30))
+    )
+    depths = np.concatenate((rng.uniform(1, 30, 30), np.linspace(25, 1, 30)))
+    tau = sum(
+        d / (1 + ((fine - c) / 0.012) ** 2)
+        for c, d in zip(centers, depths, strict=True)
+    )
+    truth = np.exp(-tau)
+    steps = (truth[1:] + truth[:-1]) / 2 * np.diff(fine)
+    area = np.concatenate(([0.0], np.cumsum(steps)))
+
+    def mean(edges):
+        return _means_of(lambda x: np.interp(x, fine, area), edges)
+
+    per_channel = resolving_power // 140
+    bins = 761.0 * np.exp(
+        np.arange(-8 * per_channel, 9 * per_channel) / resolving_power
+    )
+    table = mean(bins)
+    for shift in (0.0, 0.5):
+        channels = 761.0 * np.exp((np.arange(-6, 7) + shift) / 140)
+        pairs = list(pairwise(channels))
+        deepest = (1 - mean(channels)).max()
+        got = (1 - _channel_means("star", bins, table, pairs, 4)).max() / deepest
+        if shift and per_channel == 1:
+            np.testing.assert_allclose(got, 0.80, atol=0.01)
+            continue
+        np.testing.assert_allclose(got, 1.0, rtol=1e-12)
+        middle = (bins[1:] + bins[:-1]) / 2
+        as_points = _channel_means("star", middle, table, pairs, 4, held="linear")
+        if resolving_power == 140:
+            assert (1 - as_points).max() / deepest < 0.97
+
+
+def test_a_jansky_mean_is_a_mean_over_wavelength(rule):
+    """Fails if a bin's number is taken as another mean, or converted at an edge.
+
+    One bin from 500 to 1000 nm holds 6.2 Jy, the mean over wavelength of
+    ``(wavelength / 500 nm)**4``. The curve the star reads in the bin has that
+    mean over wavelength in Jy, and the photon density of 6.2 Jy at 750 nm.
+    The photons of the steep spectrum itself are 15 / (4 h) against
+    6.2 x 500 / (750 h): a wide bin of a steep spectrum in Jy reads 10 percent
+    high, which no reader of the one number can know.
+    """
+    star = Star(
+        wavelengths_nm=[500.0, 1000.0],
+        times_d=jnp.zeros(1),
+        flux_density_jy=jnp.full((1, 1), 6.2),
+        held="bins",
+    )
+    x, w = leggauss(16)
+    x, w = 750.0 + 250.0 * x, 250.0 * w
+    photons = _star_at(star, x)
+    np.testing.assert_allclose(np.sum(w * photons * x * H_PHOTON_JY) / 500, 6.2)
+    np.testing.assert_allclose(photons, 6.2 / (H_PHOTON_JY * 750.0), rtol=1e-14)
+    np.testing.assert_allclose(star.flux_density_jy, 6.2, rtol=1e-15)
+    steep = 15 / (4 * H_PHOTON_JY)
+    np.testing.assert_allclose(np.sum(w * photons) / steep, 1.10222, rtol=1e-5)
+    assert np.isnan(_star_at(star, np.array([499.9, 1000.1]))).all()
+
+
+@pytest.mark.parametrize(
+    "words", [("bins", "linear"), ("linear", "bins"), ("bins",) * 2]
+)
+def test_a_planet_and_a_star_each_keep_their_word(rule, words):
+    """Fails if the planet is read with the star's word, or the other way round.
+
+    A 5 nm contrast table times a 3 nm stellar table, one read as bins and one
+    as points, or both as bins. Truth: the two curves written here (a step or
+    a straight line) times a cubic response, eight Gauss points on every cell
+    between the knots of both, exact; rtol 1e-12.
+    """
+    held_planet, held_star = words
+    rng = np.random.default_rng(11)
+
+    def table(start, step, held):
+        knots = np.arange(start, 850.0, step)
+        return knots, 1 + rng.uniform(0, 1, knots.size - (held == "bins"))
+
+    def curve(knots, values, held, x):
+        if held == "linear":
+            return np.interp(x, knots, values)
+        return values[np.searchsorted(knots, x, side="right") - 1]
+
+    planet_nm, contrast = table(452.0, 5.0, held_planet)
+    star_nm, photons = table(450.0, 3.0, held_star)
+    at = (star_nm[1:] + star_nm[:-1]) / 2 if held_star == "bins" else star_nm
+    star = Star(
+        wavelengths_nm=star_nm,
+        times_d=jnp.zeros(1),
+        flux_density_jy=(photons * H_PHOTON_JY * at)[:, None],
+        held=held_star,
+    )
+    model = GridPhysicalModel(
+        planet_nm,
+        jnp.array([0.0, 180.0]),
+        jnp.repeat(jnp.asarray(contrast)[None, :, None], 2, axis=2),
+        held=held_planet,
+    )
+    scene = _scene(star, (model,))
+    planets = scene.sources(rule, scene.resolution(rule), TIMES).planets[:, :, 0, 0]
+    for band in range(len(BANDS)):
+        x, wx = _cells(band, planet_nm, star_nm)
+        truth = np.sum(
+            wx
+            * curve(planet_nm, contrast, held_planet, x)
+            * curve(star_nm, photons, held_star, x)
+            * _response(x, band)
+        )
+        np.testing.assert_allclose(_band_sum(rule, planets, band), truth, rtol=1e-12)
+
+
+@pytest.mark.parametrize("kind", ["star", "grid", "series", "zodi"])
+def test_a_table_says_what_its_numbers_are_and_has_the_rows_for_it(kind):
+    """Fails if a table guesses what it holds, or takes rows that do not fit."""
+    wave = np.array([500.0, 600.0, 700.0])
+
+    def build(rows, **word):
+        if kind == "star":
+            return Star(
+                wavelengths_nm=wave,
+                times_d=jnp.zeros(1),
+                flux_density_jy=jnp.ones((rows, 1)),
+                **word,
+            )
+        if kind == "grid":
+            return GridPhysicalModel(wave, [0.0, 180.0], jnp.ones((1, rows, 2)), **word)
+        if kind == "series":
+            return TimeSeriesPhysicalModel(
+                wave, np.zeros(1), np.ones((1, rows, 1)), **word
+            )
+        return PrecomputedZodi(wave, jnp.ones(rows), **word)
+
+    one_sentence = 'held="linear" says the numbers are points.*held="bins" says'
+    with pytest.raises(TypeError, match=one_sentence):
+        build(3)
+    with pytest.raises(ValueError, match=one_sentence):
+        build(3, held="cubic")
+    with pytest.raises(ValueError, match="edges of its bins, so it needs 2 rows"):
+        build(3, held="bins")
+    with pytest.raises(ValueError, match="points of its curve, so it needs 3 rows"):
+        build(2, held="linear")
+    assert build(2, held="bins").spectral_degree == 0
+    assert build(3, held="linear").spectral_degree == 1
 
 
 @vv.case("planet-thermal-emission", "code-verification")
@@ -305,7 +551,9 @@ def test_tabulated_source_without_a_rule_is_refused(rule):
     """
     star = _phoenix()
     zodi_nm = np.linspace(400.0, 900.0, 101)
-    zodi = PrecomputedZodi(zodi_nm, 1e-6 * (1 + 0.5 * np.cos(zodi_nm / 13.0)))
+    zodi = PrecomputedZodi(
+        zodi_nm, 1e-6 * (1 + 0.5 * np.cos(zodi_nm / 13.0)), held="linear"
+    )
     composite = SumPhysicalModel(
         (
             _table_planet(ALBEDO_NM, ALBEDO * 1e-9),
@@ -363,7 +611,7 @@ def test_knots_are_static_and_a_new_grid_has_no_rule(rule):
             wavelengths_nm=wavelengths_nm,
             times_d=jnp.zeros(1),
             flux_density_jy=flux_density_jy,
-            interpolation_method="linear",
+            held=star.held,
         ).flux_density_jy
 
     with pytest.raises(TypeError, match="concrete"):
@@ -380,7 +628,7 @@ def test_knots_are_static_and_a_new_grid_has_no_rule(rule):
         wavelengths_nm=star.wavelengths_nm + 0.01,
         times_d=jnp.zeros(1),
         flux_density_jy=star.flux_density_jy,
-        interpolation_method="linear",
+        held=star.held,
     )
     with pytest.raises(LookupError, match="no rule"):
         eqx.tree_at(lambda s: s.star, scene, moved).sources(rule, resolution, TIMES)
@@ -401,13 +649,14 @@ def test_sources_are_one_program_with_table_gradients(rule):
     """
     base = _phoenix()
     table = base.flux_density_jy[:, 0]
-    knots = np.asarray(base.wavelengths_nm)
+    edges = np.asarray(base.wavelengths_nm)
+    knots = (edges[1:] + edges[:-1]) / 2
     red = 1 + 0.2 * (knots - 400.0) / 500.0
     star = Star(
         wavelengths_nm=base.wavelengths_nm,
         times_d=jnp.array([0.0, 20.0]),
         flux_density_jy=jnp.stack([table, table * red], axis=1),
-        interpolation_method="linear",
+        held=base.held,
     )
     scene = _scene(star, (_table_planet(ALBEDO_NM, ALBEDO * 1e-9),))
     resolution = scene.resolution(rule)
@@ -561,7 +810,7 @@ def _tabulated_sources():
     exojax = make_physical_model(K=1, n_nu=40, n_layers=6)
     knots = np.array([450.0, 600.0, 650.0])
     grid = GridPhysicalModel(
-        knots, np.array([0.0, 90.0, 180.0]), np.full((1, 3, 3), 1e-10)
+        knots, np.array([0.0, 90.0, 180.0]), np.full((1, 3, 3), 1e-10), held="linear"
     )
     disk = from_augereau(
         sma_AU=3.0,
@@ -587,7 +836,9 @@ def _tabulated_sources():
         "time series": _table_planet(knots, np.array([0.1, 0.2, 0.3])),
         "grid": grid,
         "sum": SumPhysicalModel((grid, LambertianPhysicalModel(jnp.array([0.3])))),
-        "zodi": PrecomputedZodi(np.array([450.0, 550.0, 650.0]), np.full(3, 1e12)),
+        "zodi": PrecomputedZodi(
+            np.array([450.0, 550.0, 650.0]), np.full(3, 1e12), held="linear"
+        ),
         "exojax": exojax,
         "cached": PrecomputedPhysicalModel.from_physical_model(exojax),
         "parametric disk": disk,
@@ -642,6 +893,7 @@ def test_a_composite_derives_its_knots_from_its_components():
         np.array([455.0, 610.0, 660.0]),
         np.array([0.0, 90.0, 180.0]),
         np.full((1, 3, 3), 1e-10),
+        held="linear",
     )
     swapped = eqx.tree_at(lambda m: m.components[0], total, other)
     np.testing.assert_array_equal(swapped.knots.nm, [455.0, 610.0, 660.0])
@@ -649,7 +901,7 @@ def test_a_composite_derives_its_knots_from_its_components():
 
     # A wider component must not authorize extrapolation of the narrower one.
     second = GridPhysicalModel(
-        [500.0, 600.0, 750.0], other.phase_angle_deg, other.contrast_grid
+        [500.0, 600.0, 750.0], other.phase_angle_deg, other.contrast_grid, held="linear"
     )
     combined = SumPhysicalModel((other, second))
     np.testing.assert_array_equal(combined.knots.nm, [500.0, 600.0, 610.0, 660.0])
@@ -666,7 +918,10 @@ def test_a_composite_derives_its_knots_from_its_components():
     phases = other.phase_angle_deg
     for knots in ((grid[:3], single), (single[:3], grid), (single, grid[:3])):
         total = SumPhysicalModel(
-            tuple(GridPhysicalModel(k, phases, np.ones((1, k.size, 3))) for k in knots)
+            tuple(
+                GridPhysicalModel(k, phases, np.ones((1, k.size, 3)), held="linear")
+                for k in knots
+            )
         )
         assert len(total.knots) == 3
         scene = _scene(FlatStar(1.0), (total,))
@@ -676,7 +931,7 @@ def test_a_composite_derives_its_knots_from_its_components():
         area = planets[0, :, 0, 0] @ bands.weights_nm[0]
         assert jnp.abs(area - 200.0) <= roundoff(200.0, n_ops=64)
     touching = tuple(
-        GridPhysicalModel(k, phases, np.ones((1, 2, 3)))
+        GridPhysicalModel(k, phases, np.ones((1, 2, 3)), held="linear")
         for k in ([500.0, 600.00001], [600.0, 700.0])
     )
     with pytest.raises(ValueError, match="overlapping"):
@@ -700,7 +955,9 @@ def test_an_empty_slot_reads_inside_a_narrow_phase_table(rule, summed):
         axis = np.array([centre - 6.0, centre + 6.0])
         assert not axis[0] <= 90.0 <= axis[1]
         table = np.array([[[5.0, 3.0], [3.0, 1.0]]])
-        model = GridPhysicalModel(knots, axis, np.repeat(table, capacity, axis=0))
+        model = GridPhysicalModel(
+            knots, axis, np.repeat(table, capacity, axis=0), held="linear"
+        )
         if summed:
             gray = LambertianPhysicalModel(jnp.full(capacity, 0.3))
             model = SumPhysicalModel((model, gray))
@@ -766,10 +1023,12 @@ def test_numpy_and_jax_input_build_one_scene(rule, precision, scalar_time):
             wavelengths_nm=array(wavelengths_nm),
             times_d=array([0.0]),
             flux_density_jy=array(np.asarray(base.flux_density_jy)),
-            interpolation_method="linear",
+            held=base.held,
         )
         planet = _table_planet(array(ALBEDO_NM), array(ALBEDO * 1e-9))
-        zodi = PrecomputedZodi(array([450.0, 650.0, 850.0]), array(np.full(3, 1e12)))
+        zodi = PrecomputedZodi(
+            array([450.0, 650.0, 850.0]), array(np.full(3, 1e12)), held="linear"
+        )
         return _scene(star, (planet,), local_zodi=zodi)
 
     host, device = build(np.array), build(jnp.array)
@@ -816,9 +1075,11 @@ def test_a_one_wavelength_table_names_itself_when_integrated():
         wavelengths_nm=[400.0, 700.0],
         times_d=np.zeros(1),
         flux_density_jy=np.ones((2, 1)),
-        interpolation_method="linear",
+        held="linear",
     )
-    model = TimeSeriesPhysicalModel([500.0], np.zeros(1), np.full((1, 1, 1), 0.1))
+    model = TimeSeriesPhysicalModel(
+        [500.0], np.zeros(1), np.full((1, 1, 1), 0.1), held="linear"
+    )
     scene = _scene(star, (model,))
     for build in (lambda: model.knots, scene.spectral_tables):
         with pytest.raises(
@@ -853,9 +1114,11 @@ def _product_scene(offsets_tol):
         wavelengths_nm=star_grid,
         times_d=np.zeros(1),
         flux_density_jy=flux[:, None],
-        interpolation_method="linear",
+        held="linear",
     )
-    model = TimeSeriesPhysicalModel(planet, np.zeros(1), contrast[None, :, None])
+    model = TimeSeriesPhysicalModel(
+        planet, np.zeros(1), contrast[None, :, None], held="linear"
+    )
     system = _scene(star, (model,))
     return system, planet, star_grid, contrast
 

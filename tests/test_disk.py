@@ -51,7 +51,7 @@ def solar_star(magnitude=4.83, luminosity=1.0):
         times_d=jnp.array([0.0]),
         flux_density_jy=jnp.full((3, 1), 3636.0 * 10 ** (-0.4 * magnitude)),
         luminosity_Lsun=luminosity,
-        interpolation_method="linear",
+        held="linear",
     )
 
 

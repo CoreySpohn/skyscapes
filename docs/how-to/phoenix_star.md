@@ -53,6 +53,14 @@ photon_flux = star.photon_flux_density(
 W/m^2/nm on the native wavelength grid, for normalizing to a magnitude or a
 luminosity instead of a radius and distance.
 
+## What the numbers are
+
+The STScI files were resampled so as to conserve flux, so each value is a mean over a bin
+around its wavelength, and the loader builds the `Star` with `held="bins"`. See
+[Bring a spectrum](../explanation/source_models.md#bring-a-spectrum). The files of
+`from_castelli_kurucz` do not say what their values are, so it takes `held` from the
+caller.
+
 ## Interpolation
 
 Between nodes the loader interpolates log flux linearly in Teff and in `logg`,

@@ -41,6 +41,24 @@ from skyscapes.physical_model import TimeSeriesPhysicalModel
 from .conftest import stack_scenes
 
 
+def _channel_edges(centers):
+    """The channels an ExoVista file averages over, from its wavelengths.
+
+    The writer's edges are the geometric means of neighbouring wavelengths, and
+    the two end channels continue the ratio of their neighbour.
+    """
+    first = centers[0] ** 2 / centers[1]
+    last = centers[-1] ** 2 / centers[-2]
+    extended = np.concatenate(([first], centers, [last]))
+    return np.sqrt(extended[:-1] * extended[1:])
+
+
+# Where a mean in Jy is turned into photons: the middle of its channel, for each
+# wavelength of the fixture's grid.
+_EDGES_NM = _channel_edges(np.array([500.0, 600.0, 700.0]))
+_MID_500, _MID_600, _MID_700 = 0.5 * (_EDGES_NM[1:] + _EDGES_NM[:-1])
+
+
 @pytest.fixture
 def scene_file(tmp_path):
     """Write small scenes with distinct planet spectra at identical phases."""
@@ -110,12 +128,13 @@ def scene_file(tmp_path):
 def test_loaded_knots_are_the_file_grid(scene_file, wave_dtype):
     """Fails if the loader rounds the stored micron grid on its way to the knots.
 
-    Exact digest. The star's and every planet's knots are the stored micron
-    grid (float32 or float64 on disk), widened to float64 and then scaled to
-    nm, computed here from the file.
+    Exact digest. The star and every planet hold bins: their knots are the
+    channel edges of the stored micron grid (float32 or float64 on disk),
+    widened to float64 and then scaled to nm, computed here from the file.
     """
     path = scene_file(wave_dtype=wave_dtype)
-    truth = Knots(np.asarray(fits.getdata(path, 0), dtype=np.float64) * um2nm)
+    centers = np.asarray(fits.getdata(path, 0), dtype=np.float64) * um2nm
+    truth = Knots(_channel_edges(centers))
     scene = from_exovista(path, load_disk=False)
     assert scene.star.knots.digest == truth.digest
     assert [p.physical_model.knots.digest for p in scene.planets] == [truth.digest] * 2
@@ -206,7 +225,7 @@ def test_header_is_host_data_beside_a_batchable_scene(scene_file):
     expected = [np.array([1.0, 2.0, 3.0], dtype=np.float32) * np.float32(1e-10)]
     reads = batch.contrasts(600.0, dates)
     flux = batch.planet_flux_densities(600.0, dates)
-    expected_flux = np.array([1, 4, 9]) * 1e-10 * Jy / (h * 600.0)
+    expected_flux = np.array([1, 4, 9]) * 1e-10 * Jy / (h * _MID_600)
     np.testing.assert_allclose(
         flux[:, 0],
         np.broadcast_to(expected_flux, dates.shape),
@@ -228,8 +247,8 @@ def test_new_layout_keeps_time_dependent_contrast_at_equal_phase(scene_file):
     np.testing.assert_allclose(
         scene.contrasts(600.0, times)[0], [1e-10, 2e-10, 3e-10], rtol=1e-6, atol=0
     )
-    # At the table knots: Jy -> photons = 1e-26 / (h * wavelength_nm).
-    expected = np.array([1, 4, 9]) * 1e-10 * 1e-26 / (h * 600.0)
+    # In the channel: Jy -> photons = 1e-26 / (h * its middle in nm).
+    expected = np.array([1, 4, 9]) * 1e-10 * 1e-26 / (h * _MID_600)
     np.testing.assert_allclose(
         scene.planet_flux_densities(600.0, times)[0], expected, rtol=1e-6, atol=0
     )
@@ -253,7 +272,7 @@ def test_single_snapshot_and_empty_spots_are_supported(
     times = scene.star._times_d + jnp.array([0.0, 1.0])
     np.testing.assert_allclose(
         scene.star.photon_flux_density(600.0, times, dist_pc=scene.dist_pc),
-        1e-26 / (h * 600.0),
+        1e-26 / (h * _MID_600),
         rtol=1e-6,
         atol=0,
     )
@@ -292,7 +311,8 @@ def test_phase_model_preserves_face_on_and_snapshot_spectra(
     )
     model = scene.planets[0].physical_model
     phases = jnp.deg2rad(jnp.array([[0.0, 30.0, 90.0, 180.0]]))
-    for wavelength, expected in [(500.0, 1.0), (550.0, 1.5), (700.0, 4.0)]:
+    # 550 nm lies in the channel of 600 nm, which reaches down to 548 nm.
+    for wavelength, expected in [(500.0, 1.0), (550.0, 2.0), (700.0, 4.0)]:
         np.testing.assert_allclose(
             model.contrast(phases, jnp.ones_like(phases), wavelength, jnp.ones(1))[0],
             expected * np.asarray(expected_amplitude) * 1e-10,
@@ -308,6 +328,7 @@ def test_one_phase_grid_interval_resolves_the_spectrum(precision):
         wavelengths_nm=[500.0, 600.0],
         times_d=[0.0, 1.0],
         contrast_grid=np.array([[[1.0, 3.0], [2.0, 4.0]]]),
+        held="linear",
     )
     grid = _phase_model(table, phases)
     np.testing.assert_array_equal(grid.contrast_grid[0, :, 0], [1.0, 2.0])
@@ -349,7 +370,7 @@ def test_imported_positive_flux_cannot_overshoot_below_zero(scene_file):
     scene = from_exovista(path, load_disk=False)
     midpoint = jnp.mean(scene.star._times_d[1:3])
     flux = scene.star.photon_flux_density(600.0, midpoint, dist_pc=scene.dist_pc)
-    expected = 0.01 * 1e-26 / (h * 600.0)
+    expected = 0.01 * 1e-26 / (h * _MID_600)
     np.testing.assert_allclose(flux, expected, rtol=1e-6, atol=0)
     assert np.all(np.asarray(scene.planet_flux_densities(600.0, midpoint)) > 0)
 
@@ -364,10 +385,9 @@ def test_import_centers_states_and_times_before_narrowing(
     Raw coordinates and years round together in float32. Allow one rounding
     of each host day offset, and 32 operations at the orbital radius for the
     Cartesian-to-frame conversion, Kepler evaluation and sky projection.
-    At the knots, allow two roundings for linear interpolation of the recorded
-    float32 contrasts. The stellar spectrum is stored as float32,
-    so its photon flux allows four float32 roundings (storage, the
-    wavelength interpolation, and the Jy-to-photon conversion).
+    In a channel, allow two roundings for the recorded float32 contrasts. The
+    stellar spectrum is stored as float32, so its photon flux allows four
+    float32 roundings (storage and the Jy-to-photon conversion).
     """
     stored = float(roundoff(1.0, n_ops=4, dtype=np.float32))
     path = scene_file()
@@ -413,14 +433,12 @@ def test_import_centers_states_and_times_before_narrowing(
             contrast[0], expected.astype(np.float32), rtol=float(ulps(2, 1.0)), atol=0
         )
         np.testing.assert_allclose(
-            flux, amplitudes * Jy / (h * 600.0), rtol=stored, atol=0
+            flux, amplitudes * Jy / (h * _MID_600), rtol=stored, atol=0
         )
-    # The star table holds the photon flux density at the 600 and 700 nm knots
-    # and interpolates it linearly, so a band between them integrates
-    # analytically whatever the node layout.
+    # The band lies in the channel of 600 nm, where the star's photon flux
+    # density is one number.
     low, high = 610.0, 640.0
-    slope = (1 / 700 - 1 / 600) / 100
-    integral = (high - low) / 600 + slope * ((high - 600) ** 2 - (low - 600) ** 2) / 2
+    integral = (high - low) / _MID_600
     rule = Quadrature.build([Band(low, high)])
     resolution = Resolution.build(rule, *scene.spectral_tables())
     sources = scene.sources(rule, resolution, dates)
@@ -519,10 +537,13 @@ def test_unmarked_recent_spectra_are_observer_flux_of_the_phoenix_star(scene_fil
     with pytest.warns(RuntimeWarning, match="without checking"):
         scene = from_exovista(path, load_disk=False)
 
-    for wavelength_um, expected_jy in zip(wave_um, f_nu_jy, strict=True):
+    middles = (_MID_500, _MID_600, _MID_700)
+    for wavelength_um, expected_jy, middle in zip(
+        wave_um, f_nu_jy, middles, strict=True
+    ):
         wavelength_nm = wavelength_um * 1e3
-        # Jy -> photons s^-1 m^-2 nm^-1 = F_nu / (h * wavelength_nm).
-        expected = expected_jy * Jy / (h * wavelength_nm)
+        # Jy -> photons s^-1 m^-2 nm^-1 = F_nu / (h * the channel's middle).
+        expected = expected_jy * Jy / (h * middle)
         got = scene.star.photon_flux_density(
             wavelength_nm, scene.star._times_d, dist_pc=scene.dist_pc
         )
@@ -548,7 +569,7 @@ def test_unmarked_spectrum_consistent_with_its_vmag_converts_silently(scene_file
         scene = from_exovista(path, load_disk=False)
 
     wavelength_nm = wave_um[v_channel] * 1e3
-    expected = f_nu_jy[v_channel] * Jy / (h * wavelength_nm)
+    expected = f_nu_jy[v_channel] * Jy / (h * (_MID_500, _MID_600, _MID_700)[v_channel])
     got = scene.star.photon_flux_density(
         wavelength_nm, scene.star._times_d, dist_pc=scene.dist_pc
     )
@@ -605,7 +626,7 @@ def test_unmarked_legacy_spectra_are_read_as_jy(scene_file):
         scene.star.photon_flux_density(
             600.0, scene.star._times_d[0], dist_pc=scene.dist_pc
         ),
-        1e-26 / (h * 600.0),
+        1e-26 / (h * _MID_600),
         rtol=1e-6,
         atol=0,
     )

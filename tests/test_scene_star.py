@@ -58,6 +58,7 @@ def test_angular_diameter_contract(kind, precision):
             times_d=jnp.array([0.0]),
             flux_density_jy=jnp.ones((2, 1)),
             fixed_diameter_arcsec=fixed,
+            held="linear",
         )
         expected = [fixed, fixed]
 
@@ -188,11 +189,7 @@ def test_spectrum_star_interpolates():
     t = jnp.linspace(0.0, 10.0, 5)
     # 1 Jy at each table node; photon density varies inversely with wavelength.
     flux_jy = jnp.ones((wl.size, t.size))
-    s = Star(
-        wavelengths_nm=wl,
-        times_d=t,
-        flux_density_jy=flux_jy,
-    )
+    s = Star(wavelengths_nm=wl, times_d=t, flux_density_jy=flux_jy, held="linear")
     f = s.photon_flux_density(600.0, 5.0, dist_pc=10.0)
     # Jy to phot: 1 Jy * 1e-26 / (600 nm * h) ~= 2.5153e4
     expected = jy_to_photons_per_nm_per_m2(1.0, 600.0)
@@ -208,6 +205,7 @@ def test_spectrum_star_wavelength_coverage(n_epochs):
         wavelengths_nm=wl,
         times_d=t,
         flux_density_jy=jnp.ones((wl.size, t.size)),
+        held="linear",
     )
     assert s.knots == Knots(np.asarray(wl))
     assert jnp.array_equal(s.wavelengths_nm, wl)
@@ -251,7 +249,7 @@ def test_photon_contract(kind, n_epochs):
             wavelengths_nm=jnp.array([450.0, 550.0, 650.0]),
             times_d=jnp.arange(n_epochs, dtype=float),
             flux_density_jy=jnp.full((3, n_epochs), fnu),
-            interpolation_method="linear",
+            held="linear",
         )
         knots = np.array([450.0, 550.0, 650.0])
         photons = fnu * 1e-26 / (6.62607015e-34 * knots * 1e-9) * 1e-9
@@ -271,14 +269,13 @@ def test_photon_contract(kind, n_epochs):
     )
 
 
-@pytest.mark.parametrize("method", ["linear", "cubic"])
-def test_flat_fnu_quadrature_anchor(method):
+def test_flat_fnu_quadrature_anchor():
     """Fails on a per-nm error, missing knots, or photon integration bias.
 
     A flat-F_nu AB=5 table sampled every 0.025 nm approximates 1/lambda.
     Linear interpolation's integral error is bounded by width*step**2/12
     times max(abs((1/lambda)'')); relative error is below 4.6e-10 here.
-    Cubic interpolation is more accurate. Order 4 integrates each polynomial
+    Order 4 integrates each polynomial
     segment exactly; 1e-9 relative covers interpolation. Twenty-four relative roundings
     cover conversion to photons, interpolation, quadrature weights and a
     pairwise reduction over 4000 intervals of four Gauss nodes.
@@ -290,7 +287,7 @@ def test_flat_fnu_quadrature_anchor(method):
         wavelengths_nm=jnp.linspace(500.0, 600.0, 4001),
         times_d=jnp.array([0.0]),
         flux_density_jy=jnp.full((4001, 1), fnu),
-        interpolation_method=method,
+        held="linear",
     )
     anchor = fnu * 1e-26 / (6.62607015e-34 * 550e-9) * 1e-9
     tol = float(roundoff(1.0, n_ops=24, dtype=star.flux_density_jy.dtype))
@@ -310,16 +307,15 @@ def test_flat_fnu_quadrature_anchor(method):
         rtol=1e-9 + float(roundoff(1.0, n_ops=24, dtype=actual.dtype)),
         atol=0,
     )
-    if method == "linear":
-        midpoint = Quadrature.build([Band(500.0, 600.0)], star, order=1)
-        np.testing.assert_allclose(
-            midpoint.integrate(
-                star.photon_flux_density(midpoint.nodes_nm, 0.0, dist_pc=10.0)
-            ),
-            actual,
-            rtol=tol,
-            atol=0,
-        )
+    midpoint = Quadrature.build([Band(500.0, 600.0)], star, order=1)
+    np.testing.assert_allclose(
+        midpoint.integrate(
+            star.photon_flux_density(midpoint.nodes_nm, 0.0, dist_pc=10.0)
+        ),
+        actual,
+        rtol=tol,
+        atol=0,
+    )
 
 
 def test_photon_jax_and_stellar_gradient(blackbody_star):
@@ -358,6 +354,7 @@ def _every_star(index, flux_scale=1.0):
             times_d=jnp.array([0.0]),
             flux_density_jy=jnp.array([[1.0], [2.0], [3.0]]),
             flux_scale=flux_scale,
+            held="linear",
         ),
     )[index]()
 
@@ -399,9 +396,8 @@ def test_flux_scale_is_checked_finite_not_positive(index):
             _every_star(index, value)
 
 
-@pytest.mark.parametrize("method", ["linear", "cubic"])
 @pytest.mark.parametrize("n_epochs", [1, 3])
-def test_star_table_is_the_live_leaf_and_the_interpolant_is_derived(method, n_epochs):
+def test_star_table_is_the_live_leaf_and_the_interpolant_is_derived(n_epochs):
     """Fails if the photon table is dead beside a stored interpolant.
 
     The render must equal the interpolant built directly from the table (the
@@ -418,15 +414,17 @@ def test_star_table_is_the_live_leaf_and_the_interpolant_is_derived(method, n_ep
         wavelengths_nm=wavelengths,
         times_d=times,
         flux_density_jy=jy,
-        interpolation_method=method,
+        held="linear",
     )
     wave = jnp.array([450.0, 560.0, 700.0])
     time = jnp.array([10.0, 40.0, 80.0])
     table = jy_to_photons_per_nm_per_m2(jy, wavelengths[:, None])
     if n_epochs == 1:
-        direct = interpax.Interpolator1D(wavelengths, table[:, 0], method=method)(wave)
+        direct = interpax.Interpolator1D(wavelengths, table[:, 0], method="linear")(
+            wave
+        )
     else:
-        direct = interpax.Interpolator2D(wavelengths, times, table, method=method)(
+        direct = interpax.Interpolator2D(wavelengths, times, table, method="linear")(
             wave, time
         )
     actual = star.photon_flux_density(wave, time, dist_pc=10.0)
@@ -487,13 +485,13 @@ def test_integer_tables_interpolate_in_floating_point(source):
     """
     knots, values = [500.4, 502.4], jnp.array([1, 3], dtype=jnp.int32)
     table = (
-        PrecomputedZodi(knots, values)
+        PrecomputedZodi(knots, values, held="linear")
         if source == "zodi"
         else Star(
             wavelengths_nm=knots,
             times_d=[0.0],
             flux_density_jy=values[:, None],
-            interpolation_method="linear",
+            held="linear",
         )
     )
     read = table.spectral_interpolant()

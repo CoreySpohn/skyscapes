@@ -217,10 +217,16 @@ def test_tabulated_light():
         wavelengths_nm=knots,
         times_d=jnp.zeros(1),
         flux_density_jy=values[:, None],
-        interpolation_method="linear",
+        held="linear",
     )
     disk = AYOExozodi(inner_radius_AU=0.1)
-    base = place(orbit([True], 0.8), 120.0, -20.0, disk, PrecomputedZodi(knots, values))
+    base = place(
+        orbit([True], 0.8),
+        120.0,
+        -20.0,
+        disk,
+        PrecomputedZodi(knots, values, held="linear"),
+    )
     sky = eqx.tree_at(lambda s: s.star, base, star)
     rule = BandRule.from_band(RULE.band, order=2, breaks_nm=(520.0, 550.0, 580.0))
     grid = PixelGrid.regular((1, 1), 0.04, "arcsec")
