@@ -13,11 +13,11 @@ from hwoutils.epoch import Epoch
 from hwoutils.testing import ulps
 from optixstuff import Pointing
 from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule
+from optixstuff.light import BandRule, Lattice
 from optixstuff.spectral import Band
 
 from skyscapes.disk import AYOExozodi
-from skyscapes.light import background, cell_flux, place, sources
+from skyscapes.light import background, lattice_flux, place, sources
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.population import HostStars
 from skyscapes.scene import FlatStar, LeinertZodi, Planet, PrecomputedZodi, Scene, Star
@@ -28,6 +28,14 @@ process = population_tests.process
 pytestmark = pytest.mark.float64_only(reason="window photometry and orbit derivatives")
 RULE = BandRule.from_band(Band(495.0, 605.0), order=2)
 PERIOD = 21.0
+
+
+def small_lattice():
+    """A few points, with room for light within 0.03 arcsec of the star."""
+    grid = PixelGrid.regular((18, 18), 0.02, "arcsec")
+    return Lattice(grid, 12.5, half=8)
+
+
 AXIS = (GM_SUN_AU3_PER_D2 * (PERIOD / (2 * np.pi)) ** 2) ** (1 / 3)
 
 
@@ -164,12 +172,12 @@ def test_dust_and_pointing(process):
         )
 
     batch = eqx.filter_jit(draw)(jax.random.key(0))
-    cells = PixelGrid.regular((2, 2), 0.055, "arcsec")
+    lattice = small_lattice()
 
     def light(scene):
         return (
             sources(scene, RULE, 0.0, 0.0),
-            cell_flux(scene, RULE, 0.0, cells, Pointing(45.0)),
+            lattice_flux(scene, RULE, 0.0, lattice, Pointing(45.0)),
             background(scene, RULE, 0.0),
             background(scene, RULE, 90 * d2s),
         )
@@ -177,19 +185,20 @@ def test_dust_and_pointing(process):
     points, disk, first, last = eqx.filter_jit(jax.vmap(jax.vmap(light)))(batch)
     np.testing.assert_array_equal(points.present[..., 1:], batch.valid)
     assert np.unique(batch.valid.sum(-1)).size > 1
-    assert np.all(disk > 0) and np.all(np.isfinite(first + last))
+    # A point of a lattice may hold less than none; all of them hold the disk.
+    assert np.all(disk.sum((-2, -1)) > 0) and np.all(np.isfinite(first + last))
 
     # Hosts have different drawn inclinations. Compare each at its own angles.
     def unit(scene):
         unscaled = eqx.tree_at(lambda s: s.disk, scene, dust)
-        return cell_flux(unscaled, RULE, 0.0, cells, Pointing(45.0))
+        return lattice_flux(unscaled, RULE, 0.0, lattice, Pointing(45.0))
 
     reference = eqx.filter_jit(jax.vmap(jax.vmap(unit)))(batch)
     np.testing.assert_allclose(disk[:, 0], reference[:, 0], rtol=1e-11)
     np.testing.assert_allclose(disk[:, 1], 3 * reference[:, 1], rtol=1e-11)
     assert np.all(first[:, 0] != first[:, 1]) and np.all(first != last)
     single = jax.tree.map(lambda x: x[0, 1], batch)
-    direct = cell_flux(single, RULE, 0.0, cells, Pointing(45.0))
+    direct = lattice_flux(single, RULE, 0.0, lattice, Pointing(45.0))
     np.testing.assert_allclose(direct, disk[0, 1], rtol=float(ulps(256, 1.0)))
     np.testing.assert_allclose(
         last[0, 1],
@@ -223,12 +232,12 @@ def test_tabulated_light():
     base = place(orbit([True], 0.8), 120.0, -20.0, disk, PrecomputedZodi(knots, values))
     sky = eqx.tree_at(lambda s: s.star, base, star)
     rule = BandRule.from_band(RULE.band, order=2, breaks_nm=(520.0, 550.0, 580.0))
-    grid = PixelGrid.regular((1, 1), 0.04, "arcsec")
+    lattice = small_lattice()
 
     def read(scene, rule):
         return (
             sources(scene, rule, 0.0, 0.0).flux,
-            cell_flux(scene, rule, 0.0, grid, Pointing(0.0))[:, 0, 0],
+            lattice_flux(scene, rule, 0.0, lattice, Pointing(0.0)).sum((1, 2)),
             background(scene, rule, 0.0),
         )
 

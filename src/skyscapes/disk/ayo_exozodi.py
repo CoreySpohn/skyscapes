@@ -10,10 +10,39 @@ from hwoutils.conversions import arcsec_to_au, au_to_arcsec
 from hwoutils.leaves import as_float_leaf, is_concrete, optional
 from hwoutils.precision import like
 from jaxtyping import Array
+from numpy.polynomial.legendre import leggauss
 from zodi.exozodi import MAG_1ZODI_V_ARCSEC2, exozodi_flux_ratio_v
 
 from .._dtype import _working_dtype
+from ._los import safe_sqrt
 from .base import AbstractDisk
+
+
+def _edge(x, y, dx, dy, radius):
+    """Outside the hole, div(log(r/R) * (x, y) / r^2) = 1/r^2.
+
+    Inside the hole the field is zero. In coordinates along
+    the edge the integral is h log(r/R) du / r^2, h the signed distance to
+    its line. Integrate from the circle crossing to each endpoint. A sinh
+    substitution resolves close approaches even on very large cells.
+    """
+    length = jnp.hypot(dx, dy)
+    h = (x * dy - y * dx) / length
+    along = (x * dx + y * dy) / length
+    scale = jnp.maximum(jnp.abs(h), radius)
+    crossing = safe_sqrt(radius**2 - h**2)
+    lower = jnp.arcsinh(crossing / scale)
+    points, weights = leggauss(24)
+
+    def primitive(endpoint):
+        upper = jnp.arcsinh(jnp.abs(endpoint) / scale)
+        width = jnp.maximum(upper - lower, 0)
+        t = lower[..., None] + width[..., None] * jnp.asarray((points + 1) / 2)
+        r2 = h[..., None] ** 2 + (scale[..., None] * jnp.sinh(t)) ** 2
+        value = jnp.log(r2 / radius**2) * jnp.cosh(t) / r2
+        return jnp.sign(endpoint) * width * (value @ jnp.asarray(weights / 4))
+
+    return h * scale * (primitive(along + length) - primitive(along))
 
 
 class AYOExozodi(AbstractDisk):
@@ -96,6 +125,60 @@ class AYOExozodi(AbstractDisk):
             mag_1zodi=like(self.surface_brightness_mag_arcsec2, wave),
         )
         return host * (like(dist_pc, wave) / 10.0) ** 2 * ratio / arcsec2rad**2
+
+    def light_on_lattice(
+        self,
+        wavelength_nm,
+        time_d,
+        lattice,
+        cells,
+        pointing,
+        *,
+        star,
+        dist_pc,
+        inclination_deg,
+        position_angle_deg,
+    ) -> Array:
+        """Integrate the disk over each cell exactly, and put it on the lattice.
+
+        The sharp edge is what one sample in a cell would miss. The mean over a cell of
+        width p differs from the value in its middle by p**2 / 24 times the curvature,
+        which the second difference of the neighboring cells takes off. See
+        :meth:`AbstractDisk.light_on_lattice` for the arguments.
+        """
+        wide = self._integrate(
+            wavelength_nm, time_d, cells.padded(1), pointing, star, dist_pc
+        )
+        here = wide[:, 1:-1, 1:-1]
+        beside = wide[:, 1:-1, 2:] + wide[:, 1:-1, :-2]
+        beside = beside + wide[:, 2:, 1:-1] + wide[:, :-2, 1:-1]
+        return lattice.deposit_cells(here - (beside - 4 * here) / 24, cells)
+
+    def _integrate(self, wavelength_nm, time_d, cells, pointing, star, dist_pc):
+        """Return the light of each cell in photons/s/m^2/nm, shape (Q, ny, nx).
+
+        The cells are in the detector frame, from the optical axis, and share their
+        boundaries, so each is integrated once.
+        """
+        radius = self._edge_arcsec(star, dist_pc)
+        radius = eqx.error_if(
+            radius,
+            ~jnp.isfinite(radius) | (radius <= 0),
+            "AYO inverse-square disk needs a positive inner radius or stellar limb",
+        )
+        ny, nx = cells.shape
+        row, col = jnp.indices((ny + 1, nx + 1))
+        x, y = cells.pixel_to_unit(col - 0.5, row - 0.5)
+        aim = pointing.offset_xy_arcsec
+        if aim is not None:
+            x, y = x - aim[0], y - aim[1]
+        (a, b), (c, d) = cells.basis
+        horizontal = _edge(x[:, :-1], y[:, :-1], a, c, radius)
+        vertical = _edge(x[:-1], y[:-1], b, d, radius)
+        total = jnp.diff(vertical, axis=1) - jnp.diff(horizontal, axis=0)
+        area = jnp.sign(a * d - b * c) * total * arcsec2rad**2
+        spectrum = self._coefficient(wavelength_nm, time_d, star, dist_pc)
+        return self.flux_scale * spectrum[:, None, None] * area
 
     def spectral_breaks_nm(self) -> np.ndarray:
         """The analytic law has no wavelength breaks of its own.

@@ -1,5 +1,6 @@
 """Light at the telescope before throughput or band weights."""
 
+import math
 from dataclasses import replace
 
 import equinox as eqx
@@ -12,14 +13,17 @@ from jax import Array
 from numpy.polynomial.legendre import leggauss
 from optixstuff.exposure import Pointing
 from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule
+from optixstuff.light import BandRule, Lattice
 from optixstuff.spectral import Quadrature, Resolution
 
 from ._tables import is_table
-from .disk._cells import integrate_disk
 from .geometry import planet_geometry
 from .scene import Scene
 from .scene.star import _NodeStar
+
+_CELLS_PER_WAVE = 8
+"""Cells per shortest wave of the lattice, so 0.125 lambda/D: how finely a disk is
+integrated before it is put on a lattice."""
 
 
 class Sources(eqx.Module):
@@ -131,18 +135,19 @@ def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
     )
 
 
-def cell_flux(
-    scene: Scene, rule: BandRule, time_s, cells: PixelGrid, pointing: Pointing
+def lattice_flux(
+    scene: Scene, rule: BandRule, time_s, lattice: Lattice, pointing: Pointing
 ) -> Array:
-    """Integrate disk photons/s/m^2/nm on detector cells, shape (Q, ny, nx).
+    """Return the disk's photons/s/m^2/nm on the points of a lattice, (Q, ny, nx).
 
-    The cells are in the detector frame, from the optical axis. The pointing
-    puts the star on them: its roll is the angle of +y from north through
-    east, with east to the left at zero roll, and its offset is where the star
-    lands. For large surveys map with lax.map and reduce each cube in the body.
+    The lattice is that of an optic, ``optics.lattice(grid)``, and the result is what
+    ``optics.apply`` takes, before the band weights. The light comes from the room of
+    the lattice, the square that its optic images. A disk without a closed form is
+    read once in the middle of each cell of 0.125 lambda/D. The pointing puts the
+    star on the axes of the lattice: its roll is the angle of +y of the detector from
+    north through east, with east to the left at zero roll, and its offset is where the
+    star lands. For large surveys map with lax.map and reduce each cube in the body.
     """
-    if cells.unit != "arcsec" or cells.orientation is not None:
-        raise ValueError("Use a detector grid in arcsec without a sky orientation")
     if pointing.roll_stop_deg is not None:
         raise ValueError("The roll changes: take the pointing at one instant")
     star = scene.star
@@ -150,7 +155,9 @@ def cell_flux(
     bands = scene.calibration_bands() if tables else ()
     times = (time_s, pointing.roll_deg)
     quad, resolution = _resolve(scene, rule, times, tables, bands)
-    time_d = time_s / d2s
+    disk, time_d = scene.disk, time_s / d2s
+    if disk is None:
+        return jnp.zeros((rule.nodes_nm.size, *lattice.grid.shape))
     if tables:
         values = star._node_flux_density(
             quad, resolution, time_d, dist_pc=scene.dist_pc
@@ -163,7 +170,42 @@ def cell_flux(
             scene._calibration(resolution, bands, scene.dist_pc),
             bands,
         )
-    return integrate_disk(scene, rule.nodes_nm, time_d, cells, pointing, star)
+        # A node star has no knots: calibrate once against the scene's full star.
+        disk = disk.calibrated_against(
+            star=star, weight_star=scene.star, dist_pc=scene.dist_pc
+        )
+    return disk.light_on_lattice(
+        rule.nodes_nm,
+        time_d,
+        lattice,
+        _cells_in_room(lattice),
+        pointing,
+        star=star,
+        dist_pc=scene.dist_pc,
+        inclination_deg=scene.midplane_inc_deg,
+        position_angle_deg=scene.midplane_position_angle_deg,
+    )
+
+
+def _cells_in_room(lattice: Lattice) -> PixelGrid:
+    """Return the square cells that tile the room of a lattice, on the same axes."""
+    basis = np.asarray(lattice.grid.basis)
+    steps = np.hypot(*basis)
+    width = 2 * lattice.room_arcsec
+    count = math.ceil(width * lattice.cutoff * _CELLS_PER_WAVE * (1 - 1e-12))
+    pitch = width / count
+    # The room is about the middle of the points, which may miss the optical axis.
+    middle = (np.array(lattice.grid.shape[::-1]) - 1) / 2
+    off = middle - [lattice.grid.center_x, lattice.grid.center_y]
+    center_x, center_y = (count - 1) / 2 - off * steps / pitch
+    basis = basis / steps * pitch
+    return PixelGrid(
+        (count, count),
+        float(center_x),
+        float(center_y),
+        tuple(tuple(float(v) for v in row) for row in basis),
+        "arcsec",
+    )
 
 
 def background(scene: Scene, rule: BandRule, time_s) -> Array:

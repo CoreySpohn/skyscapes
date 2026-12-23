@@ -8,10 +8,15 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array
-from optixstuff.grids import Image, Measure, PixelGrid
+from optixstuff.exposure import Pointing
+from optixstuff.grids import Image, Measure, PixelGrid, SkyOrientation
+from optixstuff.light import Lattice
 
 from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
+
+_POINTS_AT_A_TIME = 4096
+"""About how many sky positions a disk is read at together, to bound the memory."""
 
 
 def check_sky_grid(grid):
@@ -233,6 +238,63 @@ class AbstractDisk(eqx.Module):
             inclination_deg=inclination_deg,
             position_angle_deg=position_angle_deg,
         )
+
+    def light_on_lattice(
+        self,
+        wavelength_nm,
+        time_d,
+        lattice: Lattice,
+        cells: PixelGrid,
+        pointing: Pointing,
+        *,
+        star,
+        dist_pc,
+        inclination_deg,
+        position_angle_deg,
+    ) -> Array:
+        """Put this disk's light on the points of a lattice, as an optic takes it.
+
+        The disk is read once in the middle of each cell and counts as a point there.
+        Over something smooth the sum of such samples has almost no error. A disk with
+        an edge sharper than 0.1 lambda/D needs finer cells or its own integral, and
+        overrides this.
+
+        Args:
+            wavelength_nm: Wavelengths [nm], shape (Q,).
+            time_d: Scalar time in days from the scene epoch.
+            lattice: Points of the optic, in arcsec from the optical axis.
+            cells: Cells on the axes of the points, all inside the room of the lattice.
+            pointing: Where the star lands, and the roll at this instant.
+            star: Host star.
+            dist_pc: Distance of the system from the observer [pc].
+            inclination_deg: Disk midplane inclination [deg].
+            position_angle_deg: Disk major-axis position angle [deg].
+
+        Returns:
+            Photons/s/m^2/nm on each point, shape (Q, *lattice.grid.shape).
+        """
+        x, y = cells.coordinates()
+        if pointing.offset_xy_arcsec is not None:
+            aim = pointing.offset_xy_arcsec
+            x, y = x - aim[0], y - aim[1]
+        east, north = SkyOrientation(pointing.roll_deg).detector_to_sky(x, y)
+
+        @jax.checkpoint
+        def row(at):
+            return self.photon_radiance_at(
+                wavelength_nm,
+                time_d,
+                *at,
+                star=star,
+                dist_pc=dist_pc,
+                inclination_deg=inclination_deg,
+                position_angle_deg=position_angle_deg,
+            )
+
+        together = max(1, _POINTS_AT_A_TIME // cells.shape[1])
+        radiance = jax.lax.map(row, (east, north), batch_size=together)
+        light = jnp.moveaxis(radiance, 0, -2) * cells.cell_area("sr")
+        return lattice.deposit_cells(light, cells)
 
     @abstractmethod
     def _photon_radiance_at(
