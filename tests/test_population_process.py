@@ -986,9 +986,7 @@ def test_mark_density_equals_orbit_law(process):
     2.04 Earth masses, where the relation bends. The slope that ends there leaves an
     error of h**2/24 over the width of the scatter, 0.17 or more: below 6e-4.
     """
-    from orbix.system.laws import OrbitLaw
-
-    from skyscapes.population import mass_to_radius, radius_to_mass
+    from skyscapes.population import OrbitLaw, mass_to_radius, radius_to_mass
 
     step = np.log(10 / float(mass_to_radius(2.04))) / 42
     radius = 10 * np.exp(step * (np.arange(-60, 50) + 0.5))

@@ -15,6 +15,8 @@ Public API:
   Kipping (2017).
 - :func:`kipping_eccentricity`, :func:`rayleigh_eccentricity` -- eccentricity
   distributions (`priorities` records) for ``PopulationConfig.eccentricity``.
+- :class:`OrbitLaw`, :class:`AbstractOrbitLaw` -- the density of whole orbits, for a
+  draw and a fit, with :class:`IsotropicInclination` for the orientation.
 - :func:`earth_like` -- the exoEarth-candidate box of ``get_earth_like_planet_indices``.
 """
 
@@ -29,11 +31,16 @@ from ._tables import (
     mass_to_radius,
     radius_to_mass,
 )
+from .orbit_law import AbstractOrbitLaw, OrbitLaw
+from .orientation import IsotropicInclination
 
 __all__ = [
+    "AbstractOrbitLaw",
     "HostStars",
+    "IsotropicInclination",
     "OccurrencePopulation",
     "OccurrenceTable",
+    "OrbitLaw",
     "PlanetTypes",
     "PopulationConfig",
     "earth_like",
