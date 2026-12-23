@@ -171,6 +171,41 @@ The same four nodes now reproduce the fine-grid integral to the relative differe
 set by the fine grid's own accuracy. The planet's band flux comes out of the same call, and it is the
 star's node-effective flux times the planet's contrast.
 
+## The same band behind a filter
+
+A camera does not see the band but what its filter and its detector pass, and such a
+curve has structure too. Reading it at the four nodes brings back the first problem. So
+an instrument hands the sky a `Passband`, its wavelengths together with its curve, and
+the functions of `skyscapes.light` put the curve inside the integral above. The weight
+$w_k$ becomes the integral of the curve $T$ times $\ell_k$:
+
+$$\bar\phi_k = \frac{\int T(\lambda)\, \phi(\lambda)\, \ell_k(\lambda)\, d\lambda}
+{\int T(\lambda)\, \ell_k(\lambda)\, d\lambda} .$$
+
+```{code-cell} ipython3
+from optixstuff.light import BandRule, Passband
+from optixstuff.spectral import Transmission
+
+from skyscapes.light import sources as light_of
+
+filter_nm = np.linspace(500.0, 600.0, 41)
+passes = Transmission(filter_nm, 0.8 * np.sin(np.pi * (filter_nm - 500.0) / 100.0) ** 2)
+seen = Passband(BandRule.from_band(Band(500.0, 600.0)), passes, filter_nm)
+
+flux = light_of(scene, seen, 0.0, 0.0).flux[0]  # one value per node
+through = float(seen.weights_nm @ (seen.response * flux))
+
+fine_nm = np.linspace(500.0, 600.0, 400_001)
+spectrum = np.asarray(star.photon_flux_density(jnp.asarray(fine_nm), 0.0, dist_pc=10.0))
+whole = np.trapezoid(spectrum * np.asarray(passes(fine_nm)), fine_nm)
+at_nodes = np.asarray(star.photon_flux_density(jnp.asarray(seen.nodes_nm), 0.0, dist_pc=10.0))
+print(f"through the passband: {through / whole - 1:+.1e} of the light is missing")
+print(f"star and filter read at the nodes: {float(seen.weights_nm @ (at_nodes * passes(seen.nodes_nm))) / whole - 1:+.1e}")
+```
+
+A prepared exposure of `coronagraphoto` makes it: `sources(scene, ready.passband, ...)`.
+The dust and the zodiacal light are read the same way.
+
 ## Reference: how a scene reduces its tables
 
 The rest of the page is for readers who extend the sources or build operators by hand.

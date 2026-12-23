@@ -220,6 +220,18 @@ class ParametricDisk(AbstractDisk):
     ):
         """Unit-level integral times spectrum, shape ``wave.shape + sky_shape``."""
         wave = jnp.asarray(wavelength_nm)
+        integral = self._gray_integral(
+            wave, east_AU, north_AU, inclination_deg, position_angle_deg
+        )
+        if self.spectrum is None:
+            return integral
+        color = self.spectrum(wave)
+        return integral * color.reshape(wave.shape + (1,) * (integral.ndim - wave.ndim))
+
+    def _gray_integral(
+        self, wave, east_AU, north_AU, inclination_deg, position_angle_deg
+    ):
+        """Unit-level integral of a disk without a spectrum of its own."""
         sky_shape = jnp.broadcast_shapes(jnp.shape(east_AU), jnp.shape(north_AU))
         phase_wave = wave.reshape(wave.shape + (1,) * (1 + len(sky_shape)))
 
@@ -240,9 +252,6 @@ class ParametricDisk(AbstractDisk):
             height_bounds=self.vertical.height_bounds,
             n_nodes=self.n_los_nodes,
         )
-        if self.spectrum is not None:
-            colour = self.spectrum(wave).reshape(wave.shape + (1,) * len(sky_shape))
-            integral = integral * colour
         return jnp.broadcast_to(integral, wave.shape + sky_shape)
 
     def _face_on_reference_integral(self, wavelength_nm, radius_AU):
@@ -278,12 +287,48 @@ class ParametricDisk(AbstractDisk):
             dtype=jnp.result_type(jnp.asarray(wavelength_nm), self.flux_scale),
         )
         level = density_level(self.amplitude, self, star=star, dist_pc=dist_pc)
-        integral = self._scattered_integral(
+        integral = self._gray_integral(
             wave, east_AU, north_AU, inclination_deg, position_angle_deg
         )
-        flux = star.photon_flux_density(wave, time_d, dist_pc=dist_pc)
+        flux = self._scattered_flux(wave, time_d, star, dist_pc)
         flux = flux.reshape(wave.shape + (1,) * east.ndim)
         return level * (dist_pc * pc2AU) ** 2 * flux * integral
+
+    def _scattered_flux(self, wave, time_d, star, dist_pc):
+        """Return the star's flux times the spectrum of the dust, as one product."""
+        if self.spectrum is None:
+            return star.photon_flux_density(wave, time_d, dist_pc=dist_pc)
+        return star.photon_flux_density_times(
+            self.spectrum,
+            wave,
+            time_d,
+            dist_pc=dist_pc,
+            breaks_nm=self.spectrum.spectral_breaks_nm(),
+        )
+
+    def light_on_lattice(
+        self, wavelength_nm, time_d, lattice, cells, pointing, **scene
+    ) -> Array:
+        """Put this disk's light on the points, with its spectrum taken up once.
+
+        The rows of cells share the product of star and dust. See
+        :meth:`AbstractDisk.light_on_lattice` for the arguments.
+        """
+        disk = self
+        if self.spectrum is not None:
+            star, dist_pc = scene["star"], scene["dist_pc"]
+            disk = self.calibrated_against(star=star, weight_star=None, dist_pc=dist_pc)
+            disk = replace(disk, spectrum=None)
+            scene["star"] = star.tinted(
+                self.spectrum,
+                jnp.asarray(wavelength_nm),
+                time_d,
+                dist_pc=dist_pc,
+                breaks_nm=self.spectrum.spectral_breaks_nm(),
+            )
+        return super(ParametricDisk, disk).light_on_lattice(
+            wavelength_nm, time_d, lattice, cells, pointing, **scene
+        )
 
 
 def thin_disk_scattering_cosine_range(inclination_deg):

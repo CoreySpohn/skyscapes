@@ -1,4 +1,12 @@
-"""Light at the telescope before throughput or band weights."""
+"""Light at the telescope, as the images of one band need it.
+
+Images are drawn at a few wavelengths, and spectra have lines. Every function here takes
+a :class:`~optixstuff.light.Passband` and returns values at its nodes that stand for the
+whole band: the sum over the nodes of value, response, weight and image is the integral
+of spectrum, filter and image. The passband of an instrument is ``ready.passband`` of a
+prepared exposure. A plain :class:`~optixstuff.light.BandRule` stands for an ideal
+filter, and one that belongs to an instrument is refused.
+"""
 
 import math
 from dataclasses import replace
@@ -13,13 +21,13 @@ from jax import Array
 from numpy.polynomial.legendre import leggauss
 from optixstuff.exposure import Pointing
 from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule, Lattice
+from optixstuff.light import BandRule, Lattice, Passband, as_passband
 from optixstuff.spectral import Quadrature, Resolution
 
 from ._tables import is_table
 from .geometry import planet_geometry
 from .scene import Scene
-from .scene.star import _NodeStar
+from .scene.star import _NodeStar, _times
 
 _CELLS_PER_WAVE = 8
 """Cells per shortest wave of the lattice, so 0.125 lambda/D: how finely a disk is
@@ -65,31 +73,51 @@ def place(system: Scene, ra_deg, dec_deg, disk, local_zodi) -> Scene:
     )
 
 
-def _resolve(scene, rule, times_s, tables, calibration=()):
-    """Build the one-band view and reuse cached knot operators on the host."""
-    if not isinstance(rule, BandRule):
-        raise TypeError("Supply a BandRule with nodes and weights in nm")
-    require_float64("Scene light", scene, rule, times_s)
+def _resolve(scene, passband, times_s, tables=(), calibration=()):
+    """Return a passband, its quadrature, and the operators that bring tables to it."""
+    passband = as_passband(passband)
+    require_float64("Scene light", scene, passband, times_s)
     if scene.requires_observer:
         raise ValueError("Field sources and galaxies need an observer")
     if scene.batch_shape or any(jnp.ndim(t) for t in times_s):
         raise ValueError("Map over systems or times")
-    nodes, weights, band = rule.nodes_nm, rule.weights_nm, rule.band
     if not tables:
-        return Quadrature((band,), nodes[None], weights[None]), Resolution()
-    if rule.pieces is None:
-        raise ValueError(
-            "A tabulated spectrum needs a full rule with pieces from "
-            "BandRule.from_band. Read the light on the full rule, then use "
-            "coarse = rule.coarse(n) and coarse.condense on the full values."
-        )
+        rows = passband.nodes_nm[None], passband.weights_nm[None]
+        return passband, Quadrature((passband.rule.band,), *rows), Resolution()
     with jax.ensure_compile_time_eval():
-        quad = Quadrature((band,), nodes[None], weights[None], (rule.pieces,))
-        rules = (quad, *(Quadrature.build((b,)) for b in calibration))
-        return quad, Resolution.build(rules, *tables)
+        quadrature = passband.quadrature()
+        rules = (quadrature, *(Quadrature.build((b,)) for b in calibration))
+        resolution = Resolution.build(rules, *tables)
+    if passband.curve is not None:
+        # A band that calibrates a disk is not seen through the instrument.
+        operators = tuple(
+            one.through(passband.curve)
+            if one.layout_digest == quadrature.layout_digest
+            else one
+            for one in resolution.rules
+        )
+        resolution = eqx.tree_at(lambda r: r.rules, resolution, operators)
+    return passband, quadrature, resolution
 
 
-def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
+def _star_at_nodes(scene, passband, quadrature, resolution, times_d):
+    """Return the unscaled light of the star at the nodes, shape (Q, T)."""
+    star, dist_pc = scene.star, scene.dist_pc
+    if is_table(star):
+        return star._node_flux_density(
+            quadrature, resolution, times_d, dist_pc=dist_pc
+        )[0]
+
+    def flux(wavelength_nm):
+        light = star._photon_flux_density(
+            wavelength_nm[..., None], times_d, dist_pc=dist_pc
+        )
+        return jnp.broadcast_to(light, (*wavelength_nm.shape, times_d.size))
+
+    return passband.moments(flux)
+
+
+def sources(scene: Scene, passband: Passband | BandRule, start_s, stop_s) -> Sources:
     """Mean flux and band photon centroid over seconds from the scene epoch.
 
     Five Gauss times share one orbital solve. A dark planet gets the plain
@@ -97,13 +125,25 @@ def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
     to resolve motion blur, whose size follows from ends_arcsec, and keep
     rotation below one sidereal turn per window. Five samples can miss
     faster variations in brightness. The caller chooses shorter windows as
-    needed. Tables need a BandRule.from_band, whose pieces let the host
-    integrate each spectrum against the response polynomial.
-    For a coarse rule, use ``coarse.condense(result.flux, axis=1)`` on the
-    result of this read with the full rule.
+    needed.
+
+    The flux at a node is that of the whole spectrum behind the filter, brought there
+    (:meth:`~optixstuff.light.Passband.moments`), and with any nodes the light of the
+    band is exact. A spectrum with much of its light in one line can be negative at
+    some nodes. The image of such a star is right near it and wrong far out, and
+    ``passband.held_lod`` of its spectrum says from where on.
+
+    Args:
+        scene: The scene, of one system.
+        passband: ``ready.passband`` of an exposure, or a rule for an ideal filter. A
+            table needs one from ``BandRule.from_band``. For a coarse rule, use
+            ``coarse.condense(result.flux, axis=1)`` on the result for the full one.
+        start_s: Start of the window in seconds from the scene epoch.
+        stop_s: End of the window.
     """
     tables = tuple(r.table for r in scene.spectral_reads() if r.path != "local_zodi")
-    quad, resolution = _resolve(scene, rule, (start_s, stop_s), tables)
+    times = start_s, stop_s
+    passband, quadrature, resolution = _resolve(scene, passband, times, tables)
     duration = eqx.error_if(
         jnp.asarray(stop_s - start_s), stop_s < start_s, "Reversed source window"
     )
@@ -111,9 +151,11 @@ def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
     times_s = start_s + duration * jnp.asarray((points + 1) / 2)
     mean = jnp.asarray(weights / 2)
     geometry = planet_geometry(scene, times_s)
-    star, scale, planets = scene._node_star_and_planets(quad, resolution, geometry)
-    flux = planets[0]
-    light = jnp.einsum("q,qkt->kt", rule.weights_nm, flux) * mean
+    star = _star_at_nodes(scene, passband, quadrature, resolution, geometry.time_d)
+    star = scene.star.flux_scale * star
+    flux = scene._node_planets(quadrature, resolution, geometry, star[None])[0]
+    counted = passband.weights_nm * passband.response
+    light = jnp.einsum("q,qkt->kt", counted, flux) * mean
     total = light.sum(axis=-1, keepdims=True)
     fraction = jnp.where(total == 0, mean, light / jnp.where(total == 0, 1, total))
     center = jnp.einsum("kta,kt->ka", geometry.offset_arcsec, fraction)
@@ -128,7 +170,7 @@ def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
         jnp.concatenate(
             (diameter[None], jnp.zeros_like(scene.valid, dtype=diameter.dtype))
         ),
-        jnp.vstack((scale * (star[0] @ mean), (flux @ mean).T)),
+        jnp.vstack((star @ mean, (flux @ mean).T)),
         jnp.concatenate(
             (jnp.zeros((1, 2, 2)), jnp.where(scene.valid[:, None, None], ends, 0))
         ),
@@ -137,7 +179,7 @@ def sources(scene: Scene, rule: BandRule, start_s, stop_s) -> Sources:
 
 def lattice_flux(
     scene: Scene,
-    rule: BandRule,
+    passband: Passband | BandRule,
     time_s,
     lattice: Lattice,
     pointing: Pointing,
@@ -154,37 +196,18 @@ def lattice_flux(
     star lands. ``magnification`` s is for points that are drawn for a telescope 1/s as
     wide: a point at an angle u holds the sky's light at u/s, and a cell of the lattice
     covers 1/s^2 of its solid angle. None is 1. For large surveys map with lax.map and
-    reduce each cube in the body.
+    reduce each cube in the body. ``passband`` is as for :func:`sources`.
     """
     if pointing.roll_stop_deg is not None:
         raise ValueError("The roll changes: take the pointing at one instant")
-    star = scene.star
-    tables = (star,) if scene.disk is not None and is_table(star) else ()
-    bands = scene.calibration_bands() if tables else ()
-    times = (time_s, pointing.roll_deg)
-    quad, resolution = _resolve(scene, rule, times, tables, bands)
-    disk, time_d = scene.disk, time_s / d2s
-    if disk is None:
-        return jnp.zeros((rule.nodes_nm.size, *lattice.grid.shape))
-    if tables:
-        values = star._node_flux_density(
-            quad, resolution, time_d, dist_pc=scene.dist_pc
-        )
-        star = _NodeStar(
-            values[0, :, 0],
-            star.angular_diameter_arcsec(scene.dist_pc),
-            getattr(star, "luminosity_Lsun", None),
-            star.flux_scale,
-            scene._calibration(resolution, bands, scene.dist_pc),
-            bands,
-        )
-        # A node star has no knots: calibrate once against the scene's full star.
-        disk = disk.calibrated_against(
-            star=star, weight_star=scene.star, dist_pc=scene.dist_pc
-        )
+    times = time_s, pointing.roll_deg
+    if scene.disk is None:
+        passband, *_ = _resolve(scene, passband, times)
+        return jnp.zeros((passband.nodes_nm.size, *lattice.grid.shape))
+    passband, disk, star = _lit_disk(scene, passband, times)
     return disk.light_on_lattice(
-        rule.nodes_nm,
-        time_d,
+        passband.nodes_nm,
+        time_s / d2s,
         lattice,
         _cells_in_room(lattice),
         pointing,
@@ -194,6 +217,73 @@ def lattice_flux(
         position_angle_deg=scene.midplane_position_angle_deg,
         magnification=magnification,
     )
+
+
+def disk_radiance(
+    scene: Scene, passband: Passband | BandRule, time_s, offset_arcsec
+) -> Array:
+    """Return the disk's photons/s/m^2/nm/sr toward one place at the nodes, (Q,).
+
+    It is the light that :func:`lattice_flux` puts on a lattice, before a telescope.
+
+    Args:
+        scene: The scene, of one system.
+        passband: As for :func:`sources`.
+        time_s: Time in seconds from the scene epoch.
+        offset_arcsec: Place (east, north) of the star, shape (2,).
+    """
+    if scene.disk is None:
+        passband, *_ = _resolve(scene, passband, (time_s,))
+        return jnp.zeros(passband.nodes_nm.shape)
+    passband, disk, star = _lit_disk(scene, passband, (time_s,))
+    return disk.photon_radiance_at(
+        passband.nodes_nm,
+        time_s / d2s,
+        *offset_arcsec,
+        star=star,
+        dist_pc=scene.dist_pc,
+        inclination_deg=scene.midplane_inc_deg,
+        position_angle_deg=scene.midplane_position_angle_deg,
+    )
+
+
+def _lit_disk(scene, passband, times_s):
+    """Return the passband, the calibrated disk, and the star as the disk scatters it.
+
+    The star holds its light at the nodes. A disk with a color of its own asks it for
+    the product of the two, which is integrated as one spectrum.
+    """
+    star, dist_pc, time_d = scene.star, scene.dist_pc, times_s[0] / d2s
+    tables = (star,) if is_table(star) else ()
+    bands = scene.calibration_bands()
+    passband, quadrature, resolution = _resolve(
+        scene, passband, times_s, tables, bands if tables else ()
+    )
+
+    def product(share, breaks_nm, degree):
+        def light(wavelength_nm):
+            flux = star._photon_flux_density(wavelength_nm, time_d, dist_pc=dist_pc)
+            return _times(share(wavelength_nm), flux)
+
+        breaks_nm = np.append(breaks_nm, star.spectral_breaks_nm())
+        rough = tables and degree is not None
+        degree = degree + star.spectral_degree if rough else None
+        return passband.moments(light, breaks_nm, degree)
+
+    time_d = jnp.asarray(time_d)
+    values = _star_at_nodes(scene, passband, quadrature, resolution, time_d[None])
+    lit = _NodeStar(
+        values[:, 0],
+        star.angular_diameter_arcsec(dist_pc),
+        getattr(star, "luminosity_Lsun", None),
+        star.flux_scale,
+        scene._calibration(resolution, bands, dist_pc),
+        bands,
+        product,
+    )
+    # A star at nodes has no knots: calibrate once against the scene's full star.
+    disk = scene.disk.calibrated_against(star=lit, weight_star=star, dist_pc=dist_pc)
+    return passband, disk, lit
 
 
 def _cells_in_room(lattice: Lattice) -> PixelGrid:
@@ -217,11 +307,19 @@ def _cells_in_room(lattice: Lattice) -> PixelGrid:
     )
 
 
-def background(scene: Scene, rule: BandRule, time_s) -> Array:
-    """Local zodiacal radiance (Q,) in photons/s/m^2/nm/sr at the given date."""
+def background(scene: Scene, passband: Passband | BandRule, time_s) -> Array:
+    """Return the local zodiacal radiance at the nodes at the given date, shape (Q,).
+
+    In photons/s/m^2/nm/sr, for the whole spectrum behind the filter. ``passband`` is as
+    for :func:`sources`.
+    """
+    passband, *_ = _resolve(scene, passband, (time_s,))
     zodi = scene.local_zodi
-    tables = (zodi,) if is_table(zodi) else ()
-    quad, resolution = _resolve(scene, rule, (time_s,), tables)
     if zodi is None:
-        return jnp.zeros_like(rule.nodes_nm)
-    return zodi.node_radiance(quad, resolution, scene.sky_frame, time_s / d2s)[0]
+        return jnp.zeros(passband.nodes_nm.shape)
+    table = is_table(zodi)
+    return passband.moments(
+        lambda nm: zodi.photon_radiance(nm, scene.sky_frame, time_s / d2s),
+        zodi.knots if table else zodi.spectral_breaks_nm(),
+        zodi.spectral_degree if table else None,
+    )
