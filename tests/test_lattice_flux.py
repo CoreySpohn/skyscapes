@@ -271,3 +271,27 @@ def test_compiled_augereau():
     np.testing.assert_allclose(
         eqx.filter_jit(read)(angle), plain, rtol=0, atol=1e-11 * plain.max()
     )
+
+
+@pytest.mark.medium(reason="two disks on two lattices")
+@pytest.mark.parametrize("kind", ["ayo", "picture"])
+def test_a_magnified_lattice_is_one_of_finer_points(kind):
+    """Fails if a lattice for a telescope 1/s as wide reads the sky at the wrong angle.
+
+    Points drawn at u hold the sky's light at u/s and cells cover 1/s^2 of the sky, so
+    the light is that on a lattice s times as fine, with the pointing on the sky.
+    """
+    if kind == "ayo":
+        disk = AYOExozodi(2.0, inner_radius_AU=0.1)
+    else:
+        grid, cube = picture(0.6 * 0.5 / CUTOFF)
+        disk = ExovistaDisk(grid, [450.0, 650.0], cube)
+    sky, size = scene(disk), 1.4
+    pointing = Pointing(30.0, jnp.asarray([0.004, -0.003]))
+    drawn = lattice_of()
+    fine = PixelGrid((48, 48), 23.5, 23.5, ((PITCH / size, 0), (0, PITCH / size)),
+                     "arcsec")  # fmt: skip
+    fine = Lattice(fine, CUTOFF * size, half=8)
+    got = lattice_flux(sky, RULE, 0.0, drawn, pointing, size)
+    want = lattice_flux(sky, RULE, 0.0, fine, pointing)
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-10 * float(want.max()))
