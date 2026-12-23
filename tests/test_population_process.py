@@ -1092,19 +1092,22 @@ def test_draws_follow_the_orbit_law(process):
     The mean of the law's log density over draws from the population is, per
     dex dey dln(a), the sum over separation cells of w ln(w / width), less the
     entropy of the uniform eccentricity on [0.1, 0.4] (ln 0.3 with its sign),
-    less the mean of ln(e) and ln(2 pi). Four standard errors of 1536 draws.
+    less the mean of ln(e) and ln(2 pi). The cells are given unequal rates, 1.5
+    and 0.5. Four standard errors of 4096 draws.
     """
+    rate = jnp.array([[0.9, 0.6], [0.2, 0.3]])
+    process = eqx.tree_at(lambda p: p.occurrence.rate, process, rate)
     # A star of luminosity 2, so that a law that forgot sqrt(L) misses the draws.
     host = jax.tree.map(lambda x: x[2:], _hosts())
     scenes = eqx.filter_jit(process.mark_sample)(
-        jax.random.key(3), 1536, host, dust_free=True
+        jax.random.key(3), 4096, host, dust_free=True
     )
     law = process.orbit_law(host)
-    orbit, *_ = jax.jit(process.mark_read)(scenes)
+    orbit, *_ = eqx.filter_jit(process.mark_read)(scenes)
     values = np.asarray(law.log_prob(orbit))
     assert law.unit_size is None
 
-    weight = np.array([1.0, 1.0]) / 2.0
+    weight = np.array([1.5, 0.5]) / 2.0
     width = np.log(np.array([2.0, 8.0]) / np.array([0.5, 2.0]))
     mean_log_e = (0.4 * np.log(0.4) - 0.1 * np.log(0.1) - 0.3) / 0.3
     known = (
@@ -1127,14 +1130,14 @@ def test_mark_density_less_orbit_law_ignores_the_orbit(process, marks):
     host, scenes = marks
     scenes = jax.tree.map(lambda x: x[:64], scenes)
     law = process.orbit_law(host)
-    orbit, mass, radius, label = jax.jit(process.mark_read)(scenes)
+    orbit, mass, radius, label = eqx.filter_jit(process.mark_read)(scenes)
     other = law.sample(jax.random.key(7), mu_AU3_per_d2=jnp.full(64, 3e-4))
     other = eqx.tree_at(
         lambda o: (o.a_AU, o.n_rad_per_d), other, (orbit.a_AU, orbit.n_rad_per_d)
     )
     build = eqx.filter_jit(process.mark_build)
     moved = build(host, other, mass, radius, label, dust_free=True)
-    read = jax.jit(process.mark_read)(moved)[0]
+    read = eqx.filter_jit(process.mark_read)(moved)[0]
     density = eqx.filter_jit(process.mark_log_density)
     np.testing.assert_allclose(
         density(scenes, host)[:, 0] - law.log_prob(orbit),
