@@ -33,6 +33,8 @@ from .components import (
 )
 from .components.species import _check_species_planet_axis
 
+_DEX = 0.02  # tol: physical, a gravity that is written with three digits
+
 
 def log_gravity_cgs_from_mass_radius(mass_Mearth: Array, radius_Rearth: Array) -> Array:
     """Log10 surface gravity [cm/s^2] from mass and radius in Earth units.
@@ -113,6 +115,8 @@ class Atmosphere(eqx.Module):
             ``"H2"``, ``"He"``), or None.
         log_gravity_cgs: Log10 surface gravity [cm/s^2], shape ``(K,)``, or
             None to take it from the planet's mass and radius in a ``Scene``.
+            A stated one has to agree with a mass that the planet has: gravity is
+            varied through the mass, or beside a planet of unknown mass (NaN).
         surface_temperature_K: Ground temperature [K], shape ``(K,)``, or None
             for the temperature profile at the surface pressure.
         cia_vmr: Volume fractions of collision partners absent from
@@ -157,17 +161,26 @@ class Atmosphere(eqx.Module):
 
         Returns:
             The record with ``log_gravity_cgs`` filled.
+
+        Raises:
+            EquinoxRuntimeError: If a stated gravity is not that of the planet's
+                mass and radius. A planet of unknown mass, or of none, takes any.
         """
-        if self.log_gravity_cgs is not None:
-            return self
         # Idle slots have neither mass nor radius; keep their slopes finite.
         mass = jnp.where(geometry.present, geometry.mass_Msun, 1.0)
         radius = jnp.where(geometry.present, geometry.Rp_Rearth, 1.0)
+        own = log_gravity_cgs_from_mass_radius(mass * (Msun2kg / Mearth2kg), radius)
+        stated = self.log_gravity_cgs
+        if stated is not None:
+            differs = geometry.present & (mass > 0) & (jnp.abs(stated - own) > _DEX)
+            own = eqx.error_if(
+                stated,
+                differs,
+                "the atmosphere states another gravity than the mass and radius of "
+                "its planet give: leave log_gravity_cgs out",
+            )
         return eqx.tree_at(
-            lambda a: a.log_gravity_cgs,
-            self,
-            log_gravity_cgs_from_mass_radius(mass * (Msun2kg / Mearth2kg), radius),
-            is_leaf=lambda x: x is None,
+            lambda a: a.log_gravity_cgs, self, own, is_leaf=lambda x: x is None
         )
 
 
