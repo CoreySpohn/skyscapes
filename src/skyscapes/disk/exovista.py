@@ -117,18 +117,15 @@ class ExovistaDisk(AbstractDisk):
         east, north = jnp.broadcast_arrays(east_arcsec, north_arcsec)
         grid = self.native_grid
         pixels = grid.unit_to_pixel(*grid.orientation.sky_to_detector(east, north))
-        wave, planes = self._contrast_planes(wavelength_nm)
+        wave, planes = self._lit_planes(wavelength_nm, time_d, star, dist_pc)
 
         def at_wavelength(plane):
             return map_coordinates(
                 plane, (pixels.y, pixels.x), order=1, cval=like(0.0, plane)
             )
 
-        contrast = jax.vmap(at_wavelength)(planes)
-        contrast = contrast.reshape(wave.shape + east.shape)
-        flux = star.photon_flux_density(wave, time_d, dist_pc=dist_pc)
-        flux = flux.reshape(wave.shape + (1,) * east.ndim)
-        return contrast * flux / grid.cell_area("sr")
+        flux = jax.vmap(at_wavelength)(planes)
+        return flux.reshape(wave.shape + east.shape) / grid.cell_area("sr")
 
     def light_on_lattice(
         self,
@@ -169,9 +166,8 @@ class ExovistaDisk(AbstractDisk):
                 widest > finest,
                 "the picture has too wide pixels for a telescope of this size",
             )
-        wave, planes = self._contrast_planes(wavelength_nm)
-        flux = star.photon_flux_density(wave, time_d, dist_pc=dist_pc)
-        light = self.flux_scale * planes * flux[:, None, None]
+        wave, planes = self._lit_planes(wavelength_nm, time_d, star, dist_pc)
+        light = self.flux_scale * planes
         # The picture is dark around its edge.
         light = jnp.pad(light, ((0, 0), (2, 2), (2, 2)))
         here = light[:, 1:-1, 1:-1]
@@ -207,11 +203,30 @@ class ExovistaDisk(AbstractDisk):
         dark = jnp.zeros((len(wave), *lattice.grid.shape), light.dtype)
         return jax.lax.scan(add, dark, blocks)[0]
 
-    def _contrast_planes(self, wavelength_nm):
-        """Return the checked wavelengths and the stored pixels at them, (Q, y, x)."""
+    def _lit_planes(self, wavelength_nm, time_d, star, dist_pc):
+        """Return the wavelengths, and the star's light off each stored pixel at them.
+
+        The planes have the shape (Q, y, x). The star is multiplied by the spline
+        between the knots and not by the contrast that it gives at a wavelength.
+        """
         cube = self.contrast_cube
         dtype = jnp.result_type(jnp.asarray(wavelength_nm), cube, self.flux_scale)
-        knots = self.knots.array(dtype)
+        wave = jnp.asarray(wavelength_nm, dtype=dtype)
+        weights = star.photon_flux_density_times(
+            self._spline_weights,
+            wave,
+            time_d,
+            dist_pc=dist_pc,
+            breaks_nm=self.knots.nm,
+            degree=3,
+        )
+        weights = weights.reshape(-1, len(self.knots)).astype(dtype)
+        return wave, jnp.einsum("qm,myx->qyx", weights, cube.astype(dtype))
+
+    def _spline_weights(self, wavelength_nm):
+        """Return the weight of each plane of the cube at checked wavelengths."""
+        wave = checked_wavelength(wavelength_nm, self.knots, "ExovistaDisk")
+        knots = self.knots.array(wave.dtype)
         operator = like(_cached_operator(self.knots), knots)
 
         def at_wavelength(wave):
@@ -222,14 +237,12 @@ class ExovistaDisk(AbstractDisk):
             )
             segment = jax.lax.dynamic_slice_in_dim(knots, index, 2)
             rows = operator[index]
-            # The spline weights are shared by every pixel. Combine the
-            # knot planes once before the linear spatial interpolation.
+            # The spline weights are shared by every pixel. The planes are combined
+            # once, before the linear spatial interpolation.
             # The wavelength is checked before mapping. Asking PPoly to mask
             # invalid queries here would add a default-precision NaN.
             polynomial = interpax.PPoly.construct_fast(rows[:, None], segment, True)
-            weights = polynomial(wave).reshape(-1)
-            return jnp.einsum("m,myx->yx", weights, cube.astype(dtype))
+            return polynomial(wave).reshape(-1)
 
-        wave = jnp.asarray(wavelength_nm, dtype=dtype)
-        wave = checked_wavelength(wave, self.knots, "ExovistaDisk")
-        return wave, jax.vmap(at_wavelength)(wave.reshape(-1))
+        weights = jax.vmap(at_wavelength)(wave.reshape(-1))
+        return weights.reshape(*wave.shape, -1)

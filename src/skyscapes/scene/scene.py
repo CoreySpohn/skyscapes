@@ -1468,7 +1468,11 @@ class Scene(eqx.Module):
             quadrature, resolution, time_d, dist_pc=self.dynamics.frame.dist_pc
         )
         scale = jnp.asarray(self.star.flux_scale)
-        star = scale * unscaled
+        planets = self._node_planets(quadrature, resolution, geometry, scale * unscaled)
+        return unscaled, scale, planets
+
+    def _node_planets(self, quadrature, resolution, geometry, star):
+        """Node planet flux (W, Q, K, T) under the node star (W, Q, T), with scales."""
         values = []
         for model, arguments, planet_scale in self._planet_groups(geometry):
             value = model.node_photon_flux_density(
@@ -1479,11 +1483,10 @@ class Scene(eqx.Module):
         planets = (
             jnp.concatenate(values, axis=2)
             if values
-            else jnp.zeros((*nodes.shape, 0, jnp.size(time_d)), dtype=star.dtype)
+            else jnp.zeros((*nodes.shape, 0, star.shape[-1]), dtype=star.dtype)
         )
         valid = self.valid[:, None]
-        planets = jnp.where(valid, planets, jnp.zeros_like(planets)) * valid
-        return unscaled, scale, planets
+        return jnp.where(valid, planets, jnp.zeros_like(planets)) * valid
 
     def calibration_bands(self) -> tuple:
         """Return the calibration band of each bolometric-rule disk, on the host.
