@@ -76,6 +76,9 @@ class FieldSources(eqx.Module):
     absolute; the motion relative to the host is computed where it is read
     (``Scene.field_offsets``), never stored.
 
+    A fit frees whole arrays. One star of several is fitted by giving the others a
+    prior as narrow as a fixed number.
+
     The amplitude of a source is ``spectrum.flux_scale``. The spectrum is an
     apparent one (flux at the observer): a tabulated ``Star`` or a ``FlatStar``
     whose array leaves carry the leading ``F`` axis, all on one knot grid. A
@@ -273,6 +276,9 @@ class FieldGalaxies(eqx.Module):
     fit that frees them should bound them (``R_e > 0``, ``q`` in (0, 1] and
     ``n >= 0.5``, where the ``b_n`` expansion holds); a traced value outside
     those bounds gives a wrong or nonfinite profile without an error.
+
+    An optic takes a galaxy from :meth:`light_on_lattice`, of any radius, a point
+    included. The rest of this is about images on a grid of pixels.
 
     A renderer samples the profile at pixel centres. ``Scene.field_galaxy_radiance``
     then scales each galaxy's samples so that their sum is the analytic flux
