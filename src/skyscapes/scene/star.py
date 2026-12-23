@@ -5,9 +5,9 @@ private ``_photon_flux_density`` hook, and the ``flux_scale`` leaf applied in
 it. ``FlatStar`` is a
 flat-spectrum stand-in useful for ETC runs. ``BlackbodyStar`` supplies a
 diluted Planck spectrum.
-``Star`` converts Jansky flux data to photons once and interpolates over
-wavelength alone for a single epoch, or (wavelength, time) for multiple
-epochs, with optional surface metadata.
+``Star`` converts Jansky flux data to photons once and reads them as points of
+a curve or as means over bins, at one epoch or with straight lines between
+several, with optional surface metadata.
 
 Distance is supplied by the system when evaluating physical spectra;
 apparent flux tables and flat spectra retain their measured normalization.
@@ -41,11 +41,9 @@ from optixstuff.spectral import Knots, digest_knots, gauss_legendre_cells
 from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
 from .._sample_time import SampleOrigin
+from .._tables import bin_middles, check_held, read_table
 from .spots import StarSpots
 
-# Digest names of the interpolations a Star offers; a linear interpolant is
-# unique, so every linear table on one grid shares a rule.
-_TABLE_METHODS = {"linear": "linear", "cubic": "interpax-cubic"}
 # Gauss-Legendre points of the band mean a smooth star is calibrated with.
 _CALIBRATION_POINTS = 8
 
@@ -349,6 +347,17 @@ class BlackbodyStar(AbstractStar):
 class Star(AbstractStar):
     """Tabulated stellar flux with optional imported spot records.
 
+    ``held`` says what the flux densities are. ``"linear"``: points of a curve,
+    one at each wavelength, read with a straight line in photon density between
+    two of them. ``"bins"``: each is the mean over wavelength of the flux
+    density F_nu [Jy] over one bin, and the wavelengths are the edges of the
+    bins, one more than the numbers. The star then holds in each bin the
+    constant photon density of that number at the middle of the bin, so the
+    mean over wavelength of its F_nu over the bin is the number given. Its
+    photon count in a bin differs from that of a spectrum with the same mean in
+    Jy by about ``n (width / wavelength)**2 / 12`` where F_nu goes as
+    ``wavelength**n``: 2e-5 for ``n = 4`` at a resolving power of 140.
+
     ``times_d`` stores days from the scene epoch on construction. Shared-epoch
     imports keep knots relative to the first sample, at ``sample_origin.days``
     on the scene clock. A single epoch represents a static spectrum. Spot
@@ -359,13 +368,14 @@ class Star(AbstractStar):
 
     The star is an ``optixstuff.spectral.SpectralTable``: its wavelength grid
     is a static ``Knots`` (float64 host data, never a leaf), ``knot_digest``
-    names that grid and the interpolation, and :meth:`node_flux_density` reads
+    names that grid and ``held``, and :meth:`node_flux_density` reads
     the operator a ``Resolution`` holds for that digest. The knots must be
     concrete; the flux table may be traced. ``eqx.tree_at`` cannot reach the
     knots: build a new star (or ``dataclasses.replace``) for another grid.
 
     Attributes:
-        knots: Static wavelength grid of the table [nm].
+        knots: Static wavelength grid of the table [nm]: points or bin edges.
+        held: ``"linear"`` or ``"bins"``, static.
         flux_scale: Dimensionless factor on the tabulated flux, default one.
         fixed_diameter_arcsec: Apparent stellar diameter [arcsec]; zero is a
             point star.
@@ -383,7 +393,7 @@ class Star(AbstractStar):
     spots: StarSpots | None
     sample_origin: SampleOrigin | None
 
-    _interpolation_method: str = eqx.field(static=True)
+    held: str = eqx.field(static=True)
     _times_d: Array = eqx.field(converter=as_float_leaf)
     _flux_density_phot: Array = eqx.field(converter=as_float_leaf)
     apparent_spectrum: ClassVar[bool] = True
@@ -398,36 +408,32 @@ class Star(AbstractStar):
         fixed_diameter_arcsec: float = 0.0,
         luminosity_Lsun: float = 1.0,
         spots: StarSpots | None = None,
-        interpolation_method: Literal["linear", "cubic"] = "cubic",
+        held: Literal["linear", "bins"] | None = None,
         flux_scale: Array | float = 1.0,
     ):
         """Store the photon table on ``times_d``, days from the scene epoch.
 
-        The photon table is the one stored representation and a live leaf; the
-        interpolant is built from it on each call. Input F_nu [Jy] is converted
+        The photon table is the one stored representation and a live leaf; it is
+        read through ``held`` on each call. Input F_nu [Jy] is converted
         once to photon density before interpolation.
         F_lambda = F_nu * Jy * c / lambda_m**2; dividing by photon energy
         h*c/lambda_m and multiplying by nm2m gives F_nu*Jy/(h*wavelength_nm)
         in ph s^-1 m^-2 nm^-1. The hwoutils conversion supplies the constants.
-        Linear interpolation of photon density avoids overshoot.
 
         Args:
-            wavelengths_nm: Wavelength grid [nm], shape ``(n_wavelengths,)``,
-                concrete: a ``Knots`` or a host array, kept in float64.
+            wavelengths_nm: Wavelength grid [nm], concrete: a ``Knots`` or a
+                host array, kept in float64. The points of the curve, or the
+                edges of the bins.
             times_d: Epochs, days from the scene epoch, shape ``(n_times,)``.
-            flux_density_jy: Flux density F_nu [Jy], shape
-                ``(n_wavelengths, n_times)``.
+            flux_density_jy: Flux density F_nu [Jy], shape ``(n_rows, n_times)``:
+                one row per wavelength, or one per bin.
             fixed_diameter_arcsec: Apparent stellar diameter [arcsec]; zero is
                 a point star.
             luminosity_Lsun: Stellar luminosity [solar luminosities].
             spots: Imported spot history, or None.
-            interpolation_method: ``"linear"`` or ``"cubic"`` interpolation of
-                the photon table.
+            held: ``"linear"`` or ``"bins"``. It must be given.
             flux_scale: Dimensionless factor on the tabulated flux, default one.
         """
-        if interpolation_method not in ("linear", "cubic"):
-            raise ValueError("interpolation_method must be linear or cubic.")
-        self._interpolation_method = interpolation_method
         self.flux_scale = flux_scale
         self.fixed_diameter_arcsec = fixed_diameter_arcsec
         self.luminosity_Lsun = luminosity_Lsun
@@ -439,26 +445,36 @@ class Star(AbstractStar):
             else Knots(wavelengths_nm)
         )
         self._times_d = times_d
+        flux_jy = as_float_leaf(flux_density_jy)
+        check_held(held, len(self.knots), flux_jy.shape[0], "Star")
+        self.held = held
         # Derived under a trace too, so from the converted local.
         self._flux_density_phot = jax.vmap(
             jy_to_photons_per_nm_per_m2, in_axes=(1, None), out_axes=1
-        )(as_float_leaf(flux_density_jy), self.knots.array())
+        )(flux_jy, self._row_wavelengths_nm())
+
+    def _row_wavelengths_nm(self, dtype=None):
+        """Wavelength of each row [nm]: its point, or the middle of its bin."""
+        if self.held == "linear":
+            return self.knots.array(dtype)
+        return jnp.asarray(bin_middles(self.knots.nm), dtype)
 
     @property
     def knot_digest(self) -> str:
-        """Digest of the static knots and the interpolation method."""
-        return digest_knots(self.knots, _TABLE_METHODS[self._interpolation_method])
+        """Digest of the static knots and ``held``."""
+        return digest_knots(self.knots, self.held)
 
     @property
     def flux_density_jy(self) -> Array:
         """Recover the tabulated spectral flux density.
 
         Returns:
-            F_nu [Jy], shape ``(n_wavelengths, n_times)``.
+            F_nu [Jy], shape ``(n_rows, n_times)``: at each point, or the mean
+            over each bin.
         """
         photons = self._flux_density_phot
         return jax.vmap(photons_per_nm_per_m2_to_jy, in_axes=(1, None), out_axes=1)(
-            photons, self.knots.array(photons.dtype)
+            photons, self._row_wavelengths_nm(photons.dtype)
         )
 
     @property
@@ -500,7 +516,6 @@ class Star(AbstractStar):
 
     def _interpolate(self, wavelength_nm, time_d):
         """Read the photon table at times relative to its first-sample origin."""
-        method = self._interpolation_method
         dtype = _working_dtype(
             wavelength_nm,
             time_d,
@@ -508,76 +523,68 @@ class Star(AbstractStar):
             self._times_d,
             self.flux_scale,
         )
-        wavelength_nm = jnp.asarray(wavelength_nm, dtype=dtype)
-        time_d = jnp.asarray(time_d, dtype=dtype)
+        wave, time = jnp.broadcast_arrays(
+            jnp.asarray(wavelength_nm, dtype=dtype), jnp.asarray(time_d, dtype=dtype)
+        )
         values = jnp.asarray(self._flux_density_phot, dtype=dtype)
         knots = self.knots.array(dtype)
-        outside = jnp.asarray(jnp.nan, dtype=dtype)
         if self._times_d.size == 1:
-            # A single-epoch source is a static spectrum, not a degenerate spline.
-            wavelength_nm, _ = jnp.broadcast_arrays(wavelength_nm, time_d)
-            interp = interpax.Interpolator1D(
-                knots, values[:, 0], method=method, extrap=outside
-            )
-            return interp(wavelength_nm.reshape(-1)).reshape(wavelength_nm.shape)
-        wave, time = jnp.broadcast_arrays(wavelength_nm, time_d)
-        interp = interpax.Interpolator2D(
-            knots,
-            jnp.asarray(self._times_d, dtype=dtype),
-            values,
-            method=method,
-            extrap=outside,
-        )
-        return interp(wave.reshape(-1), time.reshape(-1)).reshape(wave.shape)
+            # A single-epoch source is a static spectrum.
+            return read_table(self.held, knots, values[:, 0], wave)
+        times = jnp.asarray(self._times_d, dtype=dtype)
+        return read_table(self.held, knots, values, wave, at=time, at_knots=times)
 
     @property
     def spectral_degree(self) -> int:
-        """Polynomial degree of the photon table between knots: 1 linear, 3 cubic."""
-        return 1 if self._interpolation_method == "linear" else 3
+        """Polynomial degree of the photon table between knots: 1 points, 0 bins."""
+        return 1 if self.held == "linear" else 0
 
     def spectral_interpolant(self):
-        """Return the table's wavelength interpolation as a function of its values.
+        """Return the table's wavelength read as a function of its values.
 
-        The function ``f(values, wavelength_nm)`` interpolates a photon table of
-        shape ``(N,)`` on the star's knots with the star's own method; it is
-        linear in the values, so ``Resolution.build`` composes it into the
+        The function ``f(values, wavelength_nm)`` reads a photon table with one
+        value per knot (the value at the last edge of a bin table is not read);
+        it is linear in the values, so ``Resolution.build`` composes it into the
         operator without restating the scheme.
 
         Returns:
-            The interpolation function, on the host knots.
+            The read function, on the host knots.
         """
         knots = self.spectral_breaks_nm()
-        method = self._interpolation_method
+        held = self.held
 
         def interpolant(values, wavelength_nm):
             dtype = _working_dtype(wavelength_nm, values)
-            wave = jnp.asarray(wavelength_nm, dtype=dtype)
-            interp = interpax.Interpolator1D(
+            return read_table(
+                held,
                 jnp.asarray(knots, dtype=dtype),
                 jnp.asarray(values, dtype=dtype),
-                method=method,
-                extrap=jnp.asarray(jnp.nan, dtype=dtype),
+                jnp.asarray(wavelength_nm, dtype=dtype),
             )
-            return interp(wave.reshape(-1)).reshape(wave.shape)
 
         return interpolant
 
     def _table_at(self, time_d):
-        """Photon table at the query times, shape ``(N, T)``.
+        """Photon table at the query times, one row per knot, shape ``(N, T)``.
 
         Interpolating each column in time first and then in wavelength equals
-        the two-dimensional interpolant: it is a tensor product.
+        the two-dimensional read: it is a tensor product.
         """
         if self._times_d.size == 1:
             column = self._flux_density_phot[:, :1]
-            return jnp.broadcast_to(column, (column.shape[0], time_d.size))
-        interp = interpax.Interpolator1D(
-            jnp.asarray(self._times_d, dtype=time_d.dtype),
-            jnp.asarray(self._flux_density_phot.T, dtype=time_d.dtype),
-            method=self._interpolation_method,
-            extrap=jnp.asarray(jnp.nan, dtype=time_d.dtype),
-        )
-        return interp(time_d).T
+            table = jnp.broadcast_to(column, (column.shape[0], time_d.size))
+        else:
+            interp = interpax.Interpolator1D(
+                jnp.asarray(self._times_d, dtype=time_d.dtype),
+                jnp.asarray(self._flux_density_phot.T, dtype=time_d.dtype),
+                method="linear",
+                extrap=jnp.asarray(jnp.nan, dtype=time_d.dtype),
+            )
+            table = interp(time_d).T
+        if self.held == "bins":
+            # The operator takes one value per knot and never reads the last.
+            table = jnp.concatenate((table, table[-1:]))
+        return table
 
     def calibration_flux_density(self, band, time_d, *, dist_pc: Array) -> Array:
         """Refuse: a band mean of a rough table needs the operator, not a point rule.
@@ -627,9 +634,9 @@ class Star(AbstractStar):
     def spectral_breaks_nm(self) -> np.ndarray:
         """Return table breakpoints [nm] for consumer quadrature.
 
-        Every interpolation method reports the table breakpoints. A linearly
-        interpolated photon table is integrated exactly by a Gauss-Legendre
-        rule split at the knots, even at order one (Davis and Rabinowitz 1984,
+        These are the points, or the edges of the bins. A photon table of either
+        kind is integrated exactly by a Gauss-Legendre rule split at the knots,
+        even at order one (Davis and Rabinowitz 1984,
         Methods of Numerical Integration).
 
         Returns:

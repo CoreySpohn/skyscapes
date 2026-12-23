@@ -35,7 +35,7 @@ star = Star(
     times_d=np.zeros(1),
     # A deliberately wiggly table: its fine structure is what a point read cannot follow.
     flux_density_jy=(1.0 + 0.5 * np.sin(wavelengths_nm))[:, None],
-    interpolation_method="linear",
+    held="linear",
 )
 scene = Scene.from_classical(
     star,
@@ -140,6 +140,7 @@ tabulated = GridPhysicalModel(
     knots=knots,
     phase_angle_deg=jnp.rad2deg(phase_nodes),
     contrast_grid=lambert[0][None, None, :] * jnp.asarray(tilt)[None, :, None],
+    held="linear",
 )
 tilted = Scene.from_classical(
     star,

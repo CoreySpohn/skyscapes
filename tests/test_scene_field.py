@@ -45,6 +45,7 @@ def _planet():
         jnp.array([400.0, 700.0]),
         jnp.array([0.0, 180.0]),
         jnp.full((1, 2, 2), 1e-10),
+        held="linear",
     )
     return Planet(jnp.ones(1), model)
 
@@ -290,7 +291,7 @@ def _tabulated(scale):
         wavelengths_nm=np.array([400.0, 500.0, 600.0, 700.0]),
         times_d=np.zeros(1),
         flux_density_jy=np.array([[1.0], [2.0], [1.5], [0.7]]) * scale,
-        interpolation_method="linear",
+        held="linear",
     )
 
 

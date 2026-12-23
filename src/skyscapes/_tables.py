@@ -1,4 +1,10 @@
-"""Static knots and band-rule lookups for tabulated source spectra.
+"""Reads, static knots and band-rule lookups for tabulated source spectra.
+
+A table says what its numbers are. ``held="linear"``: points of a curve, one at
+each wavelength, with a straight line between two of them. ``held="bins"``:
+means over bins, each a mean over wavelength of the tabulated quantity in the
+unit of the table; the wavelengths are then the edges of the bins, one more than
+the numbers, and the table holds its number across each bin.
 
 A tabulated spectrum holds its knots as a static ``optixstuff.spectral.Knots``
 (immutable float64 host data, hashed by its digest), never as a leaf, so the
@@ -15,6 +21,7 @@ from __future__ import annotations
 import functools
 
 import equinox as eqx
+import interpax
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -38,6 +45,125 @@ between knots. A smooth factor (a Planck spectrum, a phase-free gray albedo) is
 not a polynomial; counting it as a cubic puts enough points on cells as narrow
 as a tabulated grid's for its error to sit at round-off.
 """
+
+
+HELD = (
+    'held="linear" says the numbers are points of a curve, one at each '
+    'wavelength, and held="bins" says they are means over bins, whose '
+    "wavelengths are then the edges, one more than the numbers."
+)
+
+
+def check_held(held, n_wavelengths: int, n_rows: int, source: str) -> None:
+    """Refuse a table that does not say what its numbers are, or does not fit it.
+
+    Args:
+        held: ``"linear"`` or ``"bins"``.
+        n_wavelengths: Number of wavelengths of the table.
+        n_rows: Number of values along its wavelength axis.
+        source: Name of the tabulated model.
+
+    Raises:
+        TypeError: If ``held`` was not given.
+        ValueError: If ``held`` is another word, or the number of rows does not
+            fit it.
+    """
+    if held is None:
+        raise TypeError(f"{source} needs held: {HELD}")
+    if held not in ("linear", "bins"):
+        raise ValueError(f"{source} got held={held!r}: {HELD}")
+    bins = held == "bins"
+    wanted = n_wavelengths - 1 if bins else n_wavelengths
+    if n_rows != wanted:
+        what = "edges of its bins" if bins else "points of its curve"
+        raise ValueError(
+            f'{source} with held="{held}" takes its {n_wavelengths} wavelengths as '
+            f"the {what}, so it needs {wanted} rows along wavelength, not {n_rows}"
+        )
+
+
+def bin_middles(edges_nm) -> np.ndarray:
+    """Middle of each bin [nm], where a mean in Jy is turned into photons."""
+    edges_nm = np.asarray(edges_nm, dtype=np.float64)
+    return (edges_nm[1:] + edges_nm[:-1]) / 2
+
+
+def midpoint_edges(centers_nm) -> np.ndarray:
+    """Edges [nm] of bins centred on a grid, halfway between neighbors.
+
+    The two end edges lie as far outside the end centres as the neighboring edge
+    lies inside them.
+
+    Args:
+        centers_nm: Increasing bin centres [nm], at least two.
+
+    Returns:
+        The edges, one more than the centres.
+    """
+    centers = np.asarray(centers_nm, dtype=np.float64)
+    middle = (centers[1:] + centers[:-1]) / 2
+    return np.concatenate(
+        ([2 * centers[0] - middle[0]], middle, [2 * centers[-1] - middle[-1]])
+    )
+
+
+def _points(wavelength_nm, knots, values):
+    """Straight lines between the points of a 1D table, NaN outside."""
+    outside = jnp.asarray(jnp.nan, dtype=wavelength_nm.dtype)
+    return interpax.interp1d(
+        wavelength_nm.reshape(-1), knots, values, method="linear", extrap=outside
+    ).reshape(wavelength_nm.shape)
+
+
+def read_table(held, knots, values, wavelength_nm, at=None, at_knots=None, points=None):
+    """Read a tabulated spectrum, in the dtypes the caller has set.
+
+    Args:
+        held: ``"linear"`` or ``"bins"``, static.
+        knots: Wavelengths of the table [nm]: the points of a curve, or the
+            edges of its bins.
+        values: One row per point or bin along the first axis, and a second axis
+            over ``at_knots`` when ``at`` is given. Rows of a bin table beyond
+            the last bin are never read.
+        wavelength_nm: Query wavelengths [nm].
+        at: Second coordinate of each query (a time, a phase angle), read with
+            straight lines between ``at_knots``; broadcast with the wavelengths.
+        at_knots: Grid of the second coordinate.
+        points: Another 1D reader of a curve's points,
+            ``f(wavelength_nm, knots, values)``.
+
+    Returns:
+        Values in the shape of the broadcast queries, NaN outside the table.
+    """
+    if at is None:
+        if held == "linear":
+            return (points or _points)(wavelength_nm, knots, values)
+    else:
+        wave, at = jnp.broadcast_arrays(wavelength_nm, at)
+        outside = jnp.asarray(jnp.nan, dtype=wave.dtype)
+        if held == "linear":
+            return interpax.interp2d(
+                wave.reshape(-1),
+                at.reshape(-1),
+                knots,
+                at_knots,
+                values,
+                method="linear",
+                extrap=outside,
+            ).reshape(wave.shape)
+        wavelength_nm = wave
+    bin_of = jnp.searchsorted(knots, wavelength_nm, side="right") - 1
+    inside = (wavelength_nm >= knots[0]) & (wavelength_nm <= knots[-1])
+    # The last edge belongs to the last bin.
+    rows = values[jnp.clip(bin_of, 0, knots.shape[0] - 2)]
+    if at is not None:
+        flat = jax.vmap(
+            lambda row, x: interpax.interp1d(
+                x, at_knots, row, method="linear", extrap=jnp.nan
+            )
+        )(rows.reshape(-1, rows.shape[-1]), at.reshape(-1))
+        rows = flat.reshape(wave.shape)
+    return jnp.where(inside, rows, jnp.nan)
 
 
 def checked_wavelength(wave, knots: Knots, source: str):

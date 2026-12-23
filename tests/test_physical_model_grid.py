@@ -29,6 +29,7 @@ def test_grid_is_abstract_physical_model():
         knots=wl,
         phase_angle_deg=phase_deg,
         contrast_grid=contrast[None, ...],  # (K=1, n_wl, n_phase)
+        held="linear",
     )
     assert isinstance(model, AbstractPhysicalModel)
 
@@ -40,6 +41,7 @@ def test_grid_returns_grid_value_on_nodes():
         knots=wl,
         phase_angle_deg=phase_deg,
         contrast_grid=contrast[None, ...],
+        held="linear",
     )
     # Interior phase in radians: 90 deg = pi/2
     result = model.contrast(
@@ -64,9 +66,7 @@ def test_grid_multiple_planets_independent():
         axis=0,
     )
     model = GridPhysicalModel(
-        knots=wl,
-        phase_angle_deg=phase_deg,
-        contrast_grid=grids,
+        knots=wl, phase_angle_deg=phase_deg, contrast_grid=grids, held="linear"
     )
     result = model.contrast(
         phase_angle_rad=jnp.array([[jnp.pi / 3], [jnp.pi / 3]]),
@@ -93,6 +93,7 @@ def test_grid_handles_x64_query_against_float32_cube():
         knots=wl.astype(jnp.float32),
         phase_angle_deg=phase_deg.astype(jnp.float32),
         contrast_grid=contrast[None, ...].astype(jnp.float32),
+        held="linear",
     )
 
     result = model.contrast(
@@ -117,7 +118,10 @@ def test_grid_refuses_extrapolation():
     its linear value. Values and slopes allow eight roundings.
     """
     model = GridPhysicalModel(
-        [500.0, 600.0], [30.0, 105.0], jnp.array([[[5.0, 3.0], [3.0, 1.0]]])
+        [500.0, 600.0],
+        [30.0, 105.0],
+        jnp.array([[[5.0, 3.0], [3.0, 1.0]]]),
+        held="linear",
     )
 
     def read(wave, phase_deg):
@@ -149,7 +153,10 @@ def test_grid_refuses_extrapolation():
 def test_grid_reads_an_integer_phase():
     """Fails if an integer phase table lookup truncates or refuses its input."""
     model = GridPhysicalModel(
-        [500.0, 600.0], jnp.array([0.0, 90.0, 180.0]), jnp.ones((1, 2, 3))
+        [500.0, 600.0],
+        jnp.array([0.0, 90.0, 180.0]),
+        jnp.ones((1, 2, 3)),
+        held="linear",
     )
     read = (jnp.zeros((1, 1), dtype=jnp.int8), jnp.ones((1, 1)), 550.0, jnp.ones(1))
     for fn in (model.contrast, eqx.filter_jit(model.contrast)):

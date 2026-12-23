@@ -71,7 +71,9 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
     nu_grid: HostGrid = eqx.field(static=True, converter=HostGrid)
     n_nu: int = eqx.field(static=True)
 
-    # The spectrum is linear in wavenumber between grid points.
+    # The spectrum is points on the grid, a straight line in wavenumber between
+    # two of them.
+    held: ClassVar[str] = "linear"
     _knot_method: ClassVar[str] = "linear-in-wavenumber"
 
     @property
