@@ -289,7 +289,7 @@ def test_part_clouded_weighs_cloudy_and_clear(engines, directions, tmp_path):
 
 
 def test_gravity_follows_from_mass_and_radius_unless_stated(engines):
-    """One Earth mass in one Earth radius has Earth's gravity."""
+    """One Earth mass in one Earth radius has Earth's gravity, and no other one."""
     planet = SimpleNamespace(
         present=jnp.array([True]),
         mass_Msun=jnp.array([Mearth2kg / Msun2kg]),
@@ -297,7 +297,15 @@ def test_gravity_follows_from_mass_and_radius_unless_stated(engines):
     )
     earth = np.log10(100.0 * G_si * Mearth2kg / Rearth2m**2)
     stated = _air(log_gravity_cgs=jnp.array([earth]))
-    assert stated.at_geometry(planet) is stated
+    kept = stated.at_geometry(planet).log_gravity_cgs
+    np.testing.assert_array_equal(kept, stated.log_gravity_cgs)
+    heavy = _air(log_gravity_cgs=jnp.array([earth + 0.3]))
+    with pytest.raises(Exception, match="another gravity"):
+        heavy.at_geometry(planet)
+    for mass in (jnp.nan, 0.0):
+        free = SimpleNamespace(**{**vars(planet), "mass_Msun": jnp.array([mass])})
+        kept = heavy.at_geometry(free).log_gravity_cgs
+        np.testing.assert_array_equal(kept, heavy.log_gravity_cgs)
     model = ExoJaxEmissionModel.from_engines(engines[1], _air(log_gravity_cgs=None))
     with pytest.raises(ValueError, match="log_gravity_cgs"):
         model.emergent_flux()
