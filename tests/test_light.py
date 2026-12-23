@@ -658,4 +658,5 @@ def test_a_galaxy_on_a_lattice_gives_the_image_of_its_profile(
     norm = 2 * np.pi * index * np.exp(gammaln(2 * index)) / b ** (2 * index)
     norm = norm * ratio * (radius_lod * lod * arcsec2rad) ** 2 * size**2
     hand = 3.0 * np.exp(-b * r ** (1 / index)) / norm
-    np.testing.assert_allclose(bright[0], hand, rtol=1e-9)
+    # The library's b is that of a series, right to 1e-6.
+    np.testing.assert_allclose(bright[0], hand, rtol=0, atol=2e-6 * hand.max())
