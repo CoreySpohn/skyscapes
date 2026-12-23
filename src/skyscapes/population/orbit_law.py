@@ -93,6 +93,50 @@ class AbstractOrbitLaw(eqx.Module):
         """Unit-cube length per orbit of :meth:`from_unit`, or ``None``."""
         return None
 
+    @property
+    def unit_names(self) -> tuple[str, ...]:
+        """Name of the element that each coordinate of :meth:`from_unit` sets."""
+        raise NotImplementedError(f"{type(self).__name__} has no unit-cube map")
+
+    @property
+    def unit_circles(self) -> tuple[bool, ...]:
+        """Whether each coordinate of :meth:`from_unit` is an angle over a full turn.
+
+        Such a coordinate is periodic: :meth:`from_unit` takes any value of it, and a
+        host that needs one chart may put the seam where it likes.
+        """
+        raise NotImplementedError(f"{type(self).__name__} has no unit-cube map")
+
+    def elements(self, c) -> Array:
+        """Return the elements at unit coordinates ``c``, ``(..., unit_size)``.
+
+        Each element follows its own coordinate alone, in the order of
+        :attr:`unit_names`. An angle is in radians and is not wrapped.
+
+        Args:
+            c: Unit-cube points, shape (..., unit_size).
+
+        Raises:
+            NotImplementedError: The law has no unit-cube map.
+        """
+        raise NotImplementedError(f"{type(self).__name__} has no unit-cube map")
+
+    def to_unit(self, orbit: FrameOrbit) -> Array:
+        """Return unit coordinates at which :meth:`from_unit` gives ``orbit``.
+
+        Args:
+            orbit: Orbits of batch shape B, at the epoch of which the coordinates are
+                taken.
+
+        Returns:
+            Coordinates of shape B + (unit_size,). Those of angles are in [-1, 1],
+            and are taken as any other turn of them.
+
+        Raises:
+            NotImplementedError: The law has no unit-cube map.
+        """
+        raise NotImplementedError(f"{type(self).__name__} has no unit-cube map")
+
     def from_unit(self, c, *, mu_AU3_per_d2, epoch_d=0.0) -> FrameOrbit:
         """Map unit-cube points ``c`` (shape ``(..., unit_size)``) to orbits.
 
@@ -113,26 +157,6 @@ class AbstractOrbitLaw(eqx.Module):
             NotImplementedError: When ``unit_size`` is ``None``.
         """
         raise NotImplementedError(f"{type(self).__name__} has no unit-cube map")
-
-
-def _uniform_quaternion(c) -> Array:
-    """Unit quaternion, uniform on the three-sphere, from ``c`` of shape ``(..., 3)``.
-
-    Shoemake's map: two polar angles and a radius split. It is continuous except where
-    an angle wraps. The normalized Gaussian four-vector of :meth:`OrbitLaw.sample` has
-    the same law, so the two draws agree in distribution.
-    """
-    u1, u2, u3 = c[..., 0], c[..., 1], c[..., 2]
-    lower, upper = jnp.sqrt(1.0 - u1), jnp.sqrt(u1)
-    return jnp.stack(
-        [
-            lower * jnp.sin(two_pi * u2),
-            lower * jnp.cos(two_pi * u2),
-            upper * jnp.sin(two_pi * u3),
-            upper * jnp.cos(two_pi * u3),
-        ],
-        axis=-1,
-    )
 
 
 def _batch_shape(*parts) -> tuple[int, ...]:
@@ -381,22 +405,58 @@ class OrbitLaw(AbstractOrbitLaw):
     def unit_size(self) -> int | None:
         """Six per orbit if both scalar laws have an inverse CDF, else ``None``.
 
-        The six are the eccentricity, the size, the phase and three for the
-        orientation.
+        The six are those of :attr:`unit_names`.
         """
         size = self.a_AU if self.a_AU is not None else self.period_d
         return 6 if self.eccentricity.has_icdf and size.has_icdf else None
 
-    def from_unit(self, c, *, mu_AU3_per_d2, epoch_d=0.0) -> FrameOrbit:
-        """Inverse-CDF draws of ``e`` and the size, then phase and orientation.
+    @property
+    def unit_names(self) -> tuple[str, ...]:
+        """``e``, the size (``a_AU`` or ``period_d``) and four angles."""
+        size = "a_AU" if self.a_AU is not None else "period_d"
+        return ("e", size, "peri_rad", "cos_i", "node_rad", "longitude_rad")
 
-        ``c[..., 0]`` gives the eccentricity, ``c[..., 1]`` the size element,
-        ``c[..., 2]`` the phase (times ``2 pi``) and ``c[..., 3:6]`` the orientation
-        through :func:`_uniform_quaternion`. The pushforward of uniform ``c`` is that of
-        :meth:`sample`.
+    @property
+    def unit_circles(self) -> tuple[bool, ...]:
+        """The periapsis angle, the node and the mean longitude go around."""
+        return (False, False, True, False, True, True)
+
+    def elements(self, c) -> Array:
+        """Return the six elements at unit coordinates ``c``, ``(..., 6)``.
+
+        ``e`` and the size are the quantiles of their laws. ``peri_rad`` is the angle
+        of periapsis from the mean-longitude direction at the epoch, ``cos_i`` the
+        cosine of the inclination, ``node_rad`` the position angle of the node and
+        ``longitude_rad`` the mean longitude at the epoch, counted from the node.
+        Uniform coordinates give an isotropic orientation and a uniform phase.
 
         Args:
-            c: Unit-cube points in (0, 1), shape (..., 6).
+            c: Unit-cube points, shape (..., 6). Angles may lie outside [0, 1].
+
+        Returns:
+            The elements in the order of :attr:`unit_names`, angles not wrapped.
+        """
+        if self.unit_size is None:
+            raise NotImplementedError("a scalar law has no inverse CDF")
+        c = jnp.asarray(c)
+        size = self.a_AU if self.a_AU is not None else self.period_d
+        parts = (
+            self.eccentricity.icdf(c[..., 0]),
+            size.icdf(c[..., 1]),
+            two_pi * c[..., 2],
+            2.0 * c[..., 3] - 1.0,
+            two_pi * c[..., 4],
+            two_pi * c[..., 5],
+        )
+        return jnp.stack(jnp.broadcast_arrays(*parts), axis=-1)
+
+    def from_unit(self, c, *, mu_AU3_per_d2, epoch_d=0.0) -> FrameOrbit:
+        """Orbits with the elements of :meth:`elements` at unit coordinates ``c``.
+
+        The pushforward of uniform ``c`` is that of :meth:`sample`.
+
+        Args:
+            c: Unit-cube points, shape (..., 6). Angles may lie outside [0, 1].
             mu_AU3_per_d2: Gravitational parameter in AU^3/day^2, broadcast with the
                 law's parameters.
             epoch_d: Epoch of the returned orbits in days. Defaults to 0.
@@ -404,28 +464,61 @@ class OrbitLaw(AbstractOrbitLaw):
         Returns:
             Orbits with the batch shape of the leading axes of c.
         """
-        if self.unit_size is None:
-            raise NotImplementedError("a scalar law has no inverse CDF")
-        c = jnp.asarray(c)
-        mu = jnp.asarray(
-            mu_AU3_per_d2, dtype=jnp.result_type(*jax.tree.leaves(mu_AU3_per_d2), c)
-        )
-        e = self.eccentricity.icdf(c[..., 0])
+        elements = self.elements(c)
+        e, size, peri, cos_i, node, longitude = jnp.moveaxis(elements, -1, 0)
+        dtype = jnp.result_type(*jax.tree.leaves(mu_AU3_per_d2), elements)
+        mu = jnp.asarray(mu_AU3_per_d2, dtype=dtype)
         if self.a_AU is not None:
-            a = self.a_AU.icdf(c[..., 1])
+            a = size
         else:
-            a = (mu * (self.period_d.icdf(c[..., 1]) / two_pi) ** 2) ** (1.0 / 3.0)
-        phase = two_pi * c[..., 2]
-        quat = _uniform_quaternion(c[..., 3:6])
-        epoch = jnp.asarray(
-            epoch_d, dtype=jnp.result_type(*jax.tree.leaves(epoch_d), c)
+            a = (mu * (size / two_pi) ** 2) ** (1.0 / 3.0)
+        # The sine has no slope at a face-on orbit, where its derivative is infinite.
+        square = 1.0 - cos_i**2
+        face_on = square <= 0
+        safe = jnp.where(face_on, jnp.ones_like(square), square)
+        sin_i = jnp.where(face_on, jnp.zeros_like(square), jnp.sqrt(safe))
+        # The mean anomaly at the epoch is minus the periapsis angle, and the
+        # argument of periapsis is what is left of the longitude.
+        argument = longitude + peri
+        return FrameOrbit.from_classical_trig(
+            a_AU=a,
+            e=e,
+            cos_i=cos_i,
+            sin_i=sin_i,
+            cos_W=jnp.cos(node),
+            sin_W=jnp.sin(node),
+            cos_w=jnp.cos(argument),
+            sin_w=jnp.sin(argument),
+            cos_M0=jnp.cos(peri),
+            sin_M0=-jnp.sin(peri),
+            mu_AU3_per_d2=mu,
+            epoch_d=jnp.asarray(
+                epoch_d, dtype=jnp.result_type(*jax.tree.leaves(epoch_d), elements)
+            ),
         )
-        e, phase, a, mu, epoch = jnp.broadcast_arrays(e, phase, a, mu, epoch)
-        return FrameOrbit(
-            a,
-            mean_motion(a, mu),
-            e * jnp.cos(phase),
-            e * jnp.sin(phase),
-            jnp.broadcast_to(quat, (*a.shape, 4)),
-            epoch,
+
+    def to_unit(self, orbit: FrameOrbit) -> Array:
+        """Return unit coordinates at which :meth:`from_unit` gives ``orbit``.
+
+        Of a circular or a face-on orbit only a sum of angles is defined, and one of
+        the splits is returned.
+
+        Args:
+            orbit: Orbits of batch shape B.
+
+        Returns:
+            Coordinates of shape B + (6,), those of angles not wrapped.
+        """
+        classical = orbit.to_classical()
+        size = self.a_AU if self.a_AU is not None else self.period_d
+        value = classical["a_AU"] if self.a_AU is not None else orbit.period_d
+        argument, anomaly = classical["w_rad"], classical["M0_rad"]
+        parts = (
+            self.eccentricity.cdf(classical["e"]),
+            size.cdf(value),
+            -anomaly / two_pi,
+            0.5 * (jnp.cos(classical["i_rad"]) + 1.0),
+            classical["W_rad"] / two_pi,
+            (argument + anomaly) / two_pi,
         )
+        return jnp.stack(jnp.broadcast_arrays(*parts), axis=-1)
