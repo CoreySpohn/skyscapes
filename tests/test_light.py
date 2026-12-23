@@ -15,6 +15,7 @@ from optixstuff import Pointing
 from optixstuff.grids import PixelGrid, SkyOrientation
 from optixstuff.light import BandRule, Lattice, Passband
 from optixstuff.spectral import Band
+from orbix.observatory import PrecomputedObserver
 from orbix.testing import FixedObserver
 from scipy.special import gammainc
 
@@ -512,6 +513,57 @@ def test_a_star_behind_the_target_has_a_row_of_its_own():
         np.testing.assert_allclose(got, getattr(before, name), rtol=1e-14)
     with pytest.raises(TypeError, match="observer"):
         sources(scene, RULE, start_s, stop_s)
+    days, there = jnp.arange(5.0), jnp.ones((5, 3))
+    short = PrecomputedObserver(days, there, epoch=scene.epoch)
+    scene.background_track(jnp.array([1.0, 3.0]), short)
+    with pytest.raises(ValueError, match="outside the observer's trajectory"):
+        scene.background_track(jnp.array([1.0, 9.0]), short)
+
+
+def test_each_star_behind_the_target_has_values_of_its_own():
+    """Fails if a value of one star reaches another one, or if an empty slot shines.
+
+    The derivative of every row with each value of the three slots: the place of a star
+    follows its own offset one to one, and its light its own scale. No star follows a
+    value of another one, and the empty third slot follows nothing: those are exact
+    zeros.
+    """
+    alone = orbit([True], 0.5)
+    names = ("ra_deg", "dec_deg", "pm_east_mas_per_yr", "pm_north_mas_per_yr")
+    frame = replace(alone.sky_frame, **dict.fromkeys(names, 0.0))
+    field = FieldSources.from_sources(
+        east_arcsec=[0.05, -0.1],
+        north_arcsec=[-0.02, 0.03],
+        spectra=[FlatStar(3.0), FlatStar(5.0)],
+        capacity=3,
+    )
+
+    def rows(east, north, scale):
+        stars = eqx.tree_at(
+            lambda f: (f.east_arcsec, f.north_arcsec, f.spectrum.flux_scale),
+            field,
+            (east, north, scale),
+        )
+        scene = eqx.tree_at(
+            lambda s: (s.dynamics.frame, s.field_sources),
+            alone,
+            (frame, stars),
+            is_leaf=lambda x: x is None,
+        )
+        seen = sources(scene, RULE, 0.0, 100.0, SUN)
+        return seen.offset_arcsec[2:], seen.flux[2:, 0]
+
+    values = field.east_arcsec, field.north_arcsec, field.spectrum.flux_scale
+    place, light = jax.jacfwd(rows, argnums=(0, 1, 2))(*values)
+    real = np.diag([1.0, 1.0, 0.0])
+    np.testing.assert_allclose(place[0][:, 0], real, rtol=1e-14)
+    np.testing.assert_allclose(place[1][:, 1], real, rtol=1e-14)
+    np.testing.assert_allclose(light[2], np.diag([3.0, 5.0, 0.0]), rtol=1e-14)
+    for slope in (*place, *light):
+        slope = np.asarray(slope).reshape(3, -1, 3)
+        for row in range(3):
+            others = [value for value in range(3) if value != row]
+            assert not slope[row][:, others].any() and not slope[2].any()
 
 
 @vv.case("galaxy-surface-brightness", "code-verification")

@@ -1157,8 +1157,20 @@ class Scene(eqx.Module):
 
         Raises:
             TypeError: If ``observer`` is not an ``AbstractObserver``.
-            ValueError: If the star has no proper motion or no place on the sky.
+            ValueError: If the star has no proper motion or no place on the sky, or if
+                the observer's trajectory does not hold a date. Traced dates cannot be
+                checked, and give NaN there.
         """
+        track = self._background_track(
+            time_d, observer, pm_mas_per_yr, parallax_mas, ephemeris
+        )
+        if is_concrete((observer, time_d)):
+            what = "the track of a source behind the star"
+            observer.require_covers(self.epoch, time_d, what)
+        return track
+
+    def _background_track(self, time_d, observer, pm_mas_per_yr, parallax_mas, eph):
+        """Return the track, NaN at a date that the observer's trajectory lacks."""
         frame = self.sky_frame
         if frame.pm_east_mas_per_yr is None:
             raise ValueError(
@@ -1177,18 +1189,14 @@ class Scene(eqx.Module):
         pm = jnp.asarray(pm_mas_per_yr)[..., None, :] - host
         parallax = jnp.asarray(parallax_mas)[..., None, None] - frame.parallax_mas
         moved = pm * days_to_years(time)[:, None] + parallax * factor_AU
-        return mas_to_arcsec(moved) - self.star_reflex(time, ephemeris=ephemeris).T
+        return mas_to_arcsec(moved) - self.star_reflex(time, ephemeris=eph).T
 
     def _field_tracks(self, field, time_d, observer, ephemeris=None) -> Array:
         """Offsets ``(F, T, 2)`` of any stacked group with the field leaves."""
         pm = jnp.stack((field.pm_east_mas_per_yr, field.pm_north_mas_per_yr), axis=-1)
         at = jnp.stack((field.east_arcsec, field.north_arcsec), axis=-1)
-        return at[:, None] + self.background_track(
-            time_d,
-            observer,
-            pm_mas_per_yr=pm,
-            parallax_mas=field.parallax_mas,
-            ephemeris=ephemeris,
+        return at[:, None] + self._background_track(
+            time_d, observer, pm, field.parallax_mas, ephemeris
         )
 
     @_batch_method
