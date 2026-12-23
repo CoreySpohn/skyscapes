@@ -11,6 +11,8 @@ import numpy as np
 from hwoutils.constants import arcsec2rad
 from hwoutils.leaves import as_float_leaf, is_traced
 from jaxtyping import Array
+from numpy.polynomial.legendre import leggauss
+from optixstuff.grids import SkyOrientation
 
 from .star import AbstractStar
 
@@ -224,6 +226,22 @@ def sersic_b(n):
         + 131.0 / (1148175.0 * n**3)
         - 2194697.0 / (30690717750.0 * n**4)
     )
+
+
+def _sersic(x, index, radius_arcsec, axis_ratio):
+    """Profile of unit light per arcsec^2 at elliptical radii ``x`` over ``R_e``."""
+    b = sersic_b(index)
+    log_density = (
+        -jnp.log(2 * jnp.pi * index * radius_arcsec**2 * axis_ratio)
+        + 2 * index * jnp.log(b)
+        - jax.scipy.special.gammaln(2 * index)
+        - b * x ** (1.0 / index)
+    )
+    return jnp.exp(log_density)
+
+
+_CORE_CELLS = 4.0  # tol: algorithm, radius of the core of a galaxy that is integrated
+_CORE_RINGS, _CORE_ANGLES = 12, 16  # tol: algorithm, points in that core
 
 
 class FieldGalaxies(eqx.Module):
@@ -464,20 +482,98 @@ class FieldGalaxies(eqx.Module):
         minor = -d_east * jnp.cos(angle) + d_north * jnp.sin(angle)
         radius = lift(self.half_light_radius_arcsec)
         ratio = lift(self.axis_ratio)
-        index = lift(self.sersic_index)
-        b = sersic_b(index)
         # The elliptical radius over R_e; the floor keeps the gradient finite
         # at a centre pixel, where r^(1/n) has an infinite slope for n > 1.
         r2 = (major**2 + (minor / ratio) ** 2) / radius**2
         x = jnp.sqrt(jnp.maximum(r2, jnp.finfo(r2.dtype).tiny))
-        log_density = (
-            -jnp.log(2 * jnp.pi * index * radius**2 * ratio)
-            + 2 * index * jnp.log(b)
-            - jax.scipy.special.gammaln(2 * index)
-            - b * x ** (1.0 / index)
-        )
-        density = jnp.exp(log_density) / arcsec2rad**2
+        density = _sersic(x, lift(self.sersic_index), radius, ratio) / arcsec2rad**2
         return jnp.where(lift(self.valid), density, 0.0)
+
+    def light_on_lattice(
+        self, flux, centers_arcsec, lattice, cells, pointing, magnification=None
+    ) -> Array:
+        """Put the light of the galaxies on the points of a lattice.
+
+        A profile is read once in the middle of each cell, as a disk is. Its core is
+        too steep for that: inside an ellipse of about four cells the cells hold a
+        smooth bowl with the value and the slope of the profile at the edge, and what
+        the profile has above the bowl is integrated on rings and put where it is. With
+        cells of 0.125 lambda/D the image is right to 1e-4 of its peak, for an index of
+        1 to 4, an axis ratio of 0.2 to 1 and a radius of 0.25 lambda/D or more. The
+        total is not forced: light beyond the cells is left out, and nothing stands in
+        for it.
+
+        Args:
+            flux: Photons/s/m^2/nm of each galaxy at each wavelength, shape (G, Q).
+            centers_arcsec: Centers (east, north) of the star, shape (G, 2).
+            lattice: Points of the optic, in arcsec from the optical axis.
+            cells: Cells on the axes of the points, all inside the room of the lattice.
+            pointing: Where the star lands, and the roll at this instant.
+            magnification: As in ``AbstractDisk.light_on_lattice``.
+
+        Returns:
+            Photons/s/m^2/nm on each point, shape (Q, *lattice.grid.shape).
+        """
+        size = 1.0 if magnification is None else magnification
+        x, y = (axis / size for axis in cells.coordinates())
+        if pointing.offset_xy_arcsec is not None:
+            aim = pointing.offset_xy_arcsec
+            x, y = x - aim[0], y - aim[1]
+        east, north = SkyOrientation(pointing.roll_deg).detector_to_sky(x, y)
+        area = cells.pixel_area / size**2
+        # Nodes in the fourth root of the radius: there a cusp is close to a polynomial.
+        nodes, weights = leggauss(_CORE_RINGS)
+        nodes, weights = (nodes + 1) / 2, weights / 2
+        turn = 2 * np.pi * (np.arange(_CORE_ANGLES) + 0.5) / _CORE_ANGLES
+
+        def add(total, galaxy):
+            """Add one galaxy."""
+            shape, (center_east, center_north), light, valid = galaxy
+            radius, index, ratio, angle_deg = shape
+            along = jnp.sin(jnp.deg2rad(angle_deg)), jnp.cos(jnp.deg2rad(angle_deg))
+            d_east, d_north = east - center_east, north - center_north
+            major = d_east * along[0] + d_north * along[1]
+            minor = -d_east * along[1] + d_north * along[0]
+            squared = (major**2 + (minor / ratio) ** 2) / radius**2
+
+            edge = _CORE_CELLS * jnp.sqrt(area / ratio) / radius
+            at_edge = _sersic(edge, index, radius, ratio)
+            slope = -sersic_b(index) / index * edge ** (1 / index) / (2 * edge**2)
+
+            def bowl(square):
+                return at_edge * (1 + slope * (square - edge**2))
+
+            outside = squared > edge**2
+            far = jnp.sqrt(jnp.where(outside, squared, edge**2))
+            density = _sersic(far, index, radius, ratio)
+            density = jnp.where(outside, density, bowl(squared))
+            onto = lattice.deposit_cells(density * area, cells)
+
+            ring = edge * nodes**4
+            above = _sersic(ring, index, radius, ratio) - bowl(ring**2)
+            above = above * weights * 4 * edge * nodes**3 * ring * radius**2 * ratio
+            above = above * 2 * np.pi / _CORE_ANGLES
+            u = radius * ring[:, None] * jnp.cos(turn)
+            v = radius * ratio * ring[:, None] * jnp.sin(turn)
+            places = pointing.detector_offsets_arcsec(
+                center_east + u * along[0] - v * along[1],
+                center_north + u * along[1] + v * along[0],
+                parity=-1,
+            )
+            places = size * jnp.stack([jnp.ravel(place) for place in places], axis=-1)
+            core, _ = lattice.deposit(jnp.repeat(above, _CORE_ANGLES), places)
+            onto = jnp.where(valid, onto + core, 0.0)
+            return total + light[:, None, None] * onto, None
+
+        shapes = (
+            self.half_light_radius_arcsec,
+            self.sersic_index,
+            self.axis_ratio,
+            self.position_angle_deg,
+        )
+        dark = jnp.zeros((jnp.shape(flux)[1], *lattice.grid.shape))
+        galaxies = shapes, jnp.asarray(centers_arcsec), jnp.asarray(flux), self.valid
+        return jax.lax.scan(jax.checkpoint(add), dark, galaxies)[0]
 
     def footprint_fraction(
         self, east_grid, north_grid, centre_east_arcsec, centre_north_arcsec
