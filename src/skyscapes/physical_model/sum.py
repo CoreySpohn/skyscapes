@@ -1,9 +1,9 @@
 """Additive radiative components sharing one planet's geometry and radius."""
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 from optixstuff.spectral import Knots, same_wavelength, spectral_breaks
 
@@ -12,8 +12,17 @@ from ..geometry import Geometry
 from .base import AbstractPhysicalModel
 
 
+def _same_record(one, other) -> bool:
+    """Whether two records are one: the same structure over the same leaves."""
+    leaves, structure = jax.tree.flatten(one)
+    other_leaves, other_structure = jax.tree.flatten(other)
+    return structure == other_structure and all(
+        a is b for a, b in zip(leaves, other_leaves, strict=True)
+    )
+
+
 class SumPhysicalModel(AbstractPhysicalModel):
-    """Sum photon flux from a nonempty tuple of physical models, with weights.
+    """Sum photon flux from a nonempty tuple of physical models.
 
     All components receive the same radius, orbit geometry, epochs and host
     star. Their parameters remain differentiable PyTree leaves. Contrast is
@@ -23,35 +32,83 @@ class SumPhysicalModel(AbstractPhysicalModel):
     is tabulated, the summed flux is integrated as one table on that union;
     otherwise each component keeps its own node form (contrast or flux).
 
-    A weight is the part of the component's light that the planet sends: two
-    reflecting atmospheres with weights ``f`` and ``1 - f`` are a planet with
-    the second cloud deck or ground under a fraction ``1 - f`` of its disk, if
-    the parts are mixed evenly over the disk. Reflected plus thermal light
-    needs no weights.
+    One planet has one atmosphere. Components built from the same
+    ``Atmosphere`` record hand it to the sum, which holds it once, at
+    ``atmosphere``; ``parts`` gives each component with it again. Components
+    built from two records are refused.
 
     Attributes:
-        components: Physical models describing the same ``K`` planets.
-        weights: One weight per component, shape ``(C,)``, or per component and
-            planet, shape ``(C, K)``. None weights every component by one.
+        components: Physical models describing the same ``K`` planets. An
+            ExoJAX model here carries no atmosphere of its own.
+        atmosphere: The record its ExoJAX components read, or None.
     """
 
     components: tuple[AbstractPhysicalModel, ...]
-    weights: Array | None = eqx.field(
-        default=None,
-        converter=lambda w: None if w is None else as_float_leaf(w),
-    )
+    atmosphere: eqx.Module | None
+
+    def __init__(self, components, atmosphere=None):
+        """Move the components' one atmosphere to the sum.
+
+        Args:
+            components: Physical models of the same planets. A sum among them
+                is taken apart into its components.
+            atmosphere: The record the components read, if they do not bring
+                it themselves.
+
+        Raises:
+            ValueError: For no component, or for a second atmosphere.
+        """
+        if not components:
+            raise ValueError("SumPhysicalModel needs at least one component")
+        flat = []
+        for component in components:
+            if isinstance(component, SumPhysicalModel):
+                flat.extend((c, component.atmosphere) for c in component.components)
+            else:
+                flat.append((component, None))
+        held = []
+        for component, shared in flat:
+            own = getattr(component, "atmosphere", None)
+            if own is not None:
+                component = eqx.tree_at(lambda c: c.atmosphere, component, None)
+            elif hasattr(component, "atmosphere"):
+                own = shared
+            if own is not None:
+                if atmosphere is None:
+                    atmosphere = own
+                elif not _same_record(own, atmosphere):
+                    raise ValueError(
+                        "one planet has one atmosphere: build every component "
+                        "from the same Atmosphere record"
+                    )
+            if atmosphere is not None and hasattr(component, "atmosphere"):
+                component._check_atmosphere(atmosphere)
+            held.append(component)
+        self.components = tuple(held)
+        self.atmosphere = atmosphere
+
+    @property
+    def parts(self) -> tuple[AbstractPhysicalModel, ...]:
+        """The components, each with the sum's atmosphere."""
+        return tuple(
+            eqx.tree_at(
+                lambda c: c.atmosphere,
+                component,
+                self.atmosphere,
+                is_leaf=lambda x: x is None,
+            )
+            if self.atmosphere is not None and hasattr(component, "atmosphere")
+            else component
+            for component in self.components
+        )
 
     def at_geometry(self, geometry: Geometry) -> "SumPhysicalModel":
         """Share one geometry among reflected and emitted components."""
         components = tuple(c.at_geometry(geometry) for c in self.components)
-        return SumPhysicalModel(components, self.weights)
-
-    def _weighted(self, values):
-        """Sum the components' ``(..., K, T)`` values with the weights."""
-        if self.weights is None:
-            return sum(values)
-        rows = self.weights.reshape(len(self.components), -1, 1)  # (C, 1 or K, 1)
-        return sum(w * v for w, v in zip(rows, values, strict=True))
+        atmosphere = self.atmosphere
+        if atmosphere is not None:
+            atmosphere = atmosphere.at_geometry(geometry)
+        return SumPhysicalModel(components, atmosphere)
 
     @property
     def _tabulated(self) -> bool:
@@ -111,18 +168,6 @@ class SumPhysicalModel(AbstractPhysicalModel):
             return self.knots.nm
         return spectral_breaks(*self.components)
 
-    def __check_init__(self):
-        """Reject an empty sum or unmatched weights before evaluation."""
-        if not self.components:
-            raise ValueError("SumPhysicalModel needs at least one component")
-        if self.weights is not None:
-            shape = np.shape(self.weights)
-            if not shape or shape[0] != len(self.components) or len(shape) > 2:
-                raise ValueError(
-                    f"weights must have shape (C,) or (C, K) for "
-                    f"C={len(self.components)} components; got {shape}"
-                )
-
     def node_photon_flux_density(
         self,
         quadrature,
@@ -164,9 +209,9 @@ class SumPhysicalModel(AbstractPhysicalModel):
         )
         if self._tabulated:
             return super().node_photon_flux_density(quadrature, resolution, **arguments)
-        return self._weighted(
-            component.node_photon_flux_density(quadrature, resolution, **arguments)
-            for component in self.components
+        return sum(
+            part.node_photon_flux_density(quadrature, resolution, **arguments)
+            for part in self.parts
         )
 
     def _photon_flux_density(
@@ -184,8 +229,8 @@ class SumPhysicalModel(AbstractPhysicalModel):
 
         ``time_d`` is days from the scene epoch.
         """
-        return self._weighted(
-            component._photon_flux_density(
+        return sum(
+            part._photon_flux_density(
                 wavelength_nm,
                 phase_angle_rad=phase_angle_rad,
                 star_planet_distance_AU=star_planet_distance_AU,
@@ -194,7 +239,7 @@ class SumPhysicalModel(AbstractPhysicalModel):
                 star=star,
                 dist_pc=dist_pc,
             )
-            for component in self.components
+            for part in self.parts
         )
 
     def contrast(

@@ -1,8 +1,8 @@
 """ExoJaxPhysicalModel: composition-based reflected-light planet model.
 
-Each piece of physics is a swappable component; each molecule is a
-self-contained :class:`MolecularSpecies` record. To explore different
-atmospheres, swap a component or a species and rebuild.
+The planet is an :class:`~.atmosphere.Atmosphere`, which the thermal model
+reads too. The model itself keeps what belongs to reflected light: opacities,
+scattering, the radiative-transfer engine and the wavenumber grid.
 
 What's currently included:
 
@@ -27,13 +27,12 @@ What's currently included:
 
 Construction patterns:
 
-- **One-shot**: ``ExoJaxPhysicalModel.from_default_setup(...)`` accepts
-  ``log_mmrs`` as a dict mapping molecule name to ``(K,)`` array and
-  builds engines + default components in one call.
+- **One-shot**: ``ExoJaxPhysicalModel.from_default_setup(atmosphere, ...)``
+  builds the engines for the atmosphere's gases and the model in one call.
 - **Build-once, fit-many** (retrieval-friendly): call
   :func:`build_exojax_engines(molecules=...)` once for the heavy
   per-molecule construction (HITRAN downloads + opacity precompute),
-  then assemble many atmospheres per sample.
+  then ``from_engines(engines, atmosphere, ...)`` for each atmosphere.
 
 References:
     Kawahara et al. 2022, ApJS 258, 31 (ExoJAX Paper I)
@@ -42,10 +41,11 @@ References:
 from __future__ import annotations
 
 import hashlib
+import inspect
 import warnings
 from math import ceil, log
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 import equinox as eqx
 import jax
@@ -59,38 +59,23 @@ from hwoutils.conversions import (
 from hwoutils.leaves import HostGrid
 from hwoutils.precision import require_float64
 from jaxtyping import Array
-from optixstuff.spectral import Knots
 
-from ..._repr import indent
-from ..._tables import wavenumber_knots
 from .._layers import Reflection, reflect
-from ..base import AbstractPhysicalModel
 from ..cached import PrecomputedPhysicalModel
 from ..lambertian import project_reflected, project_reflection
+from .atmosphere import AbstractExoJaxModel, Atmosphere, _opacities
 from .components import (
     MOLECULE_RECIPES,
     Absorption,
     AbstractAbsorption,
-    AbstractClouds,
-    AbstractMmrProfile,
     AbstractScattering,
-    AbstractSurface,
-    AbstractTPProfile,
     BulkGasResidual,
-    GrayCloud,
     MolecularSpecies,
-    PowerLawTPProfile,
     PrecomputedAbsorption,
     RayleighScattering,
-    WavelengthDependentSurface,
     build_bulk_prebuilt,
 )
-from .components.species import (
-    _assemble_species,
-    _check_species_planet_axis,
-    _prepare_species,
-    _species_at_planet,
-)
+from .components.species import _prepare_species
 
 # Default molecule set: the five-molecule biosignature set used in
 # most HWO reflected-light studies. Replace via ``molecules=...`` to
@@ -137,15 +122,12 @@ def build_exojax_engines(
     HITRAN line opacity requires float64.
     Each molecule's opacity engine (line-list LSD tables or cross-
     section interpolant) is built once here and reused across many
-    atmosphere instantiations that vary only the per-planet
-    ``log_mmrs``. The retrieval-friendly construction pattern is::
+    models. The retrieval-friendly construction pattern is::
 
         engines = build_exojax_engines(molecules=("H2O", "CO", "O2"))
-
-        def make_atmosphere(per_planet_log_mmrs):
-            return ExoJaxPhysicalModel.from_default_setup(
-                log_mmrs=per_planet_log_mmrs, ..., **engines
-            )
+        model = ExoJaxPhysicalModel.from_engines(
+            engines, atmosphere, directions="column"
+        )
 
     Args:
         molecules: Tuple of molecule names to include. Must all appear
@@ -278,7 +260,7 @@ def _assemble_bulk(
 
 # Bump when the set of from_default_setup kwargs changes meaning in a
 # way that would silently invalidate previously-saved caches.
-_CACHE_KEY_VERSION = 2
+_CACHE_KEY_VERSION = 3
 
 
 def _hash_value(value: Any) -> bytes:
@@ -330,18 +312,16 @@ def _precompute_absorption_model(model: ExoJaxPhysicalModel) -> ExoJaxPhysicalMo
     ``PrecomputedAbsorption``. Single planet only (``K == 1``): the precomputed
     cross-sections are planet-specific.
     """
-    K = model.log_gravity_cgs.shape[0]
-    if K != 1:
+    air = model._atmosphere()
+    if air.planets != 1:
         raise ValueError(
-            f"for_retrieval supports a single planet (K=1); got K={K}. "
+            f"for_retrieval supports a single planet (K=1); got K={air.planets}. "
             "Multi-planet precompute is not yet implemented."
         )
     pressure = model.rt_engine.pressure
-    Tarr = model.tp_profile.compute_Tarr(
-        model.rt_engine, model.tp_profile.T_eq_K[0], model.tp_profile.T_alpha[0]
-    )
+    Tarr = air.tp_profile.compute_Tarr(model.rt_engine, 0)
     xsm = tuple(
-        s.opa.xsmatrix(Tarr, pressure) for s in model.species if s.opa is not None
+        s.opa.xsmatrix(Tarr, pressure) for s in model.opacities if s.opa is not None
     )
     return eqx.tree_at(
         lambda m: m.absorption, model, PrecomputedAbsorption(xsmatrix_per_species=xsm)
@@ -355,7 +335,7 @@ def _first_moment(part):
     return part.moments[1] * part.dtau_scatter
 
 
-class ExoJaxPhysicalModel(AbstractPhysicalModel):
+class ExoJaxPhysicalModel(AbstractExoJaxModel):
     """Composition-based reflected-light planet model of one plane-parallel column.
 
     ``directions`` says how the atmosphere is lit, and has no default.
@@ -393,28 +373,21 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
     Neither treats polarization (for deep clear gas the geometric albedo is 6
     percent higher with it), the round shape of the air near the limb (do not
     trust phase angles beyond 150 degrees), the glint of an ocean, or weather
-    and spots that turn with the planet. A planet with clouds over a part of it
-    is a ``SumPhysicalModel`` of two of these models with weights.
+    and spots that turn with the planet. Clouds over a part of the planet are
+    the atmosphere's ``cloud_cover``.
 
-    Gravity and composition are fittable per-planet PyTree leaves. Each
-    physics component owns its per-planet leaves. The RT engine and spectral
-    grid are shared across planets.
+    What the planet is, and every fittable leaf of it, lives on
+    ``atmosphere``. The RT engine and spectral grid are shared across planets.
 
     Attributes:
-        log_gravity_cgs: Log10 surface gravity [cm/s^2], shape ``(K,)``.
-        species: Tuple of :class:`MolecularSpecies`. Each species owns
-            its own ``log_mmr`` (per-planet, shape ``(K,)``). The
-            number and identity of species is configurable via
+        atmosphere: The planets' :class:`~.atmosphere.Atmosphere`.
+        opacities: One :class:`MolecularSpecies` per gas, built by
             :func:`build_exojax_engines`.
-        bulk: Optional :class:`BulkGasResidual` (implicit residual gas).
-
-        tp_profile: T-P profile component (e.g. ``PowerLawTPProfile``).
+        bulk: Optional :class:`BulkGasResidual`, the data of the atmosphere's
+            bulk gas.
         absorption: Absorption orchestrator (e.g. ``Absorption``).
         scattering: Scattering component (e.g. ``RayleighScattering``,
             ``NullScattering``).
-        clouds: Cloud component (e.g. ``GrayCloud``, ``NoCloud``).
-        surface: Surface component (e.g. ``WavelengthDependentSurface``).
-
         rt_engine: ExoJAX ``ArtReflectPure`` instance.
         nu_grid: Wavenumber grid [cm^-1]: static float64 host data, the exact
             values the opacity engine was built on.
@@ -423,19 +396,11 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
             ``"column"``. Static.
     """
 
-    # Top-level per-planet state
-    log_gravity_cgs: Array
-
-    # Atmospheric composition
-    species: tuple[MolecularSpecies, ...]
+    atmosphere: Atmosphere | None
+    opacities: tuple[MolecularSpecies, ...]
     bulk: BulkGasResidual | None
-
-    # Components
-    tp_profile: AbstractTPProfile
     absorption: AbstractAbsorption
     scattering: AbstractScattering
-    clouds: AbstractClouds
-    surface: AbstractSurface
 
     # Static / shared
     rt_engine: Any = eqx.field(static=True)
@@ -443,14 +408,8 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
     n_nu: int = eqx.field(static=True)
     directions: int | str = eqx.field(static=True)
 
-    # The spectrum is points on the grid, a straight line in wavenumber between
-    # two of them.
-    held: ClassVar[str] = "linear"
-    _knot_method: ClassVar[str] = "linear-in-wavenumber"
-
     def __check_init__(self):
-        """Refuse a species profile leaf whose leading axis is not the planet axis."""
-        _check_species_planet_axis(self)
+        """Refuse a number of directions that is neither a count nor "column"."""
         if self.directions != "column" and (
             not isinstance(self.directions, int) or self.directions < 2
         ):
@@ -458,26 +417,22 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
                 f'directions must be "column" or an int >= 2; got {self.directions!r}'
             )
 
-    @property
-    def knots(self) -> Knots:
-        """Knots [nm]: the native wavenumber grid converted in float64, sorted."""
-        return wavenumber_knots(self.nu_grid)
+    def _check_atmosphere(self, atmosphere: Atmosphere) -> None:
+        """Also require the engines' bulk gas to be the atmosphere's."""
+        super()._check_atmosphere(atmosphere)
+        have = None if self.bulk is None else self.bulk.name
+        if atmosphere.bulk != have:
+            raise ValueError(
+                f"the atmosphere's bulk gas is {atmosphere.bulk!r}, but the "
+                f"model was built for {have!r}"
+            )
 
     @classmethod
     def from_default_setup(
         cls,
+        atmosphere: Atmosphere,
         *,
-        log_mmrs: dict[str, Array],
-        T_eq_K: Array,
-        T_alpha: Array,
-        log_surface_albedo: Array,
-        log_gravity_cgs: Array,
         directions: int | str,
-        log_cloud_pressure_bar: Array | None = None,
-        log_cloud_opt_depth: Array | None = None,
-        surface_albedo_spectrum: Array | None = None,
-        molecules: tuple[str, ...] | None = None,
-        bulk_gas: str | None = "N2",
         low_nm: float = 400.0,
         high_nm: float = 1000.0,
         n_wavenumbers: int | None = None,
@@ -488,30 +443,15 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
         databases_dir: str | None = None,
         crit: float = 0.0,
     ) -> ExoJaxPhysicalModel:
-        """One-shot convenience: build engines + default components in one call.
+        """Build the engines for an atmosphere's gases and the model, in one call.
 
-        Defaults to Earth-like physics: ``PowerLawTPProfile``,
-        ``Absorption``, ``RayleighScattering`` with N2 bulk,
-        ``GrayCloud`` (Earth water clouds), and a flat
-        ``WavelengthDependentSurface``.
+        Absorption and Rayleigh scattering are on; clouds and ground are what
+        the atmosphere says.
 
         Args:
-            log_mmrs: Dict mapping molecule name to per-planet log10
-                mass-mixing ratio, shape ``(K,)`` each. The dict's
-                molecules determine which species are built.
-            T_eq_K: Per-planet equatorial T [K], ``(K,)``.
-            T_alpha: Per-planet T-P power-law exponent, ``(K,)``.
-            log_surface_albedo: Per-planet surface scaling, ``(K,)``.
-            log_gravity_cgs: Per-planet log10 gravity, ``(K,)``.
+            atmosphere: The planets' :class:`~.atmosphere.Atmosphere`.
             directions: How the atmosphere is lit: directions per hemisphere,
                 or ``"column"``. See the class.
-            log_cloud_pressure_bar: Per-planet cloud-deck pressure, ``(K,)``.
-            log_cloud_opt_depth: Per-planet cloud optical depth, ``(K,)``.
-            surface_albedo_spectrum: ``(n_nu,)`` spectral profile.
-                Defaults to flat ones.
-            molecules: Override molecule list (default: derived from
-                ``log_mmrs.keys()``).
-            bulk_gas: Implicit residual gas (default ``"N2"``).
             low_nm: See :func:`build_exojax_engines`.
             high_nm: See :func:`build_exojax_engines`.
             n_wavenumbers: See :func:`build_exojax_engines`.
@@ -523,14 +463,11 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
             crit: See :func:`build_exojax_engines`.
 
         Returns:
-            An :class:`ExoJaxPhysicalModel` with ``K`` planets, where ``K`` is
-            the leading length of ``log_gravity_cgs``.
+            An :class:`ExoJaxPhysicalModel`.
         """
-        if molecules is None:
-            molecules = tuple(log_mmrs.keys())
         engines = build_exojax_engines(
-            molecules=molecules,
-            bulk_gas=bulk_gas,
+            molecules=tuple(gas.name for gas in atmosphere.species),
+            bulk_gas=atmosphere.bulk,
             low_nm=low_nm,
             high_nm=high_nm,
             n_wavenumbers=n_wavenumbers,
@@ -541,34 +478,33 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
             databases_dir=databases_dir,
             crit=crit,
         )
-        K = log_gravity_cgs.shape[0]
-        if log_cloud_pressure_bar is None:
-            log_cloud_pressure_bar = jnp.full((K,), jnp.log10(0.5))
-        if log_cloud_opt_depth is None:
-            log_cloud_opt_depth = jnp.full((K,), jnp.log10(5.0))
-        if surface_albedo_spectrum is None:
-            surface_albedo_spectrum = jnp.ones(engines["n_nu"])
+        return cls.from_engines(engines, atmosphere, directions=directions)
 
-        species = _assemble_species(
-            log_mmrs, engines["species_prebuilt"], builder="build_exojax_engines"
-        )
-        bulk = _assemble_bulk(engines["bulk_prebuilt"])
+    @classmethod
+    def from_engines(
+        cls, engines: dict, atmosphere: Atmosphere, *, directions: int | str
+    ) -> ExoJaxPhysicalModel:
+        """Assemble a model from prebuilt engines (build once, fit many).
 
+        Args:
+            engines: Dict returned by :func:`build_exojax_engines`, built for
+                at least the atmosphere's gases and for its bulk gas.
+            atmosphere: The planets' :class:`~.atmosphere.Atmosphere`.
+            directions: See :meth:`from_default_setup`.
+
+        Returns:
+            An :class:`ExoJaxPhysicalModel`.
+        """
         return cls(
-            log_gravity_cgs=log_gravity_cgs,
-            species=species,
-            bulk=bulk,
-            tp_profile=PowerLawTPProfile(T_eq_K=T_eq_K, T_alpha=T_alpha),
+            atmosphere=atmosphere,
+            opacities=_opacities(
+                atmosphere,
+                engines["species_prebuilt"],
+                builder="build_exojax_engines",
+            ),
+            bulk=_assemble_bulk(engines["bulk_prebuilt"]),
             absorption=Absorption(),
             scattering=RayleighScattering(),
-            clouds=GrayCloud(
-                log_pressure_bar=log_cloud_pressure_bar,
-                log_opt_depth=log_cloud_opt_depth,
-            ),
-            surface=WavelengthDependentSurface(
-                log_albedo=log_surface_albedo,
-                spectrum=surface_albedo_spectrum,
-            ),
             rt_engine=engines["rt_engine"],
             nu_grid=engines["nu_grid"],
             n_nu=engines["n_nu"],
@@ -576,60 +512,45 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
         )
 
     @classmethod
-    def for_retrieval(cls, **kwargs) -> ExoJaxPhysicalModel:
+    def for_retrieval(cls, atmosphere: Atmosphere, **kwargs) -> ExoJaxPhysicalModel:
         """Build a retrieval-ready model: opacity precomputed at the fixed TP.
 
         Same arguments as :meth:`from_default_setup`. The returned model's
         ``contrast`` / ``contrast_cube`` are differentiable in ABUNDANCE (per-species
         ``log_mmr``), surface albedo, and clouds, but **INERT IN TEMPERATURE** -- the
-        ``xsmatrix`` is precomputed at ``T_eq_K`` / ``T_alpha``, so changing those
-        leaves no longer changes the spectrum. To fit temperature, use
+        ``xsmatrix`` is precomputed at the atmosphere's temperatures, so changing
+        ``tp_profile`` no longer changes the spectrum. To fit temperature, use
         :meth:`from_default_setup` (the full per-eval recompute) instead. Single
         planet only (``K == 1``).
 
         Args:
+            atmosphere: The planet's :class:`~.atmosphere.Atmosphere`.
             **kwargs: Keyword arguments of :meth:`from_default_setup`.
 
         Returns:
             An :class:`ExoJaxPhysicalModel` whose absorption component is a
             :class:`PrecomputedAbsorption`.
         """
-        return _precompute_absorption_model(cls.from_default_setup(**kwargs))
+        return _precompute_absorption_model(
+            cls.from_default_setup(atmosphere, **kwargs)
+        )
 
     @classmethod
     def from_default_setup_cached(
         cls,
+        atmosphere: Atmosphere,
         *,
-        log_mmrs: dict[str, Array | AbstractMmrProfile],
-        T_eq_K: Array,
-        T_alpha: Array,
-        log_surface_albedo: Array,
-        log_gravity_cgs: Array,
-        directions: int | str,
-        log_cloud_pressure_bar: Array | None = None,
-        log_cloud_opt_depth: Array | None = None,
-        surface_albedo_spectrum: Array | None = None,
-        molecules: tuple[str, ...] | None = None,
-        bulk_gas: str | None = "N2",
-        low_nm: float = 400.0,
-        high_nm: float = 1000.0,
-        n_wavenumbers: int | None = None,
-        resolving_power: float | None = 1.5e5,
-        n_layers: int = 100,
-        pressure_top_bar: float = 1.0e-5,
-        pressure_btm_bar: float = 1.0e0,
-        databases_dir: str | None = None,
-        crit: float = 0.0,
         cache_dir: str | Path | None = None,
+        databases_dir: str | None = None,
+        **setup,
     ) -> PrecomputedPhysicalModel:
         """Cached one-shot factory: returns a fast :class:`PrecomputedPhysicalModel`.
 
         Hashes every input and looks up a cached spectrum on disk. On
         cache hit, returns the cached spectrum in ~10 ms. On cache
         miss, builds the full :class:`ExoJaxPhysicalModel` via
-        :meth:`from_default_setup`, runs the 2-stream RT once,
-        precomputes the reflectivity, saves to disk, and returns the
-        :class:`PrecomputedPhysicalModel`.
+        :meth:`from_default_setup`, runs the RT once, saves to disk, and
+        returns the :class:`PrecomputedPhysicalModel`.
 
         Use this when the physical-model parameters are fixed across
         many evaluations (coronagraphoto sims, ETC studies). For HMC
@@ -637,142 +558,125 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
         directly.
 
         Args:
-            log_mmrs: See :meth:`from_default_setup`.
-            T_eq_K: See :meth:`from_default_setup`.
-            T_alpha: See :meth:`from_default_setup`.
-            log_surface_albedo: See :meth:`from_default_setup`.
-            log_gravity_cgs: See :meth:`from_default_setup`.
-            directions: See :meth:`from_default_setup`.
-            log_cloud_pressure_bar: See :meth:`from_default_setup`.
-            log_cloud_opt_depth: See :meth:`from_default_setup`.
-            surface_albedo_spectrum: See :meth:`from_default_setup`.
-            molecules: See :meth:`from_default_setup`.
-            bulk_gas: See :meth:`from_default_setup`.
-            low_nm: See :meth:`from_default_setup`.
-            high_nm: See :meth:`from_default_setup`.
-            n_wavenumbers: See :meth:`from_default_setup`.
-            resolving_power: See :meth:`from_default_setup`.
-            n_layers: See :meth:`from_default_setup`.
-            pressure_top_bar: See :meth:`from_default_setup`.
-            pressure_btm_bar: See :meth:`from_default_setup`.
-            databases_dir: See :meth:`from_default_setup`.
-            crit: See :meth:`from_default_setup`.
+            atmosphere: The planets' :class:`~.atmosphere.Atmosphere`, with
+                ``log_gravity_cgs`` stated: there is no planet to take it from.
             cache_dir: Override the cache directory. Defaults to
                 ``~/.cache/skyscapes/physical_models/``.
+            databases_dir: See :func:`build_exojax_engines`.
+            **setup: The other keyword arguments of :meth:`from_default_setup`.
 
         Returns:
             A :class:`PrecomputedPhysicalModel` with no RT cost at
             evaluation time.
         """
-        kwargs = {
-            "log_mmrs": log_mmrs,
-            "T_eq_K": T_eq_K,
-            "T_alpha": T_alpha,
-            "log_surface_albedo": log_surface_albedo,
-            "log_gravity_cgs": log_gravity_cgs,
-            "directions": directions,
-            "log_cloud_pressure_bar": log_cloud_pressure_bar,
-            "log_cloud_opt_depth": log_cloud_opt_depth,
-            "surface_albedo_spectrum": surface_albedo_spectrum,
-            "molecules": molecules,
-            "bulk_gas": bulk_gas,
-            "low_nm": low_nm,
-            "high_nm": high_nm,
-            "n_wavenumbers": n_wavenumbers,
-            "resolving_power": resolving_power,
-            "n_layers": n_layers,
-            "pressure_top_bar": pressure_top_bar,
-            "pressure_btm_bar": pressure_btm_bar,
-            "crit": crit,
-        }
+        bound = inspect.signature(cls.from_default_setup).bind(atmosphere, **setup)
+        bound.apply_defaults()
+        key = dict(bound.arguments)
+        del key["databases_dir"]
         if cache_dir is None:
             cache_dir = Path.home() / ".cache" / "skyscapes" / "physical_models"
         cache_dir = Path(cache_dir)
         cache_dir.mkdir(parents=True, exist_ok=True)
-        cache_path = cache_dir / f"{_cache_key(**kwargs)}.npz"
+        cache_path = cache_dir / f"{_cache_key(**key)}.npz"
 
         if cache_path.exists():
             return PrecomputedPhysicalModel.load(cache_path)
 
-        model = cls.from_default_setup(databases_dir=databases_dir, **kwargs)
+        model = cls.from_default_setup(atmosphere, databases_dir=databases_dir, **setup)
         cached = PrecomputedPhysicalModel.from_physical_model(model)
         cached.save(cache_path)
         return cached
 
     def _layers_of(self, k: int):
-        """What each component adds to the k-th planet's layers, and its ground.
+        """Gas absorption and scattering of planet ``k``'s layers, and its ground.
 
-        Indexes every K-shaped leaf at position ``k`` (cheap; JIT
-        traces this as plain array indexing). With per-species mmr
-        profiles the previous "vmap over an extracted log_mmrs array"
-        pattern broke because different profile types have different
-        K-shaped fields -- a Python loop over K avoids that issue
-        without losing JIT efficiency at K=1 (the common case).
+        A Python loop over planets indexes every per-planet leaf at ``k``, so
+        profiles of different types need no common shape; JIT unrolls it.
         """
+        air = self._atmosphere()
         pressure = self.rt_engine.pressure
         n_layers = pressure.shape[0]
-        log_gravity_cgs_scalar = self.log_gravity_cgs[k]
-        gravity = 10.0**log_gravity_cgs_scalar
+        gravity = self._gravity(k)
+        Tarr = air.tp_profile.compute_Tarr(self.rt_engine, k)
+        gases = self._gases_at(k)
 
-        Tarr = self.tp_profile.compute_Tarr(
-            self.rt_engine,
-            self.tp_profile.T_eq_K[k],
-            self.tp_profile.T_alpha[k],
-        )
-
-        species_one = _species_at_planet(self.species, k)
-
-        abs_c = self.absorption.compute(
-            species_one, Tarr, pressure, gravity, self.rt_engine
-        )
+        abs_c = self.absorption.compute(gases, Tarr, pressure, gravity, self.rt_engine)
         scat_c = self.scattering.compute(
-            species_one, self.bulk, gravity, self.rt_engine, n_layers, self.n_nu
+            gases, self.bulk, gravity, self.rt_engine, n_layers, self.n_nu
         )
-        cloud_c = self.clouds.compute(
-            self.clouds.log_pressure_bar[k],
-            self.clouds.log_opt_depth[k],
-            pressure,
-            self.n_nu,
-        )
+        ground = air.surface.compute_refl(k, self.knots.nm[::-1])
+        return (abs_c, scat_c), ground
 
-        refl_surface = self.surface.compute_refl(self.surface.log_albedo[k], self.n_nu)
-        return (abs_c, scat_c, cloud_c), refl_surface
+    def _decks(self, k: int):
+        """The cloud layers of planet ``k``: one, or two parts of its disk."""
+        air = self._atmosphere()
+        pressure = self.rt_engine.pressure
+        decks = (air.clouds,)
+        if air.cloud_cover is not None:
+            decks += (air.other_clouds,)
+        return [deck.compute(k, pressure, self.n_nu) for deck in decks]
 
-    def _reflectivity_one_planet(self, k: int) -> Array:
-        """Plane-parallel reflectivity for the k-th planet, shape ``(n_nu,)``."""
-        (abs_c, scat_c, cloud_c), refl_surface = self._layers_of(k)
-        dtau_total = abs_c.dtau_total + scat_c.dtau_total + cloud_c.dtau_total
-        dtau_scatter = abs_c.dtau_scatter + scat_c.dtau_scatter + cloud_c.dtau_scatter
-        g_num = _first_moment(abs_c) + _first_moment(scat_c) + _first_moment(cloud_c)
+    def _column(self, gas, deck, ground) -> Array:
+        """Two-stream reflectivity of one column, shape ``(n_nu,)``."""
+        abs_c, scat_c = gas
+        dtau_total = abs_c.dtau_total + scat_c.dtau_total + deck.dtau_total
+        dtau_scatter = abs_c.dtau_scatter + scat_c.dtau_scatter + deck.dtau_scatter
+        g_num = _first_moment(abs_c) + _first_moment(scat_c) + _first_moment(deck)
 
         ssa = jnp.where(dtau_total > 0, dtau_scatter / dtau_total, 0.0)
         g_asym = jnp.where(dtau_scatter > 0, g_num / dtau_scatter, 0.0)
 
         F_unit = jnp.ones(self.n_nu)
-        return self.rt_engine.run(dtau_total, ssa, g_asym, refl_surface, F_unit)
+        return self.rt_engine.run(dtau_total, ssa, g_asym, ground, F_unit)
+
+    def _reflectivity_one_planet(self, k: int) -> Array:
+        """Plane-parallel reflectivity for the k-th planet, shape ``(n_nu,)``."""
+        gas, ground = self._layers_of(k)
+        columns = [self._column(gas, deck, ground) for deck in self._decks(k)]
+        if len(columns) == 1:
+            return columns[0]
+        cover = self._atmosphere().cloud_cover[k]
+        return cover * columns[0] + (1 - cover) * columns[1]
 
     def _reflection_one_planet(self, k: int) -> Reflection:
         """Solve the k-th planet's atmosphere for every pair of directions."""
-        parts, ground = self._layers_of(k)
-        total = sum(part.dtau_total for part in parts)
-        safe = jnp.where(total > 0, total, 1.0)
-        share = jnp.stack([part.dtau_scatter / safe for part in parts])
+        gas, ground = self._layers_of(k)
+        columns = [(*gas, deck) for deck in self._decks(k)]
         moments = [
-            part.moments[:, None] if part.moments.ndim == 1 else part.moments
-            for part in parts
-        ]
-        order = max(m.shape[0] for m in moments)
-        waves = max(m.shape[1] for m in moments)
-        moments = jnp.stack(
             [
+                part.moments[:, None] if part.moments.ndim == 1 else part.moments
+                for part in parts
+            ]
+            for parts in columns
+        ]
+        # One shape for every kind of every column, so two solves can be stacked.
+        order = max(m.shape[0] for column in moments for m in column)
+        waves = max(m.shape[1] for column in moments for m in column)
+
+        def solve(parts, column):
+            total = sum(part.dtau_total for part in parts)
+            safe = jnp.where(total > 0, total, 1.0)
+            share = jnp.stack([part.dtau_scatter / safe for part in parts])
+            padded = [
                 jnp.broadcast_to(
                     jnp.pad(m, ((0, order - m.shape[0]), (0, 0))), (order, waves)
                 )
-                for m in moments
-            ],
-            axis=1,
+                for m in column
+            ]
+            return reflect(
+                total, share, jnp.stack(padded, axis=1), ground, self.directions
+            )
+
+        solved = [solve(*pair) for pair in zip(columns, moments, strict=True)]
+        if len(solved) == 1:
+            return solved[0]
+        stacked = jax.tree.map(lambda *x: jnp.stack(x), *solved)
+        return eqx.tree_at(
+            lambda r: r.cover,
+            stacked,
+            self._atmosphere().cloud_cover[k],
+            is_leaf=lambda x: x is None,
         )
-        return reflect(total, share, moments, ground, self.directions)
 
     def reflection(self) -> Reflection:
         """Solve every planet's atmosphere with ``directions``, once for all phases.
@@ -787,8 +691,7 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
         if self.directions == "column":
             raise ValueError('a model with directions="column" has a reflectivity()')
         solved = [
-            self._reflection_one_planet(k)
-            for k in range(int(self.log_gravity_cgs.shape[0]))
+            self._reflection_one_planet(k) for k in range(self._atmosphere().planets)
         ]
         return jax.tree.map(lambda *x: jnp.stack(x), *solved)
 
@@ -812,8 +715,10 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
                 "with directions, what comes back depends on the angles; "
                 "use contrast_cube or reflection()"
             )
-        K = int(self.log_gravity_cgs.shape[0])
-        return jnp.stack([self._reflectivity_one_planet(k) for k in range(K)], axis=0)
+        planets = self._atmosphere().planets
+        return jnp.stack(
+            [self._reflectivity_one_planet(k) for k in range(planets)], axis=0
+        )
 
     def contrast(
         self,
@@ -883,97 +788,72 @@ class ExoJaxPhysicalModel(AbstractPhysicalModel):
         )
 
     def __repr__(self) -> str:
-        """Human-readable summary of components + species + per-planet state.
+        """Human-readable summary of the grid and the atmosphere.
 
         Returns:
             Multi-line summary string.
         """
-        K = int(self.log_gravity_cgs.shape[0])
+        air = self.atmosphere
+        planets = "?" if air is None else air.planets
         n_layers = int(self.rt_engine.pressure.shape[0])
-        wl_min_nm = float(self.knots.nm[0])
-        wl_max_nm = float(self.knots.nm[-1])
-        bulk_label = self.bulk.name if self.bulk is not None else "None"
-        species_label = ", ".join(s.name for s in self.species)
-
         lines = [
-            f"ExoJaxPhysicalModel(K={K})",
+            f"ExoJaxPhysicalModel(K={planets})",
             (
-                f"  Wavelength: {wl_min_nm:.0f}-{wl_max_nm:.0f} nm "
+                f"  Wavelength: {self.knots.nm[0]:.0f}-{self.knots.nm[-1]:.0f} nm "
                 f"(n_nu={self.n_nu}, n_layers={n_layers})"
             ),
             f"  Directions: {self.directions}",
-            f"  Composition: [{species_label}] + bulk={bulk_label}",
-            "  Components:",
-            indent(f"tp: {type(self.tp_profile).__name__}", prefix="    "),
-            indent(
-                f"absorption: {type(self.absorption).__name__}",
-                prefix="    ",
-            ),
-            indent(
-                f"scattering: {type(self.scattering).__name__}",
-                prefix="    ",
-            ),
-            indent(f"clouds: {type(self.clouds).__name__}", prefix="    "),
-            indent(f"surface: {type(self.surface).__name__}", prefix="    "),
         ]
-
+        if air is None:
+            return "\n".join(lines)
+        species = ", ".join(gas.name for gas in air.species)
+        lines += [
+            f"  Composition: [{species}] + bulk={air.bulk}",
+            f"  Components: tp={type(air.tp_profile).__name__}, "
+            f"absorption={type(self.absorption).__name__}, "
+            f"scattering={type(self.scattering).__name__}, "
+            f"clouds={type(air.clouds).__name__}, "
+            f"surface={type(air.surface).__name__}",
+        ]
         max_show = 3
         pressure = self.rt_engine.pressure
-        # Display MMR at the bottom-of-atmosphere layer (typically 1 bar)
-        # as the "headline" value -- this matches the surface/tropospheric
-        # value most readers expect when they see "Earth H2O ~ 3e-3".
-        botm_layer_idx = int(jnp.argmax(pressure))
-        for k in range(min(K, max_show)):
-            # Index each species' profile at planet k, then evaluate
-            # at the bottom-of-atmosphere pressure for the display.
-            mmrs_k = []
-            profile_labels = []
-
-            def _index_k(x, k=k):
-                return x[k] if eqx.is_array(x) and x.ndim > 0 else x
-
-            for s in self.species:
-                profile_k = jax.tree.map(_index_k, s.profile)
-                mmr_at_botm = float(profile_k.evaluate(pressure)[botm_layer_idx])
-                mmrs_k.append(mmr_at_botm)
-                profile_labels.append(type(s.profile).__name__)
-            mmr_bulk_k = max(0.0, 1.0 - sum(mmrs_k))
-            inv_m_mean = sum(
-                mmr / s.molmass for s, mmr in zip(self.species, mmrs_k, strict=True)
-            )
+        # The mixing ratios shown are those of the bottom layer.
+        bottom = int(jnp.argmax(pressure))
+        for k in range(min(air.planets, max_show)):
+            gases = self._gases_at(k)
+            mmrs = [float(g.profile.evaluate(pressure)[bottom]) for g in gases]
+            mmr_bulk = max(0.0, 1.0 - sum(mmrs))
+            inverse = sum(m / g.molmass for g, m in zip(gases, mmrs, strict=True))
             if self.bulk is not None:
-                inv_m_mean += mmr_bulk_k / self.bulk.molmass
-            m_mean = 1.0 / inv_m_mean if inv_m_mean > 0 else 28.0
-
-            g = 10.0 ** float(self.log_gravity_cgs[k])
-            t_eq = float(self.tp_profile.T_eq_K[k])
-            alpha = float(self.tp_profile.T_alpha[k])
-            ag = 10.0 ** float(self.surface.log_albedo[k])
-            p_cl = 10.0 ** float(self.clouds.log_pressure_bar[k])
-            tau_cl = 10.0 ** float(self.clouds.log_opt_depth[k])
-
+                inverse += mmr_bulk / self.bulk.molmass
+            mean = 1.0 / inverse if inverse > 0 else 28.0
+            gravity = (
+                "from mass and radius"
+                if air.log_gravity_cgs is None
+                else f"{10.0 ** float(air.log_gravity_cgs[k]):.0f} cm/s^2"
+            )
             lines += [
                 f"  Planet {k}:",
-                f"    g = {g:.0f} cm/s^2",
-                f"    T(P=1bar) = {t_eq:.1f} K, alpha = {alpha:.3f}",
-                f"    Cloud: P = {p_cl:.2g} bar, tau = {tau_cl:.2g}",
-                f"    Surface albedo (scalar) = {ag:.3f}",
-                (
-                    f"    Mixing ratios at bottom layer "
-                    f"(MMR / VMR, M_mean = {m_mean:.2f} g/mol):"
-                ),
+                f"    g = {gravity}",
+                f"    T(P=1bar) = {float(air.tp_profile.temperature(1.0, k)):.1f} K",
             ]
-            for s, mmr, lbl in zip(self.species, mmrs_k, profile_labels, strict=True):
-                vmr = mmr * m_mean / s.molmass
-                lines.append(f"      {s.name:<5s} {mmr:.3e} / {vmr:.3e}  [{lbl}]")
-            if self.bulk is not None:
-                vmr_bulk = mmr_bulk_k * m_mean / self.bulk.molmass
+            if air.cloud_cover is not None:
+                lines.append(f"    Cloud cover = {float(air.cloud_cover[k]):.2f}")
+            lines.append(
+                f"    Mixing ratios at bottom layer "
+                f"(MMR / VMR, M_mean = {mean:.2f} g/mol):"
+            )
+            for g, mmr in zip(gases, mmrs, strict=True):
                 lines.append(
-                    f"      {self.bulk.name}*  {mmr_bulk_k:.3e} / "
-                    f"{vmr_bulk:.3e}  (* implicit residual)"
+                    f"      {g.name:<5s} {mmr:.3e} / {mmr * mean / g.molmass:.3e}"
+                    f"  [{type(g.profile).__name__}]"
                 )
-
-        if K > max_show:
-            lines.append(f"  ... and {K - max_show} more planets")
-
+            if self.bulk is not None:
+                lines.append(
+                    f"      {self.bulk.name}*  {mmr_bulk:.3e} / "
+                    f"{mmr_bulk * mean / self.bulk.molmass:.3e}"
+                    "  (* implicit residual)"
+                )
+        if air.planets > max_show:
+            lines.append(f"  ... and {air.planets - max_show} more planets")
         return "\n".join(lines)

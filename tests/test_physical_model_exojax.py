@@ -33,6 +33,8 @@ from skyscapes.physical_model import (
 from skyscapes.physical_model.exojax import (
     EARTH_MODERN_VMRS,
     MOLECULE_RECIPES,
+    Atmosphere,
+    Gas,
     build_exojax_engines,
     vmr_dict_to_log_mmr_dict,
 )
@@ -40,6 +42,7 @@ from skyscapes.physical_model.exojax.components import (
     Absorption,
     BulkGasResidual,
     ConstantMmr,
+    FlatSurface,
     GrayCloud,
     MieCloud,
     MolecularSpecies,
@@ -123,44 +126,49 @@ def make_physical_model(
     # absorption -- exercises the contract without re-running ExoJAX's
     # polarizability code path.
     ray_xs_per_mol = jnp.full((n_nu,), 1.0e-27)
-    surface_albedo_spectrum = jnp.ones((n_nu,))
 
-    species = tuple(
+    opacities = tuple(
         MolecularSpecies(
-            profile=ConstantMmr(log_mmr=jnp.full((K,), log_mmr)),
+            profile=None,
             name=name,
             molmass=mass,
             opa=_FakeOpa(nu_grid, n_layers),
             rayleigh_xs=ray_xs_per_mol,
         )
-        for name, mass, log_mmr in zip(
-            _FAKE_MOL_NAMES, _FAKE_MOL_MASSES, _FAKE_LOG_MMRS, strict=True
-        )
+        for name, mass in zip(_FAKE_MOL_NAMES, _FAKE_MOL_MASSES, strict=True)
     )
     bulk = BulkGasResidual(
         name="N2",
         molmass=28.0134,
         rayleigh_xs=jnp.full((n_nu,), 1.0e-27),
     )
-
-    return ExoJaxPhysicalModel(
-        log_gravity_cgs=jnp.full((K,), jnp.log10(981.0)),
-        species=species,
-        bulk=bulk,
+    air = Atmosphere(
+        species={
+            name: jnp.full((K,), log_mmr)
+            for name, log_mmr in zip(_FAKE_MOL_NAMES, _FAKE_LOG_MMRS, strict=True)
+        },
         tp_profile=PowerLawTPProfile(
             T_eq_K=jnp.full((K,), 288.0),
             T_alpha=jnp.full((K,), 0.07),
         ),
-        absorption=Absorption(),
-        scattering=RayleighScattering(),
         clouds=GrayCloud(
             log_pressure_bar=jnp.full((K,), -10.0),  # cloud essentially off
             log_opt_depth=jnp.full((K,), -10.0),  # tau ~ 0
         ),
         surface=WavelengthDependentSurface(
             log_albedo=jnp.full((K,), jnp.log10(0.3)),
-            spectrum=surface_albedo_spectrum,
+            wavelength_nm=np.sort(1.0e7 / np.asarray(nu_grid, np.float64)),
+            spectrum=jnp.ones((n_nu,)),
         ),
+        log_gravity_cgs=jnp.full((K,), jnp.log10(981.0)),
+    )
+
+    return ExoJaxPhysicalModel(
+        atmosphere=air,
+        opacities=opacities,
+        bulk=bulk,
+        absorption=Absorption(),
+        scattering=RayleighScattering(),
         rt_engine=rt,
         nu_grid=nu_grid,
         n_nu=n_nu,
@@ -331,9 +339,9 @@ def test_saturated_band_contrast_nonnegative(cached):
     """Scalar and cube interpolation preserve a saturated band's zero floor."""
     model = make_physical_model(K=1, n_nu=8)
     model = eqx.tree_at(
-        lambda m: m.surface.spectrum,
+        lambda m: m.atmosphere.surface.spectrum,
         model,
-        jnp.array([1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        jnp.array([1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0]),
     )
     if cached:
         model = PrecomputedPhysicalModel.from_physical_model(model)
@@ -394,12 +402,20 @@ def test_earth_modern_a_band_resolution_converges():
         pytest.skip(
             f"data-absent: opacity data for {missing} not cached in {databases_dir}"
         )
-    kwargs = dict(
-        log_mmrs=vmr_dict_to_log_mmr_dict(EARTH_MODERN_VMRS),
-        T_eq_K=jnp.array([288.0]),
-        T_alpha=jnp.array([0.07]),
-        log_surface_albedo=jnp.array([np.log10(0.1)]),
+    air = Atmosphere(
+        species=vmr_dict_to_log_mmr_dict(EARTH_MODERN_VMRS),
+        tp_profile=PowerLawTPProfile(
+            T_eq_K=jnp.array([288.0]), T_alpha=jnp.array([0.07])
+        ),
+        surface=FlatSurface(log_albedo=jnp.array([np.log10(0.1)])),
+        clouds=GrayCloud(
+            log_pressure_bar=jnp.array([np.log10(0.5)]),
+            log_opt_depth=jnp.array([np.log10(5.0)]),
+        ),
         log_gravity_cgs=jnp.array([np.log10(981.0)]),
+    )
+    kwargs = dict(
+        atmosphere=air,
         low_nm=750.0,
         high_nm=780.0,
         n_layers=30,
@@ -473,9 +489,9 @@ def test_lambert_geometry_dominates_when_surface_albedo_drives_signal():
     # and reflectivity ~ albedo. Assumes ConstantMmr profiles (the
     # default in make_physical_model).
     model = eqx.tree_at(
-        lambda m: tuple(s.profile.log_mmr for s in m.species),
+        lambda m: tuple(g.profile.log_mmr for g in m.atmosphere.species),
         model,
-        replace=tuple(jnp.full((K,), -30.0) for _ in model.species),
+        replace=tuple(jnp.full((K,), -30.0) for _ in model.opacities),
     )
 
     phase = jnp.full((K, T), 0.5)
@@ -501,26 +517,13 @@ def test_lambert_geometry_dominates_when_surface_albedo_drives_signal():
 # ---------------------------------------------------------------------------
 
 
-def _index_species_at_k(species, k):
-    def at_k(tree):
-        return jax.tree.map(
-            lambda x: x[k] if isinstance(x, jnp.ndarray) and x.ndim > 0 else x, tree
-        )
-
-    return tuple(
-        eqx.tree_at(lambda s: s.profile, s, replace=at_k(s.profile)) for s in species
-    )
-
-
 def test_precomputed_absorption_matches_stock():
     """PrecomputedAbsorption with stored xsmatrix == Absorption recompute."""
     m = make_physical_model(K=1)
     pressure = m.rt_engine.pressure
-    gravity = 10.0 ** m.log_gravity_cgs[0]
-    Tarr = m.tp_profile.compute_Tarr(
-        m.rt_engine, m.tp_profile.T_eq_K[0], m.tp_profile.T_alpha[0]
-    )
-    species_one = _index_species_at_k(m.species, 0)
+    gravity = m._gravity(0)
+    Tarr = m.atmosphere.tp_profile.compute_Tarr(m.rt_engine, 0)
+    species_one = m._gases_at(0)
     xsm = tuple(
         s.opa.xsmatrix(Tarr, pressure) for s in species_one if s.opa is not None
     )
@@ -566,15 +569,15 @@ def _absorbing_model(t_sensitive: bool = False):
     n_layers = m.rt_engine.n_layers
     species = tuple(
         MolecularSpecies(
-            profile=s.profile,
+            profile=None,
             name=s.name,
             molmass=s.molmass,
             opa=_FakeOpaAbsorbing(m.nu_grid, n_layers, t_sensitive),
             rayleigh_xs=s.rayleigh_xs,
         )
-        for s in m.species
+        for s in m.opacities
     )
-    return eqx.tree_at(lambda x: x.species, m, species)
+    return eqx.tree_at(lambda x: x.opacities, m, species)
 
 
 def _render_cube(model, K=1):
@@ -606,17 +609,17 @@ def test_for_retrieval_abundance_is_live_and_differentiable():
     m_ret = _precompute_absorption_model(m)
 
     bumped = eqx.tree_at(
-        lambda x: x.species[0].profile.log_mmr,
+        lambda x: x.atmosphere.species[0].profile.log_mmr,
         m_ret,
-        m_ret.species[0].profile.log_mmr + 3.0,
+        m_ret.atmosphere.species[0].profile.log_mmr + 3.0,
     )
     assert _spectra_differ(_render_cube(m_ret), _render_cube(bumped))
 
     def loss(model):
         return jnp.sum(_render_cube(model) ** 2)
 
-    g_ret = eqx.filter_grad(loss)(m_ret).species[0].profile.log_mmr
-    g_full = eqx.filter_grad(loss)(m).species[0].profile.log_mmr
+    g_ret = eqx.filter_grad(loss)(m_ret).atmosphere.species[0].profile.log_mmr
+    g_full = eqx.filter_grad(loss)(m).atmosphere.species[0].profile.log_mmr
     assert bool(jnp.all(jnp.isfinite(g_ret)))
     assert jnp.allclose(g_ret, g_full, rtol=1e-5, atol=1e-8)
 
@@ -627,10 +630,14 @@ def test_for_retrieval_is_inert_in_temperature():
     m_ret = _precompute_absorption_model(m)
 
     warmer_ret = eqx.tree_at(
-        lambda x: x.tp_profile.T_eq_K, m_ret, m_ret.tp_profile.T_eq_K + 50.0
+        lambda x: x.atmosphere.tp_profile.T_eq_K,
+        m_ret,
+        m_ret.atmosphere.tp_profile.T_eq_K + 50.0,
     )
     warmer_full = eqx.tree_at(
-        lambda x: x.tp_profile.T_eq_K, m, m.tp_profile.T_eq_K + 50.0
+        lambda x: x.atmosphere.tp_profile.T_eq_K,
+        m,
+        m.atmosphere.tp_profile.T_eq_K + 50.0,
     )
     # Inert for the precomputed model, live for the full recompute.
     assert jnp.allclose(_render_cube(m_ret), _render_cube(warmer_ret))
@@ -722,7 +729,10 @@ def test_clouds_change_the_spectrum():
     K = 1
     model_no_cloud = make_physical_model(K=K)  # cloud tau effectively zero
     model_with_cloud = eqx.tree_at(
-        lambda m: (m.clouds.log_pressure_bar, m.clouds.log_opt_depth),
+        lambda m: (
+            m.atmosphere.clouds.log_pressure_bar,
+            m.atmosphere.clouds.log_opt_depth,
+        ),
         model_no_cloud,
         replace=(jnp.full((K,), -0.3), jnp.full((K,), 1.0)),  # tau=10 at 0.5 bar
     )
@@ -760,7 +770,7 @@ def test_mie_cloud_swaps_in_for_gray_cloud():
         ssa_grid=ssa_grid,
         g_grid=g_grid,
     )
-    model_mie = eqx.tree_at(lambda m: m.clouds, model, replace=mie_cloud)
+    model_mie = eqx.tree_at(lambda m: m.atmosphere.clouds, model, replace=mie_cloud)
 
     phase = jnp.full((K, 1), 0.5)
     dist = jnp.full((K, 1), 1.0)
@@ -781,16 +791,15 @@ def test_surface_albedo_spectrum_modulates_signal():
     K = 1
     n_nu = 100
     model_flat = make_physical_model(K=K, n_nu=n_nu)
-    # Build a "red surface" spectrum that's bright in the low-wavenumber
-    # (long-wavelength) end and dim in the high-wavenumber (short-wl) end.
-    red_spectrum = jnp.linspace(2.0, 0.1, n_nu)  # bright at low nu (red)
-    blue_spectrum = jnp.linspace(0.1, 2.0, n_nu)  # bright at high nu (blue)
+    # The shape is given against ascending wavelength.
+    red_spectrum = jnp.linspace(0.1, 2.0, n_nu)  # bright at long wavelengths
+    blue_spectrum = jnp.linspace(2.0, 0.1, n_nu)  # bright at short wavelengths
 
     model_red = eqx.tree_at(
-        lambda m: m.surface.spectrum, model_flat, replace=red_spectrum
+        lambda m: m.atmosphere.surface.spectrum, model_flat, replace=red_spectrum
     )
     model_blue = eqx.tree_at(
-        lambda m: m.surface.spectrum, model_flat, replace=blue_spectrum
+        lambda m: m.atmosphere.surface.spectrum, model_flat, replace=blue_spectrum
     )
 
     phase = jnp.full((K, 1), 0.5)
@@ -818,9 +827,9 @@ def test_n2_mmr_is_clamped_when_others_oversaturate():
     # 2.5, well over 1, so the bulk-gas residual would be negative
     # without clamping. Assumes ConstantMmr profiles.
     model_saturated = eqx.tree_at(
-        lambda m: tuple(s.profile.log_mmr for s in m.species),
+        lambda m: tuple(g.profile.log_mmr for g in m.atmosphere.species),
         model,
-        replace=tuple(jnp.full((K,), jnp.log10(0.5)) for _ in model.species),
+        replace=tuple(jnp.full((K,), jnp.log10(0.5)) for _ in model.opacities),
     )
     phase = jnp.full((K, 1), 0.5)
     dist = jnp.full((K, 1), 1.0)
@@ -844,49 +853,38 @@ def test_custom_molecule_set_works_end_to_end():
     rt = _FakeRT(nu_grid, n_layers)
     ray_xs = jnp.full((n_nu,), 1.0e-27)
 
-    species = (
+    opacities = tuple(
         MolecularSpecies(
-            profile=ConstantMmr(log_mmr=jnp.full((K,), -3.0)),
-            name="H2O",
-            molmass=18.0,
+            profile=None,
+            name=name,
+            molmass=mass,
             opa=_FakeOpa(nu_grid, n_layers),
             rayleigh_xs=ray_xs,
-        ),
-        MolecularSpecies(
-            profile=ConstantMmr(log_mmr=jnp.full((K,), -5.0)),
-            name="CO",
-            molmass=28.0,
-            opa=_FakeOpa(nu_grid, n_layers),
-            rayleigh_xs=ray_xs,
-        ),
-        MolecularSpecies(
-            profile=ConstantMmr(log_mmr=jnp.full((K,), -7.0)),
-            name="SO2",
-            molmass=64.0,
-            opa=_FakeOpa(nu_grid, n_layers),
-            rayleigh_xs=ray_xs,
-        ),
+        )
+        for name, mass in (("H2O", 18.0), ("CO", 28.0), ("SO2", 64.0))
     )
     bulk = BulkGasResidual(name="H2", molmass=2.016, rayleigh_xs=ray_xs)
-
-    model = ExoJaxPhysicalModel(
-        log_gravity_cgs=jnp.full((K,), jnp.log10(981.0)),
-        species=species,
-        bulk=bulk,
+    air = Atmosphere(
+        species={
+            "H2O": jnp.full((K,), -3.0),
+            "CO": jnp.full((K,), -5.0),
+            "SO2": jnp.full((K,), -7.0),
+        },
         tp_profile=PowerLawTPProfile(
             T_eq_K=jnp.full((K,), 288.0),
             T_alpha=jnp.full((K,), 0.07),
         ),
+        surface=FlatSurface(log_albedo=jnp.full((K,), jnp.log10(0.3))),
+        bulk="H2",
+        log_gravity_cgs=jnp.full((K,), jnp.log10(981.0)),
+    )
+
+    model = ExoJaxPhysicalModel(
+        atmosphere=air,
+        opacities=opacities,
+        bulk=bulk,
         absorption=Absorption(),
         scattering=RayleighScattering(),
-        clouds=GrayCloud(
-            log_pressure_bar=jnp.full((K,), -10.0),
-            log_opt_depth=jnp.full((K,), -10.0),
-        ),
-        surface=WavelengthDependentSurface(
-            log_albedo=jnp.full((K,), jnp.log10(0.3)),
-            spectrum=jnp.ones((n_nu,)),
-        ),
         rt_engine=rt,
         nu_grid=nu_grid,
         n_nu=n_nu,
@@ -920,24 +918,25 @@ def test_numpy_profiles_slice_per_planet_and_shared_arrays_are_refused():
     K, n_layers = 2, 20
     reference = make_physical_model(K=K, n_layers=n_layers)
     host = jax.tree.map(
-        lambda x: np.asarray(x) if eqx.is_array(x) else x, reference.species
+        lambda x: np.asarray(x) if eqx.is_array(x) else x, reference.atmosphere.species
     )
-    model = eqx.tree_at(lambda m: m.species, reference, host)
+    model = eqx.tree_at(lambda m: m.atmosphere.species, reference, host)
     assert all(isinstance(x, np.ndarray) for x in jax.tree.leaves(host))
     args = (jnp.full((K, 1), 0.5), jnp.full((K, 1), 1.0), jnp.array(550.0), jnp.ones(K))
     np.testing.assert_array_equal(model.contrast(*args), reference.contrast(*args))
     shared = ConstantMmr(log_mmr=jnp.full((n_layers,), -3.0))
-    species = (eqx.tree_at(lambda s: s.profile, reference.species[0], shared),)
+    air = eqx.tree_at(
+        lambda a: a.species,
+        reference.atmosphere,
+        (Gas("H2O", shared), *reference.atmosphere.species[1:]),
+    )
     fields = {
         f: getattr(reference, f)
         for f in (
-            "log_gravity_cgs",
+            "opacities",
             "bulk",
-            "tp_profile",
             "absorption",
             "scattering",
-            "clouds",
-            "surface",
             "rt_engine",
             "nu_grid",
             "n_nu",
@@ -945,7 +944,7 @@ def test_numpy_profiles_slice_per_planet_and_shared_arrays_are_refused():
         )
     }
     with pytest.raises(ValueError, match="layer count"):
-        ExoJaxPhysicalModel(species=species, **fields)
+        ExoJaxPhysicalModel(atmosphere=air, **fields)
 
 
 def test_repr_summarizes_physical_model_state():
@@ -962,10 +961,10 @@ def test_repr_summarizes_physical_model_state():
     assert "Wavelength:" in s
     assert "Planet 0:" in s
     assert "Planet 1:" in s
-    # Per-planet thermodynamic + cloud + surface entries.
+    # What the planet is made of.
     assert "T(P=1bar) = 288.0 K" in s
-    assert "Cloud:" in s
-    assert "Surface albedo (scalar)" in s
+    assert "g = 981 cm/s^2" in s
+    assert "clouds=GrayCloud" in s
     # Mixing-ratio table with both columns.
     assert "MMR / VMR" in s
     for mol in ("H2O", "CO2", "CH4", "O2", "O3", "N2"):
@@ -993,14 +992,7 @@ def test_physical_model_init_signature_uses_default_setup():
     import inspect
 
     sig = inspect.signature(ExoJaxPhysicalModel.from_default_setup)
-    required_kwargs = {
-        "log_mmrs",
-        "T_eq_K",
-        "T_alpha",
-        "log_surface_albedo",
-        "log_gravity_cgs",
-        "directions",
-    }
+    required_kwargs = {"atmosphere", "directions"}
     for name in required_kwargs:
         assert name in sig.parameters, f"missing {name} in from_default_setup"
     # How the atmosphere is lit is the caller's to say.
@@ -1025,14 +1017,16 @@ def test_clear_air_over_ground_is_a_matte_ball(cached, tmp_path):
     model = make_physical_model(K=2, n_nu=4, n_layers=3, directions=4)
     model = eqx.tree_at(
         lambda m: (
-            *(s.rayleigh_xs for s in m.species),
+            *(s.rayleigh_xs for s in m.opacities),
             m.bulk.rayleigh_xs,
-            *(s.profile.log_mmr for s in m.species),
+            *(g.profile.log_mmr for g in m.atmosphere.species),
         ),
         model,
         replace=(*[jnp.zeros(4)] * 6, *[jnp.full((2,), -300.0)] * 5),
     )
-    model = eqx.tree_at(lambda m: m.clouds.log_opt_depth, model, jnp.full((2,), -300.0))
+    model = eqx.tree_at(
+        lambda m: m.atmosphere.clouds.log_opt_depth, model, jnp.full((2,), -300.0)
+    )
     if cached:
         PrecomputedPhysicalModel.from_physical_model(model).save(tmp_path / "a.npz")
         model = PrecomputedPhysicalModel.load(tmp_path / "a.npz")
@@ -1054,11 +1048,16 @@ def test_directions_change_color_with_phase_and_give_slopes():
     """A cloudy atmosphere changes color with phase, and abundances have slopes."""
     model = make_physical_model(K=1, n_nu=6, n_layers=4, directions=3)
     model = eqx.tree_at(
-        lambda m: (m.clouds.log_pressure_bar, m.clouds.log_opt_depth),
+        lambda m: (
+            m.atmosphere.clouds.log_pressure_bar,
+            m.atmosphere.clouds.log_opt_depth,
+        ),
         model,
         replace=(jnp.array([-0.3]), jnp.array([0.7])),
     )
-    model = eqx.tree_at(lambda m: m.surface.spectrum, model, jnp.linspace(0.2, 1.0, 6))
+    model = eqx.tree_at(
+        lambda m: m.atmosphere.surface.spectrum, model, jnp.linspace(1.0, 0.2, 6)
+    )
     phase = jnp.array([[0.5, 2.0]])
     dist, radius = jnp.ones((1, 2)), jnp.ones(1)
     wavelengths = jnp.array([420.0, 900.0])
@@ -1073,10 +1072,12 @@ def test_directions_change_color_with_phase_and_give_slopes():
         model.reflectivity()
 
     def total(log_albedo):
-        moved = eqx.tree_at(lambda m: m.surface.log_albedo, model, log_albedo)
+        moved = eqx.tree_at(
+            lambda m: m.atmosphere.surface.log_albedo, model, log_albedo
+        )
         return cube(moved).sum()
 
-    at = model.surface.log_albedo
+    at = model.atmosphere.surface.log_albedo
     step = 1e-5
     np.testing.assert_allclose(
         jax.grad(total)(at)[0],

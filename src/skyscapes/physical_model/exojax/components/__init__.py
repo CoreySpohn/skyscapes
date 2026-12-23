@@ -47,7 +47,7 @@ from .species import (
     build_bulk_prebuilt,
     build_species_prebuilt,
 )
-from .surface import EmittingSurface, FlatSurface, WavelengthDependentSurface
+from .surface import FlatSurface, WavelengthDependentSurface
 from .tp import PolynomialTPProfile, PowerLawTPProfile
 
 __all__ = [
@@ -64,7 +64,6 @@ __all__ = [
     "BulkGasResidual",
     "ConstantMmr",
     "Contribution",
-    "EmittingSurface",
     "FlatSurface",
     "GrayCloud",
     "MieCloud",

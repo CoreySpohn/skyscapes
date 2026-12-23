@@ -1,0 +1,267 @@
+"""One atmosphere read by the reflected-light and the thermal model.
+
+The real ExoJAX radiative-transfer engines are built without line lists; a
+made-up cross section that depends on temperature stands for the one gas.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from hwoutils import constants as const
+from hwoutils.constants import G_si, Mearth2kg, Msun2kg, Rearth2m
+
+from skyscapes.physical_model import (
+    ExoJaxEmissionModel,
+    ExoJaxPhysicalModel,
+    PrecomputedPhysicalModel,
+    SumPhysicalModel,
+)
+from skyscapes.physical_model.exojax import (
+    Atmosphere,
+    FlatSurface,
+    GrayCloud,
+    NullScattering,
+    PolynomialTPProfile,
+    build_exojax_emission_engines,
+    build_exojax_engines,
+)
+
+# A grid of this size tests the plumbing, not spectral convergence.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:Resolution may be too small:UserWarning"
+)
+
+N_NU = 200
+N_LAYERS = 30
+
+
+class _WarmOpa:
+    """A cross section [cm^2] that grows with the square of the temperature."""
+
+    def __init__(self, n_nu, strength):
+        self.shape = jnp.linspace(0.2, 1.0, n_nu) * strength
+
+    def xsmatrix(self, Tarr, pressure):
+        return (Tarr / 300.0)[:, None] ** 2 * self.shape
+
+
+@pytest.fixture(scope="module")
+def engines():
+    """Reflected and thermal engines, each with the made-up gas."""
+    reflected = build_exojax_engines(
+        molecules=(),
+        bulk_gas="N2",
+        low_nm=700.0,
+        high_nm=800.0,
+        n_wavenumbers=N_NU,
+        n_layers=N_LAYERS,
+    )
+    thermal = build_exojax_emission_engines(
+        molecules=(), n_wavenumbers=N_NU, n_layers=N_LAYERS
+    )
+    for built, strength in ((reflected, 3e-24), (thermal, 3e-23)):
+        n_nu = built["n_nu"]
+        built["species_prebuilt"] = {
+            "H2O": {
+                "molmass": 18.0,
+                "opa": _WarmOpa(n_nu, strength),
+                "rayleigh_xs": jnp.zeros(n_nu),
+            }
+        }
+    return reflected, thermal
+
+
+def _air(**changes):
+    """One warm planet with one gas over a gray ground."""
+    fields = dict(
+        species={"H2O": jnp.array([-2.5])},
+        tp_profile=PolynomialTPProfile(coefficients=jnp.array([[285.0, 40.0]])),
+        surface=FlatSurface(log_albedo=jnp.log10(jnp.array([0.3]))),
+        log_gravity_cgs=jnp.array([2.99]),
+    )
+    fields.update(changes)
+    return Atmosphere(**fields)
+
+
+def _pair(engines, air, directions="column"):
+    """The reflected and the thermal model of one record."""
+    reflected, thermal = engines
+    return (
+        ExoJaxPhysicalModel.from_engines(reflected, air, directions=directions),
+        ExoJaxEmissionModel.from_engines(thermal, air),
+    )
+
+
+def _airless(engines, albedo, ground_K, directions="column"):
+    """A planet with no gas, no bulk gas and no cloud."""
+    reflected, thermal = engines
+    reflected = dict(reflected, bulk_prebuilt=None)
+    air = _air(
+        species={},
+        bulk=None,
+        surface=FlatSurface(log_albedo=jnp.log10(jnp.array([albedo]))),
+        surface_temperature_K=jnp.array([ground_K]),
+    )
+    reflected, thermal = _pair((reflected, thermal), air, directions)
+    # Without a gas there is nothing for Rayleigh's law to scatter from.
+    reflected = eqx.tree_at(lambda m: m.scattering, reflected, NullScattering())
+    return reflected, thermal
+
+
+def _planck(nu_cm, temperature_K):
+    """``pi B_nu`` [erg/s/cm^2/cm^-1] from the Planck law."""
+    h, c, k = const.h * 1e7, const.c * 1e2, const.k_B * 1e7
+    x = h * c * nu_cm / (k * temperature_K)
+    return np.pi * 2.0 * h * c**2 * nu_cm**3 / np.expm1(x)
+
+
+LEAVES = {
+    "gravity": lambda a: a.log_gravity_cgs,
+    "gas": lambda a: a.species[0].profile.log_mmr,
+    "temperature": lambda a: a.tp_profile.coefficients,
+}
+# The step of the central difference, on the first entry of each leaf.
+STEPS = {"gravity": 1e-4, "gas": 1e-4, "temperature": 1e-2}
+
+
+def test_one_leaf_of_the_record_moves_both_spectra(engines):
+    """Gravity, a gas and a temperature each move reflected and thermal light."""
+    model = SumPhysicalModel(_pair(engines, _air()))
+
+    def spectra(model):
+        reflected, thermal = model.parts
+        return (
+            jnp.mean(reflected.reflectivity()),
+            jnp.mean(thermal.emergent_flux()),
+        )
+
+    for i in range(2):
+        slopes = eqx.filter_grad(lambda m, i=i: spectra(m)[i])(model).atmosphere
+        value = spectra(model)[i]
+        for name, leaf in LEAVES.items():
+
+            def moved(step, leaf=leaf, i=i):
+                x = leaf(model.atmosphere)
+                return spectra(
+                    eqx.tree_at(
+                        lambda m: leaf(m.atmosphere),
+                        model,
+                        x.at[(0,) * x.ndim].add(step),
+                    )
+                )[i]
+
+            step = STEPS[name]
+            difference = (moved(step) - moved(-step)) / (2 * step)
+            slope = leaf(slopes).ravel()[0]
+            assert jnp.isfinite(slope), name
+            # Each moves its spectrum by more than rounding.
+            assert abs(slope) * step > 1e-9 * abs(value), (i, name)
+            np.testing.assert_allclose(slope, difference, rtol=1e-5, err_msg=name)
+
+
+@pytest.mark.parametrize("log_mmr", [-7.0, -2.0, 0.0])
+def test_isothermal_air_over_black_ground_sends_planck(engines, log_mmr):
+    """Thin or thick, air at the ground's temperature shows that temperature."""
+    air = _air(
+        species={"H2O": jnp.array([log_mmr])},
+        tp_profile=PolynomialTPProfile(coefficients=jnp.array([[280.0]])),
+        surface=FlatSurface(log_albedo=jnp.array([-jnp.inf])),
+    )
+    model = ExoJaxEmissionModel.from_engines(engines[1], air)
+    expected = _planck(np.asarray(model.nu_grid.array()), 280.0)
+    np.testing.assert_allclose(model.emergent_flux()[0], expected, rtol=1e-6)
+
+
+@pytest.mark.parametrize("directions", ["column", 4])
+def test_planet_without_air(engines, directions):
+    """It reflects by its albedo and glows by one less than it."""
+    albedo, ground_K = 0.3, 280.0
+    reflected, thermal = _airless(engines, albedo, ground_K, directions)
+    phase = jnp.array([[0.0, 1.0]])
+    contrast = reflected.contrast_cube(
+        phase, jnp.ones((1, 2)), jnp.array([750.0]), jnp.array([1.0])
+    )[0, 0]
+    alpha = phase[0]
+    lambert = (jnp.sin(alpha) + (jnp.pi - alpha) * jnp.cos(alpha)) / jnp.pi
+    ratio = const.Rearth2m / const.AU2m
+    np.testing.assert_allclose(
+        contrast, 2.0 / 3.0 * albedo * lambert * ratio**2, rtol=2e-3
+    )
+    nu = np.asarray(thermal.nu_grid.array())
+    np.testing.assert_allclose(
+        thermal.emergent_flux()[0], (1 - albedo) * _planck(nu, ground_K), rtol=1e-6
+    )
+
+
+@pytest.mark.parametrize("directions", ["column", 4])
+def test_part_clouded_weighs_cloudy_and_clear(engines, directions, tmp_path):
+    """Cloud cover mixes two skies over one gravity, gas and ground."""
+    cloud = GrayCloud(
+        log_pressure_bar=jnp.array([-0.3]), log_opt_depth=jnp.array([0.7])
+    )
+    args = (
+        jnp.array([[0.4, 2.0]]),
+        jnp.ones((1, 2)),
+        jnp.array([720.0, 780.0]),
+        jnp.array([1.0]),
+    )
+
+    def light(**sky):
+        model = ExoJaxPhysicalModel.from_engines(
+            engines[0], _air(**sky), directions=directions
+        )
+        return model, model.contrast_cube(*args)
+
+    cloudy, clear = light(clouds=cloud)[1], light()[1]
+    assert not np.allclose(clear, cloudy, rtol=1e-2, atol=0)
+    part, mixed = light(clouds=cloud, cloud_cover=jnp.array([0.25]))
+    np.testing.assert_allclose(mixed, 0.25 * cloudy + 0.75 * clear, rtol=1e-12)
+
+    path = tmp_path / "part.npz"
+    PrecomputedPhysicalModel.from_physical_model(part).save(path)
+    stored = PrecomputedPhysicalModel.load(path)
+    np.testing.assert_allclose(stored.contrast_cube(*args), mixed, rtol=1e-12)
+
+
+def test_gravity_follows_from_mass_and_radius_unless_stated(engines):
+    """One Earth mass in one Earth radius has Earth's gravity."""
+    planet = SimpleNamespace(
+        present=jnp.array([True]),
+        mass_Msun=jnp.array([Mearth2kg / Msun2kg]),
+        Rp_Rearth=jnp.array([1.0]),
+    )
+    earth = np.log10(100.0 * G_si * Mearth2kg / Rearth2m**2)
+    stated = _air(log_gravity_cgs=jnp.array([earth]))
+    assert stated.at_geometry(planet) is stated
+    model = ExoJaxEmissionModel.from_engines(engines[1], _air(log_gravity_cgs=None))
+    with pytest.raises(ValueError, match="log_gravity_cgs"):
+        model.emergent_flux()
+    np.testing.assert_allclose(
+        model.at_geometry(planet).emergent_flux(),
+        ExoJaxEmissionModel.from_engines(engines[1], stated).emergent_flux(),
+        rtol=1e-12,
+    )
+
+
+def test_a_sum_holds_one_atmosphere_once(engines):
+    """Two records are refused, and one is stored in one place."""
+    reflected, thermal = _pair(engines, _air())
+    model = SumPhysicalModel((reflected, thermal))
+    assert all(part.atmosphere is None for part in model.components)
+    # A sum of a sum, and a sum of its own parts, hold the same record.
+    for again in (SumPhysicalModel((model,)), SumPhysicalModel(model.parts)):
+        assert jax.tree.structure(again) == jax.tree.structure(model)
+    amounts = [
+        path
+        for path, _ in jax.tree_util.tree_flatten_with_path(model)[0]
+        if "log_mmr" in jax.tree_util.keystr(path)
+    ]
+    assert len(amounts) == 1
+    with pytest.raises(ValueError, match="one atmosphere"):
+        SumPhysicalModel((reflected, _pair(engines, _air())[1]))

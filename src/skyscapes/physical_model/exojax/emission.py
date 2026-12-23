@@ -2,8 +2,8 @@
 
 The thermal-infrared counterpart of
 :class:`~skyscapes.physical_model.exojax.physical_model.ExoJaxPhysicalModel`.
-It shares that model's species records, opacity engines, mixing-ratio
-profiles and :class:`~.components.absorption.Absorption` component, and
+It reads the same :class:`~.atmosphere.Atmosphere` and shares that model's
+:class:`~.components.absorption.Absorption` component, and
 integrates pure-absorption transfer locally using ExoJAX's ``ArtEmisPure``
 pressure grid, opacity and angular quadrature plus an opaque emitting ground.
 Optional cached HITRAN collision-induced absorption adds molecular-pair continua.
@@ -20,13 +20,19 @@ Known omissions:
 Example::
 
     import jax.numpy as jnp
-    from skyscapes.physical_model.exojax import ExoJaxEmissionModel
+    from skyscapes.physical_model.exojax import (
+        Atmosphere, ExoJaxEmissionModel, FlatSurface, PolynomialTPProfile,
+    )
 
-    model = ExoJaxEmissionModel.from_default_setup(
-        log_mmrs={"H2O": jnp.array([-3.0]), "CO2": jnp.array([-3.4])},
-        temperature_coefficients=jnp.array([[285.2, 146.6, 99.7, 23.1, 1.7]]),
+    air = Atmosphere(
+        species={"H2O": jnp.array([-3.0]), "CO2": jnp.array([-3.4])},
+        tp_profile=PolynomialTPProfile(
+            coefficients=jnp.array([[285.2, 146.6, 99.7, 23.1, 1.7]])
+        ),
+        surface=FlatSurface(log_albedo=jnp.array([-jnp.inf])),  # black ground
         log_gravity_cgs=jnp.array([2.99]),
     )
+    model = ExoJaxEmissionModel.from_default_setup(air)
     flux_jy = model.flux_density_jy(
         wavelength_nm=jnp.linspace(4000.0, 18500.0, 500),
         Rp_Rearth=jnp.array([1.0]),
@@ -37,7 +43,7 @@ Example::
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 import equinox as eqx
 import interpax
@@ -47,7 +53,7 @@ from exojax.rt import ArtEmisPure
 from exojax.utils.constants import m_u
 from exojax.utils.grids import wavenumber_grid
 from hwoutils import constants as const
-from hwoutils.constants import G_si, Mearth2kg, Rearth2AU, Rearth2m
+from hwoutils.constants import Rearth2AU
 from hwoutils.conversions import (
     cgs_per_wavenumber_to_w_per_nm_per_m2,
     jy_to_photons_per_nm_per_m2,
@@ -58,29 +64,16 @@ from hwoutils.conversions import (
     w_per_nm_per_m2_to_photons_per_nm_per_m2,
     wavenumber_cm_to_nm,
 )
-from hwoutils.leaves import HostGrid, as_float_leaf
+from hwoutils.leaves import HostGrid
 from hwoutils.planck import brightness_temperature, planck_photon_radiance
 from hwoutils.precision import require_float64
 from jaxtyping import Array
-from optixstuff.spectral import Knots
 
 from ..._dtype import _working_dtype
-from ..._tables import wavenumber_knots
-from ..base import AbstractPhysicalModel
+from .atmosphere import AbstractExoJaxModel, Atmosphere, _opacities
 from .cia import TabulatedCIA, cia_path, load_cia
-from .components import (
-    Absorption,
-    EmittingSurface,
-    MolecularSpecies,
-    PolynomialTPProfile,
-)
-from .components.mmr_profile import AbstractMmrProfile
-from .components.species import (
-    _assemble_species,
-    _check_species_planet_axis,
-    _prepare_species,
-    _species_at_planet,
-)
+from .components import Absorption, MolecularSpecies
+from .components.species import _prepare_species
 
 # Optical depth of the opaque ground layer; exp(-tau / mu) underflows to
 # exactly zero for every quadrature angle.
@@ -108,20 +101,6 @@ def _top_of_atmosphere_flux(
     above = jnp.concatenate([jnp.ones_like(trans[:, :1]), trans[:, :-1]], axis=1)
     intensity = jnp.sum(source[None] * (above - trans), axis=1)  # (M, n_nu)
     return jnp.einsum("m,m,mn->n", 2.0 * mus, weights, intensity)
-
-
-def log_gravity_cgs_from_mass_radius(mass_Mearth: Array, radius_Rearth: Array) -> Array:
-    """Log10 surface gravity [cm/s^2] from mass and radius in Earth units.
-
-    Args:
-        mass_Mearth: Planet mass [Earth masses].
-        radius_Rearth: Planet radius [Earth radii].
-
-    Returns:
-        Log10 of the surface gravity in cm/s^2, same shape as the inputs.
-    """
-    g_si = G_si * mass_Mearth * Mearth2kg / (radius_Rearth * Rearth2m) ** 2
-    return jnp.log10(g_si * (const.nm2cm / const.nm2m))
 
 
 def build_exojax_emission_engines(
@@ -236,26 +215,18 @@ def build_exojax_emission_engines(
     }
 
 
-def _leaf_dict(values):
-    """Convert each value of a mapping to a working-precision leaf."""
-    return {key: as_float_leaf(value) for key, value in values.items()}
-
-
-class ExoJaxEmissionModel(AbstractPhysicalModel):
+class ExoJaxEmissionModel(AbstractExoJaxModel):
     """Thermal-emission planet model over ExoJAX's ``ArtEmisPure``.
 
-    Per-planet state (PyTree leaves, shape ``(K, ...)``): gravity, the
-    species mixing-ratio profiles, the polynomial T-P coefficients and the
-    ground temperature and emissivity. The spectrum is the disk-integrated
-    flux of a uniformly emitting planet; see the module docstring for the
-    omissions.
+    It reads an :class:`Atmosphere`: gravity, gases, temperatures and ground.
+    Clouds and the bulk gas do not enter. The ground emits by one less than its
+    albedo. The spectrum is the disk-integrated flux of a uniformly emitting
+    planet; see the module docstring for the omissions.
 
     Attributes:
-        log_gravity_cgs: Log10 surface gravity [cm/s^2], shape ``(K,)``.
-        species: Tuple of :class:`MolecularSpecies`. Each holds an HITRAN
-            opacity engine built by :func:`build_exojax_emission_engines`.
-        tp_profile: :class:`PolynomialTPProfile`.
-        surface: :class:`EmittingSurface`.
+        atmosphere: The planets' :class:`Atmosphere`.
+        opacities: One :class:`MolecularSpecies` per gas, with the HITRAN
+            opacity engines of :func:`build_exojax_emission_engines`.
         absorption: :class:`Absorption` component (shared with the
             reflected-light model).
         rt_engine: ExoJAX ``ArtEmisPure`` instance. Its bottom pressure
@@ -263,49 +234,35 @@ class ExoJaxEmissionModel(AbstractPhysicalModel):
         nu_grid: Wavenumber grid [cm^-1]: static float64 host data, the exact
             values the opacity engine was built on.
         n_nu: Length of ``nu_grid``.
+        surface_pressure_bar: Pressure at the ground [bar].
         cia: Optional tabulated collision-induced absorption continua.
-        cia_vmr: Constant volume fractions for unmodeled CIA partners.
-        mean_molecular_weight: Mean atmospheric molecular mass [u] for CIA.
     """
 
-    log_gravity_cgs: Array
-    species: tuple[MolecularSpecies, ...]
-    tp_profile: PolynomialTPProfile
-    surface: EmittingSurface
+    atmosphere: Atmosphere | None
+    opacities: tuple[MolecularSpecies, ...]
     absorption: Absorption
     rt_engine: Any = eqx.field(static=True)
     nu_grid: HostGrid = eqx.field(static=True, converter=HostGrid)
     n_nu: int = eqx.field(static=True)
-
-    # The spectrum is points on the grid, a straight line in wavenumber between
-    # two of them.
-    held: ClassVar[str] = "linear"
-    _knot_method: ClassVar[str] = "linear-in-wavenumber"
-
-    def __check_init__(self):
-        """Refuse a species profile leaf whose leading axis is not the planet axis."""
-        _check_species_planet_axis(self)
-
-    @property
-    def knots(self) -> Knots:
-        """Knots [nm]: the native wavenumber grid converted in float64, sorted."""
-        return wavenumber_knots(self.nu_grid)
-
+    surface_pressure_bar: float = eqx.field(static=True)
     cia: tuple[TabulatedCIA, ...] = ()
-    cia_vmr: dict[str, Array] = eqx.field(default_factory=dict, converter=_leaf_dict)
-    mean_molecular_weight: Array = eqx.field(default=28.97, converter=as_float_leaf)
+
+    def _check_atmosphere(self, atmosphere: Atmosphere) -> None:
+        """Also require a volume fraction for every other collision partner."""
+        super()._check_atmosphere(atmosphere)
+        names = {gas.name for gas in atmosphere.species}
+        partners = {p for c in self.cia for p in c.partners}
+        missing = partners - names - atmosphere.cia_vmr.keys()
+        if missing:
+            raise ValueError(
+                f"Supply cia_vmr for unmodeled CIA partners: {sorted(missing)}"
+            )
 
     @classmethod
     def from_default_setup(
         cls,
+        atmosphere: Atmosphere,
         *,
-        log_mmrs: dict[str, Array | AbstractMmrProfile],
-        temperature_coefficients: Array,
-        log_gravity_cgs: Array,
-        surface_temperature_K: Array | None = None,
-        surface_emissivity: Array | None = None,
-        surface_emissivity_spectrum: Array | None = None,
-        molecules: tuple[str, ...] | None = None,
         low_nm: float = 4000.0,
         high_nm: float = 18500.0,
         n_wavenumbers: int = 6000,
@@ -317,26 +274,11 @@ class ExoJaxEmissionModel(AbstractPhysicalModel):
         crit: float = 0.0,
         cia_pairs: tuple[str, ...] = (),
         cia_dir: str | Path | None = None,
-        cia_vmr: dict[str, float] | None = None,
-        mean_molecular_weight: float = 28.97,
     ) -> ExoJaxEmissionModel:
-        """Build engines and default components in one call.
+        """Build the engines for an atmosphere's gases and the model, in one call.
 
         Args:
-            log_mmrs: Molecule name to per-planet log10 mass-mixing ratio,
-                shape ``(K,)`` (constant profile), or to an
-                :class:`AbstractMmrProfile`.
-            temperature_coefficients: Polynomial T-P coefficients
-                ``a_0 ... a_n`` [K] in ``log10 P[bar]``, shape ``(K, n + 1)``.
-            log_gravity_cgs: Log10 surface gravity [cm/s^2], ``(K,)``; see
-                :func:`log_gravity_cgs_from_mass_radius`.
-            surface_temperature_K: Ground temperature [K], ``(K,)``. Defaults
-                to the T-P profile evaluated at the surface pressure.
-            surface_emissivity: Ground emissivity, ``(K,)``. Defaults to 1.
-            surface_emissivity_spectrum: ``(n_nu,)`` emissivity shape.
-                Defaults to flat ones.
-            molecules: Override the molecule list (default: the keys of
-                ``log_mmrs``).
+            atmosphere: The planets' :class:`Atmosphere`.
             low_nm: See :func:`build_exojax_emission_engines`.
             high_nm: See :func:`build_exojax_emission_engines`.
             n_wavenumbers: See :func:`build_exojax_emission_engines`.
@@ -348,23 +290,12 @@ class ExoJaxEmissionModel(AbstractPhysicalModel):
             crit: See :func:`build_exojax_emission_engines`.
             cia_pairs: See :func:`build_exojax_emission_engines`.
             cia_dir: See :func:`build_exojax_emission_engines`.
-            cia_vmr: Constant volume fractions for CIA partners absent from
-                ``log_mmrs``, e.g. ``{"N2": 0.78, "O2": 0.21}``. Modeled
-                partners always use their mass profiles converted to VMR.
-            mean_molecular_weight: Atmospheric mean molecular mass [u],
-                constant with altitude and across planets. Used only for
-                CIA: MMR-to-VMR conversion and hydrostatic layer thickness.
-                The default 28.97 is appropriate for air; set it explicitly
-                for other bulk compositions.
 
         Returns:
-            An :class:`ExoJaxEmissionModel` with ``K`` planets, where ``K`` is
-            the leading length of ``log_gravity_cgs``.
+            An :class:`ExoJaxEmissionModel`.
         """
-        if molecules is None:
-            molecules = tuple(log_mmrs.keys())
         engines = build_exojax_emission_engines(
-            molecules=molecules,
+            molecules=tuple(gas.name for gas in atmosphere.species),
             low_nm=low_nm,
             high_nm=high_nm,
             n_wavenumbers=n_wavenumbers,
@@ -377,115 +308,33 @@ class ExoJaxEmissionModel(AbstractPhysicalModel):
             cia_pairs=cia_pairs,
             cia_dir=cia_dir,
         )
-        return cls.from_engines(
-            engines=engines,
-            species=_assemble_species(
-                log_mmrs,
+        return cls.from_engines(engines, atmosphere)
+
+    @classmethod
+    def from_engines(cls, engines: dict, atmosphere: Atmosphere) -> ExoJaxEmissionModel:
+        """Assemble a model from prebuilt engines (build once, fit many).
+
+        Args:
+            engines: Dict returned by :func:`build_exojax_emission_engines`,
+                built for at least the atmosphere's gases.
+            atmosphere: The planets' :class:`Atmosphere`.
+
+        Returns:
+            An :class:`ExoJaxEmissionModel`.
+        """
+        return cls(
+            atmosphere=atmosphere,
+            opacities=_opacities(
+                atmosphere,
                 engines["species_prebuilt"],
                 builder="build_exojax_emission_engines",
             ),
-            temperature_coefficients=temperature_coefficients,
-            log_gravity_cgs=log_gravity_cgs,
-            surface_temperature_K=surface_temperature_K,
-            surface_emissivity=surface_emissivity,
-            surface_emissivity_spectrum=surface_emissivity_spectrum,
-            surface_pressure_bar=surface_pressure_bar,
-            cia_vmr=cia_vmr,
-            mean_molecular_weight=mean_molecular_weight,
-        )
-
-    @classmethod
-    def from_engines(
-        cls,
-        *,
-        engines: dict,
-        species: tuple[MolecularSpecies, ...],
-        temperature_coefficients: Array,
-        log_gravity_cgs: Array,
-        surface_temperature_K: Array | None = None,
-        surface_emissivity: Array | None = None,
-        surface_emissivity_spectrum: Array | None = None,
-        surface_pressure_bar: float | None = None,
-        cia_vmr: dict[str, float] | None = None,
-        mean_molecular_weight: float = 28.97,
-    ) -> ExoJaxEmissionModel:
-        """Assemble a model from prebuilt engines (build once, fit many).
-
-        ``engines`` is the dict returned by
-        :func:`build_exojax_emission_engines`. ``surface_pressure_bar``
-        defaults to the static surface boundary stored in ``engines``.
-        ``cia_vmr`` supplies constant volume fractions for unmodeled CIA
-        partners. Modeled species use their live MMR profiles instead.
-        ``mean_molecular_weight`` [u] defaults to air (28.97); it sets CIA
-        layer thickness and converts modeled MMRs to VMRs.
-
-        Args:
-            engines: Dict returned by :func:`build_exojax_emission_engines`.
-            species: Species of the atmosphere, each holding its opacity
-                engine and mass-mixing-ratio profile.
-            temperature_coefficients: Polynomial T-P coefficients
-                ``a_0 ... a_n`` [K] in ``log10 P[bar]``, shape ``(K, n + 1)``
-                (a 1-D input is treated as one planet).
-            log_gravity_cgs: Log10 surface gravity [cm/s^2], shape ``(K,)``.
-            surface_temperature_K: Ground temperature [K], shape ``(K,)``.
-                Defaults to the T-P profile evaluated at the surface pressure.
-            surface_emissivity: Ground emissivity, shape ``(K,)``. Defaults
-                to 1.
-            surface_emissivity_spectrum: Emissivity shape on the wavenumber
-                grid, shape ``(n_nu,)``. Defaults to flat ones.
-            surface_pressure_bar: Surface pressure [bar] used to evaluate the
-                default ground temperature. Defaults to the value stored in
-                ``engines``.
-            cia_vmr: Constant volume fractions for CIA partners absent from
-                ``species``. Defaults to none.
-            mean_molecular_weight: Mean atmospheric molecular mass [u].
-
-        Returns:
-            An :class:`ExoJaxEmissionModel` with ``K`` planets.
-        """
-        cia = engines.get("cia_prebuilt", ())
-        cia_vmr = {} if cia_vmr is None else cia_vmr
-        names = {s.name for s in species}
-        missing = {p for c in cia for p in c.partners} - names - cia_vmr.keys()
-        if missing:
-            raise ValueError(
-                f"Supply cia_vmr for unmodeled CIA partners: {sorted(missing)}"
-            )
-        tp_profile = PolynomialTPProfile(
-            coefficients=jnp.atleast_2d(jnp.asarray(temperature_coefficients))
-        )
-        K = log_gravity_cgs.shape[0]
-        rt_engine = engines["rt_engine"]
-        n_nu = engines["n_nu"]
-        if surface_pressure_bar is None:
-            surface_pressure_bar = engines["surface_pressure_bar"]
-        if surface_temperature_K is None:
-            surface_temperature_K = jnp.stack(
-                [
-                    tp_profile.temperature(jnp.asarray(surface_pressure_bar), k)
-                    for k in range(K)
-                ]
-            )
-        if surface_emissivity is None:
-            surface_emissivity = jnp.ones(K)
-        if surface_emissivity_spectrum is None:
-            surface_emissivity_spectrum = jnp.ones(n_nu)
-        return cls(
-            log_gravity_cgs=log_gravity_cgs,
-            species=species,
-            tp_profile=tp_profile,
-            surface=EmittingSurface(
-                temperature_K=surface_temperature_K,
-                emissivity=surface_emissivity,
-                spectrum=surface_emissivity_spectrum,
-            ),
             absorption=Absorption(),
-            rt_engine=rt_engine,
+            rt_engine=engines["rt_engine"],
             nu_grid=engines["nu_grid"],
-            n_nu=n_nu,
-            cia=cia,
-            cia_vmr={name: jnp.asarray(value) for name, value in cia_vmr.items()},
-            mean_molecular_weight=mean_molecular_weight,
+            n_nu=engines["n_nu"],
+            surface_pressure_bar=engines["surface_pressure_bar"],
+            cia=engines.get("cia_prebuilt", ()),
         )
 
     def _cia_optical_depth(self, k: int) -> Array:
@@ -496,24 +345,25 @@ class ExoJaxEmissionModel(AbstractPhysicalModel):
         Reference: Karman et al. (2019), Icarus 328, 160.
         """
         temperature = self.layer_temperature(k)
-        dtype = _working_dtype(temperature, self.log_gravity_cgs)
+        air = self._atmosphere()
+        dtype = _working_dtype(temperature, air.log_gravity_cgs)
         pressure = jnp.asarray(np.asarray(self.rt_engine.pressure), dtype=dtype)
         pressure_widths = jnp.asarray(np.asarray(self.rt_engine.dParr), dtype=dtype)
-        gravity = 10.0 ** self.log_gravity_cgs[k]
+        gravity = self._gravity(k)
         k_cgs = const.k_B * const.J2erg
         density_per_nm3 = pressure * (1.0e6 * const.nm2cm**3 / k_cgs) / temperature
         dz_nm = (
             (k_cgs * const.cm2nm / m_u)
             * temperature
-            / (self.mean_molecular_weight * gravity)
+            / (air.mean_molecular_weight * gravity)
             * pressure_widths
             / pressure
         )
-        vmrs = dict(self.cia_vmr)
-        for species in _species_at_planet(self.species, k):
+        vmrs = dict(air.cia_vmr)
+        for species in self._gases_at(k):
             vmrs[species.name] = (
                 species.profile.evaluate(pressure)
-                * self.mean_molecular_weight
+                * air.mean_molecular_weight
                 / species.molmass
             )
         dtau = jnp.zeros((pressure.shape[0], self.n_nu), dtype=dtype)
@@ -534,24 +384,24 @@ class ExoJaxEmissionModel(AbstractPhysicalModel):
         Returns:
             Layer temperatures [K], shape ``(n_layers,)``.
         """
-        return self.tp_profile.compute_Tarr(
-            self.rt_engine, self.tp_profile.coefficients[k]
-        )
+        return self._atmosphere().tp_profile.compute_Tarr(self.rt_engine, k)
 
     def _emergent_flux_one_planet(self, k: int) -> Array:
         """Emergent flux of planet ``k`` [erg/s/cm^2/cm^-1], shape ``(n_nu,)``."""
-        gravity = 10.0 ** self.log_gravity_cgs[k]
+        air = self._atmosphere()
+        gravity = self._gravity(k)
         temperature = self.layer_temperature(k)
-        dtype = _working_dtype(
-            temperature,
-            gravity,
-            self.surface.temperature_K,
-            self.surface.emissivity,
-            self.surface.spectrum,
-        )
+        albedo = air.surface.compute_refl(k, self.knots.nm[::-1])
+        if air.surface_temperature_K is None:
+            ground_K = air.tp_profile.temperature(
+                jnp.asarray(self.surface_pressure_bar), k
+            )
+        else:
+            ground_K = air.surface_temperature_K[k]
+        dtype = _working_dtype(temperature, gravity, ground_K, albedo)
         pressure = jnp.asarray(np.asarray(self.rt_engine.pressure), dtype=dtype)
         dtau = self.absorption.compute(
-            _species_at_planet(self.species, k),
+            self._gases_at(k),
             temperature,
             pressure,
             gravity,
@@ -563,15 +413,14 @@ class ExoJaxEmissionModel(AbstractPhysicalModel):
 
         wavelength_nm = wavenumber_cm_to_nm(self.nu_grid.array(dtype))
         # The ground is an extra optically thick emitting bottom layer.
-        temperatures = jnp.concatenate(
-            [temperature, jnp.atleast_1d(self.surface.temperature_K[k])]
-        )
+        temperatures = jnp.concatenate([temperature, jnp.atleast_1d(ground_K)])
         photons = planck_photon_radiance(wavelength_nm, temperatures[..., None])
         source = jnp.pi * w_per_nm_per_m2_to_cgs_per_wavenumber(
             photons_per_nm_per_m2_to_w_per_nm_per_m2(photons, wavelength_nm),
             wavelength_nm,
         )
-        source = source.at[-1].multiply(self.surface.compute_emissivity(k))
+        # Kirchhoff: what the ground does not reflect, it emits.
+        source = source.at[-1].multiply(1.0 - albedo)
         ground = jnp.full((1, self.n_nu), _GROUND_OPTICAL_DEPTH, dtype=dtau.dtype)
         dtau = jnp.concatenate([dtau, ground])
         mus = jnp.asarray(np.asarray(self.rt_engine.mus), dtype=source.dtype)
@@ -587,8 +436,8 @@ class ExoJaxEmissionModel(AbstractPhysicalModel):
         Returns:
             Emergent flux [erg/s/cm^2/cm^-1], shape ``(K, n_nu)``.
         """
-        K = int(self.log_gravity_cgs.shape[0])
-        return jnp.stack([self._emergent_flux_one_planet(k) for k in range(K)])
+        planets = self._atmosphere().planets
+        return jnp.stack([self._emergent_flux_one_planet(k) for k in range(planets)])
 
     def brightness_temperature(self) -> Array:
         """Brightness temperature [K] on ``nu_grid``, shape ``(K, n_nu)``.
@@ -755,9 +604,10 @@ class ExoJaxEmissionModel(AbstractPhysicalModel):
         Returns:
             Summary string.
         """
-        species_label = ", ".join(s.name for s in self.species)
+        species_label = ", ".join(s.name for s in self.opacities)
+        planets = "?" if self.atmosphere is None else self.atmosphere.planets
         return (
-            f"ExoJaxEmissionModel(K={int(self.log_gravity_cgs.shape[0])}, "
+            f"ExoJaxEmissionModel(K={planets}, "
             f"species=[{species_label}], n_nu={self.n_nu}, "
             f"n_layers={int(self.rt_engine.pressure.shape[0])})"
         )

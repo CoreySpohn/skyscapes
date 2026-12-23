@@ -11,9 +11,12 @@ import pytest
 from hwoutils.testing import ulps
 
 from skyscapes.physical_model.exojax import (
+    Atmosphere,
     ConstantMmr,
     ExoJaxEmissionModel,
-    MolecularSpecies,
+    FlatSurface,
+    Gas,
+    PolynomialTPProfile,
     StratosphericPeakMmr,
     build_exojax_emission_engines,
 )
@@ -37,15 +40,27 @@ def _write_cia(path, pair, blocks):
                 stream.write(f"{x} {y} 0\n")  # optional uncertainty column
 
 
-def _model(engines, **kwargs):
-    return ExoJaxEmissionModel.from_engines(
-        engines=engines,
-        species=kwargs.pop("species", ()),
-        temperature_coefficients=jnp.array([[250.0]]),
-        log_gravity_cgs=jnp.array([3.0]),
-        surface_temperature_K=jnp.array([300.0]),
+def _air(species=(), coefficients=((250.0,),), **kwargs):
+    """A black ground at 300 K under the gases given as (name, profile)."""
+    planets = len(coefficients)
+    return Atmosphere(
+        species=tuple(Gas(name, profile) for name, profile in species),
+        tp_profile=PolynomialTPProfile(coefficients=jnp.asarray(coefficients)),
+        surface=FlatSurface(log_albedo=jnp.full(planets, -jnp.inf)),
+        log_gravity_cgs=jnp.full(planets, 3.0),
         **kwargs,
     )
+
+
+def _engines(engines, species=()):
+    """The engines with a lineless opacity of 32 g/mol for each gas."""
+    one = {"molmass": 32.0, "opa": None, "rayleigh_xs": jnp.zeros(engines["n_nu"])}
+    return dict(engines, species_prebuilt={name: one for name, _ in species})
+
+
+def _model(engines, species=(), **kwargs):
+    air = _air(species, surface_temperature_K=jnp.array([300.0]), **kwargs)
+    return ExoJaxEmissionModel.from_engines(_engines(engines, species), air)
 
 
 def test_empty_cia_is_bitwise_identical(tmp_path):
@@ -148,15 +163,7 @@ def test_cia_uses_profile_vmr_and_hydrostatic_column(constant_engines):
     18, allowing 4 * 18 roundings for the exponent and 20 for the source,
     transmissions, and ray sums when comparing eager and fused evaluation.
     """
-    species = (
-        MolecularSpecies(
-            name="O2",
-            molmass=32.0,
-            opa=None,
-            rayleigh_xs=jnp.zeros(20),
-            profile=ConstantMmr(jnp.array([np.log10(0.2 * 32.0 / 28.97)])),
-        ),
-    )
+    species = (("O2", ConstantMmr(jnp.array([np.log10(0.2 * 32.0 / 28.97)]))),)
     model = _model(constant_engines, species=species, cia_vmr={"N2": 0.78})
     actual = model._cia_optical_depth(0)
     pressure = np.asarray(model.rt_engine.pressure)
@@ -176,7 +183,7 @@ def test_cia_uses_profile_vmr_and_hydrostatic_column(constant_engines):
     )
 
     def flux(vmr):
-        changed = eqx.tree_at(lambda m: m.cia_vmr["N2"], model, vmr)
+        changed = eqx.tree_at(lambda m: m.atmosphere.cia_vmr["N2"], model, vmr)
         return jnp.mean(changed.emergent_flux())
 
     assert np.isfinite(jax.grad(flux)(jnp.array(0.78)))
@@ -224,21 +231,10 @@ def test_cia_profiles_follow_planet_and_layer(constant_engines):
         log_peak_pressure_bar=jnp.array([-1.0, -1.0]),
         log_sigma_decades=jnp.array([0.5, 0.5]),
     )
-    species = (
-        MolecularSpecies(
-            profile=profile,
-            name="O2",
-            molmass=32.0,
-            opa=None,
-            rayleigh_xs=jnp.zeros(20),
-        ),
-    )
+    species = (("O2", profile),)
     model = ExoJaxEmissionModel.from_engines(
-        engines=constant_engines,
-        species=species,
-        temperature_coefficients=jnp.array([[250.0], [250.0]]),
-        log_gravity_cgs=jnp.array([3.0, 3.0]),
-        cia_vmr={"N2": 0.78, "O2": 0.0},
+        _engines(constant_engines, species),
+        _air(species, ((250.0,), (250.0,)), cia_vmr={"N2": 0.78, "O2": 0.0}),
     )
     tau0 = model._cia_optical_depth(0)
     tau1 = model._cia_optical_depth(1)
@@ -258,13 +254,11 @@ def test_cia_constructs_under_jit_and_temperature_gradient(constant_engines):
     """Temperature interpolation remains live during traced construction."""
 
     def construct(temperature):
-        model = ExoJaxEmissionModel.from_engines(
-            engines=constant_engines,
-            species=(),
-            temperature_coefficients=temperature.reshape(1, 1),
-            log_gravity_cgs=jnp.array([3.0]),
-            surface_temperature_K=jnp.array([300.0]),
-            cia_vmr={"N2": 0.78, "O2": 0.21},
+        model = _model(constant_engines, cia_vmr={"N2": 0.78, "O2": 0.21})
+        model = eqx.tree_at(
+            lambda m: m.atmosphere.tp_profile.coefficients,
+            model,
+            temperature.reshape(1, 1),
         )
         return jnp.mean(model.emergent_flux())
 
@@ -330,27 +324,15 @@ def test_emission_model_refuses_a_shared_layer_array(constant_engines):
     layers, a length-3 profile would be sliced as if its layers were planets;
     scalar-per-planet and (planets, n) profiles are accepted.
     """
-    kwargs = dict(
-        engines=constant_engines,
-        temperature_coefficients=jnp.array([[250.0], [250.0]]),
-        log_gravity_cgs=jnp.array([3.0, 3.0]),
-        cia_vmr={"N2": 0.78, "O2": 0.0},
-    )
 
-    def species(log_mmr):
-        return (
-            MolecularSpecies(
-                profile=ConstantMmr(log_mmr),
-                name="O2",
-                molmass=32.0,
-                opa=None,
-                rayleigh_xs=jnp.zeros(20),
-            ),
+    def build(log_mmr):
+        species = (("O2", ConstantMmr(log_mmr)),)
+        return ExoJaxEmissionModel.from_engines(
+            _engines(constant_engines, species),
+            _air(species, ((250.0,), (250.0,)), cia_vmr={"N2": 0.78, "O2": 0.0}),
         )
 
     for ok in (jnp.array(-1.0), jnp.full((2,), -1.0), jnp.full((2, 5), -1.0)):
-        ExoJaxEmissionModel.from_engines(species=species(ok), **kwargs)
+        build(ok)
     with pytest.raises(ValueError, match="layer count"):
-        ExoJaxEmissionModel.from_engines(
-            species=species(jnp.full((3,), -1.0)), **kwargs
-        )
+        build(jnp.full((3,), -1.0))

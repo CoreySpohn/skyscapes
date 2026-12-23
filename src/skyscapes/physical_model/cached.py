@@ -151,7 +151,8 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
                 reflectivity = jnp.asarray(data["reflectivity"])
             else:
                 reflectivity = Reflection(
-                    *(jnp.asarray(data[name]) for name in _REFLECTION_ARRAYS)
+                    *(jnp.asarray(data[name]) for name in _REFLECTION_ARRAYS),
+                    cover=jnp.asarray(data["cover"]) if "cover" in data else None,
                 )
             nu_grid = np.asarray(data["nu_grid"], dtype=np.float64)
         return cls(
@@ -179,6 +180,8 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
                 name: np.asarray(getattr(self.reflectivity, name))
                 for name in _REFLECTION_ARRAYS
             }
+            if self.reflectivity.cover is not None:
+                arrays["cover"] = np.asarray(self.reflectivity.cover)
         np.savez(
             path,
             cache_format_version=np.asarray(CACHE_FORMAT_VERSION),

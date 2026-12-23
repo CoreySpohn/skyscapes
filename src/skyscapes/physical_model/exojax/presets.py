@@ -5,7 +5,7 @@ Each preset is a dict mapping molecule name to volume mixing ratio
 literature). :func:`vmr_dict_to_log_mmr_dict` converts to log10
 mass-mixing ratios at construction time using a bulk gas (default
 N2) to fill the residual, returning the dict shape
-``ExoJaxPhysicalModel.from_default_setup`` consumes for ``log_mmrs``.
+``Atmosphere`` takes as ``species``.
 
 The four Earth-epoch presets bracket the modern oxygenated atmosphere
 plus three earlier states (Archean, Early Proterozoic, Late
@@ -20,19 +20,22 @@ Example::
 
     import jax.numpy as jnp
     from skyscapes.physical_model import ExoJaxPhysicalModel
+    from skyscapes.physical_model.exojax import (
+        Atmosphere, FlatSurface, PowerLawTPProfile,
+    )
     from skyscapes.physical_model.exojax.presets import (
         EARTH_MODERN_VMRS, vmr_dict_to_log_mmr_dict,
     )
 
-    log_mmrs = vmr_dict_to_log_mmr_dict(EARTH_MODERN_VMRS, K=1)
-    model = ExoJaxPhysicalModel.from_default_setup(
-        directions=6,
-        log_mmrs=log_mmrs,
-        T_eq_K=jnp.full((1,), 288.0),
-        T_alpha=jnp.full((1,), 0.07),
-        log_surface_albedo=jnp.full((1,), jnp.log10(0.3)),
+    air = Atmosphere(
+        species=vmr_dict_to_log_mmr_dict(EARTH_MODERN_VMRS, K=1),
+        tp_profile=PowerLawTPProfile(
+            T_eq_K=jnp.full((1,), 288.0), T_alpha=jnp.full((1,), 0.07)
+        ),
+        surface=FlatSurface(log_albedo=jnp.full((1,), jnp.log10(0.3))),
         log_gravity_cgs=jnp.full((1,), jnp.log10(981.0)),
     )
+    model = ExoJaxPhysicalModel.from_default_setup(air, directions=6)
 """
 
 from __future__ import annotations
@@ -179,8 +182,7 @@ def vmr_dict_to_log_mmr_dict(
     """Convert VMR dict to log10 MMR dict with K-shaped arrays.
 
     Each value in the returned dict is shape ``(K,)`` so it can be
-    passed directly as ``log_mmrs=`` to
-    :meth:`ExoJaxPhysicalModel.from_default_setup`. The same VMR is used
+    passed directly as ``species=`` to :class:`Atmosphere`. The same VMR is used
     for every planet -- to give per-planet variation, modify the
     returned arrays before constructing the atmosphere.
 
@@ -247,8 +249,8 @@ def vmr_dict_to_earth_profile_dict(
         bulk_gas: Implicit residual gas name.
 
     Returns:
-        ``{name: AbstractMmrProfile}`` ready to pass as
-        ``log_mmrs=`` to :meth:`ExoJaxPhysicalModel.from_default_setup`.
+        ``{name: AbstractMmrProfile}`` ready to pass as ``species=`` to
+        :class:`Atmosphere`.
     """
     mmrs = vmr_dict_to_mmr_dict(vmrs, bulk_gas=bulk_gas)
     profiles: dict[str, AbstractMmrProfile] = {}

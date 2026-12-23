@@ -62,20 +62,11 @@ class MieCloud(AbstractClouds):
     sigmag: float = eqx.field(static=True, default=2.0)
     log_sigma: float = eqx.field(static=True, default=DEFAULT_CLOUD_LOG_SIGMA)
 
-    def compute(
-        self,
-        log_pressure_bar_scalar: Array,
-        log_opt_depth_scalar: Array,
-        pressure: Array,
-        n_nu: int,
-    ) -> Contribution:
+    def compute(self, k: int, pressure: Array, n_nu: int) -> Contribution:
         """Mie-cloud contribution: gray-depth distribution, spectral ssa/g.
 
         Args:
-            log_pressure_bar_scalar: Log10 cloud-deck pressure [bar] of one
-                planet, scalar.
-            log_opt_depth_scalar: Log10 vertically integrated cloud extinction
-                optical depth of one planet, scalar.
+            k: Planet index.
             pressure: Layer pressures [bar], shape ``(n_layers,)``.
             n_nu: Number of wavenumber grid points.
 
@@ -85,9 +76,10 @@ class MieCloud(AbstractClouds):
         """
         n_layers = pressure.shape[0]
         log_p_layers = jnp.log10(pressure)
-        log_w = -0.5 * ((log_p_layers - log_pressure_bar_scalar) / self.log_sigma) ** 2
+        deck = self.log_pressure_bar[k]
+        log_w = -0.5 * ((log_p_layers - deck) / self.log_sigma) ** 2
         cloud_weights = jax.nn.softmax(log_w)
-        tau_total = 10.0**log_opt_depth_scalar
+        tau_total = 10.0 ** self.log_opt_depth[k]
         dtau_layer = tau_total * cloud_weights  # (n_layers,)
         dtau = jnp.broadcast_to(dtau_layer[:, None], (n_layers, n_nu))
 
