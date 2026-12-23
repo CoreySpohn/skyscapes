@@ -251,13 +251,19 @@ class Scene(eqx.Module):
             it is the one live orientation of the disk and of the visualization
             outlines in the right-handed (east, north, away) sky frame; parametric
             disks carry no orientation of their own and the scene passes these to
-            every disk read. Both are array leaves, so a fit can free them.
+            every disk read. ``AYOExozodi`` is round and reads neither, so an
+            inclination set beside it changes nothing. Both are array leaves,
+            so a fit can free them.
             ``io.from_exovista`` preserves the FITS star header's I. Planet
             orbits and loaded disk images already carry their own geometry.
         midplane_position_angle_deg: Major-axis position angle north through
             east [deg]. ExoVista headers map to (90 + PA) modulo 360.
         body_index: Static permutation mapping flattened scene planet indices to
             zero-based chain planet indices. Defaults to the identity.
+        dust_free: That a missing ``disk`` or ``local_zodi`` is meant. A scene
+            without one of them and without this word holds no dust either, but
+            code that turns a scene into measured light may refuse it, since the
+            dust is most of the background of a small planet.
         field_sources: Optional unbound point sources, background stars and
             compact galaxies (:class:`~skyscapes.scene.FieldSources`). Their light
             is rendered off axis like a planet's and is not scaled by the host
@@ -282,6 +288,7 @@ class Scene(eqx.Module):
         default_factory=lambda: jnp.asarray(0.0)
     )
     body_index: tuple[int, ...] = eqx.field(static=True, default=())
+    dust_free: bool = eqx.field(static=True, default=False)
     field_sources: FieldSources | None = None
     field_galaxies: FieldGalaxies | None = None
 
@@ -414,6 +421,7 @@ class Scene(eqx.Module):
         valid=None,
         field_sources=None,
         field_galaxies=None,
+        dust_free=False,
     ):
         """Compose photometry and a fixed Jacobi hierarchy.
 
@@ -435,7 +443,9 @@ class Scene(eqx.Module):
                 marks all valid.
             field_sources: Optional unbound point sources, or None.
             field_galaxies: Optional resolved background galaxies, or None.
+            dust_free: That a missing disk or local zodi is meant.
         """
+        self.dust_free = bool(dust_free)
         self.star = star
         self.planets = (planets,) if isinstance(planets, Planet) else tuple(planets)
         self.dynamics = dynamics
@@ -530,6 +540,7 @@ class Scene(eqx.Module):
         local_zodi=None,
         field_sources=None,
         field_galaxies=None,
+        dust_free=False,
     ):
         """Build a Jacobi chain from elements and masses in scene planet order.
 
@@ -609,6 +620,7 @@ class Scene(eqx.Module):
             local_zodi: Optional local zodiacal light model, or None.
             field_sources: Optional unbound point sources, or None.
             field_galaxies: Optional resolved background galaxies, or None.
+            dust_free: That a missing disk or local zodi is meant.
 
         Returns:
             The assembled scene.
@@ -663,6 +675,7 @@ class Scene(eqx.Module):
             midplane_position_angle_deg=midplane_position_angle_deg,
             field_sources=field_sources,
             field_galaxies=field_galaxies,
+            dust_free=dust_free,
         )
 
     @classmethod
@@ -690,6 +703,7 @@ class Scene(eqx.Module):
         local_zodi=None,
         field_sources=None,
         field_galaxies=None,
+        dust_free=False,
     ):
         """Build a Jacobi chain from one snapshot in the (east, north, away) frame.
 
@@ -725,6 +739,7 @@ class Scene(eqx.Module):
             local_zodi: Optional local zodiacal light model.
             field_sources: Optional unbound point sources.
             field_galaxies: Optional resolved background galaxies.
+            dust_free: That a missing disk or local zodi is meant.
 
         Returns:
             The assembled scene with planets in their input order.
@@ -804,6 +819,7 @@ class Scene(eqx.Module):
             midplane_position_angle_deg=midplane_position_angle_deg,
             field_sources=field_sources,
             field_galaxies=field_galaxies,
+            dust_free=dust_free,
         )
 
     @classmethod

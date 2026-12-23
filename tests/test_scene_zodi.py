@@ -91,7 +91,7 @@ def test_ayo_exozodi_solar_twin_reduces_to_the_flat_ab_law():
     through the magnitude costs a few ulps). The star is at 10 pc, one AU is
     0.1 arcsec there, and the expected value is built from SI primitives.
     """
-    disk = AYOExozodi()
+    disk = AYOExozodi(3.0)
     np.testing.assert_array_equal(disk.spectral_breaks_nm(), np.empty(0))
     waves = jnp.array([450.0, 550.0, 750.0])
     twin = Star(
@@ -152,7 +152,7 @@ def test_ayo_exozodi_follows_the_host_colour_and_flux_scale():
     """
     star = BlackbodyStar(4000.0, 4.0e8)
     waves = jnp.array([450.0, 750.0])
-    disk = AYOExozodi()
+    disk = AYOExozodi(3.0)
     got = np.asarray(_read(disk, star, waves, 0.1, 0.0, 10.0))
     host = np.asarray(star.photon_flux_density(waves, 0.0, dist_pc=10.0))
     np.testing.assert_allclose(got[1] / got[0], host[1] / host[0], rtol=1e-12)
@@ -168,7 +168,7 @@ def test_ayo_exozodi_projected_separation_law():
 
     Exact powers of two set the ratios; 1e-12 allows JIT rounding in float64.
     """
-    disk = AYOExozodi()
+    disk = AYOExozodi(3.0)
     distances = jnp.array([10.0, 20.0, 10.0, 20.0])
     separations = jnp.array([0.1, 0.1, 0.2, 0.05])
 
@@ -192,7 +192,7 @@ def test_ayo_exozodi_projected_separation_law():
 
 def test_ayo_exozodi_disk_on_a_grid_and_in_a_scene():
     """Wavelength axes lead the sky grid, and Scene forwards to the disk."""
-    scene = _scene(disk=AYOExozodi())
+    scene = _scene(disk=AYOExozodi(3.0))
     east = jnp.linspace(0.1, 0.5, 4)[:, None]
     north = jnp.linspace(0.1, 0.3, 3)[None, :]
     wave = jnp.array([500.0, 600.0, 700.0])
@@ -218,3 +218,11 @@ def test_scene_sky_frame_is_the_dynamics_frame():
     assert scene.sky_frame is scene.dynamics.frame
     assert scene.sky_frame.ra_deg is scene.ra_deg
     assert _scene().sky_frame.ra_deg is None
+
+
+def test_missing_dust_is_said_and_the_level_of_an_exozodi_is_asked():
+    """Fails if a scene calls itself dust free unasked, or a level is assumed."""
+    assert not _scene().dust_free
+    assert _scene(dust_free=True).dust_free
+    with pytest.raises(TypeError, match="level_zodis"):
+        AYOExozodi()

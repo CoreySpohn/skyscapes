@@ -530,7 +530,7 @@ def test_star_and_world_identity(process):
         )
     )
     three = run(jax.random.key(0), stars, 3, stable=False, dust_free=True)
-    assert three.disk is None and three.local_zodi is None
+    assert three.disk is None and three.local_zodi is None and three.dust_free
     assert three.ra_deg is None and three.dec_deg is None
     assert three.photon_radiance_at(550.0, 0.0, 0.1, 0.0) == 0
     with pytest.raises(ValueError, match="no disk"):

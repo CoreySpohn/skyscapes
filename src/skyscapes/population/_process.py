@@ -465,6 +465,7 @@ class OccurrencePopulation(eqx.Module):
             valid=valid,
             midplane_inc_deg=like(mid_inc, mass),
             midplane_position_angle_deg=(90.0 + like(mid_pa, mass)) % like(360.0, mass),
+            dust_free=True,
         )
 
     def _draw_star(self, key, star, cumulative, stable):

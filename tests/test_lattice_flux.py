@@ -13,7 +13,7 @@ from optixstuff.light import BandRule, Lattice
 from optixstuff.spectral import Band
 from scipy.integrate import quad
 
-from skyscapes.disk import AbstractDisk, AYOExozodi, ExovistaDisk
+from skyscapes.disk import AbstractDisk, AYOExozodi, CompositeDisk, ExovistaDisk
 from skyscapes.light import lattice_flux, sources
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import FlatStar, Planet, Scene
@@ -76,7 +76,7 @@ def test_inner_edge():
     sampling centers fails at every pitch. Compare every coarse pixel with
     the sum of its children as well as the independently integrated total.
     """
-    sky = scene(AYOExozodi(inner_radius_AU=0.13))
+    sky = scene(AYOExozodi(3.0, inner_radius_AU=0.13))
     grid = PixelGrid.regular((5, 5), 0.02, "arcsec")
     norm = sky.photon_radiance_at(NODES, 0.0, 1.0, 0.0) * arcsec2rad**2
     expected = (
@@ -84,9 +84,9 @@ def test_inner_edge():
     )
     for radius in (-0.5, 0, np.inf, np.nan):
         with pytest.raises(ValueError, match="inner_radius_AU"):
-            AYOExozodi(inner_radius_AU=radius)
+            AYOExozodi(3.0, inner_radius_AU=radius)
     np.testing.assert_array_equal(sky.photon_radiance_at(NODES, 0.0, 0.01, 0.0), 0)
-    limb = eqx.tree_at(lambda s: s.star, scene(AYOExozodi()), FlatStar(1e6, 0.026))
+    limb = eqx.tree_at(lambda s: s.star, scene(AYOExozodi(3.0)), FlatStar(1e6, 0.026))
     np.testing.assert_array_equal(limb.photon_radiance_at(NODES, 0.0, 0.0, 0.0), 0)
     base = cells_of(sky, grid, Pointing(17.0))
     np.testing.assert_allclose(cells_of(limb, grid, Pointing(17.0)), base, rtol=1e-12)
@@ -103,7 +103,7 @@ def test_inner_edge():
         rebuilt = result.reshape(2, 5, factor, 5, factor).sum((2, 4))
         np.testing.assert_allclose(rebuilt, base, rtol=1e-10, atol=0)
     with pytest.raises(eqx.EquinoxRuntimeError, match="inner radius"):
-        lattice_flux(scene(AYOExozodi()), RULE, 0.0, lattice_of(), Pointing(0.0))
+        lattice_flux(scene(AYOExozodi(3.0)), RULE, 0.0, lattice_of(), Pointing(0.0))
 
 
 @vv.case("disk-brightness", "code-verification")
@@ -111,7 +111,7 @@ def test_inner_edge():
 def test_moving_hole():
     """The missing ring gives dF/dR = -2 pi A/R, even across cell edges."""
     grid = PixelGrid.regular((4, 4), 0.02, "arcsec")
-    sky = scene(AYOExozodi(inner_radius_AU=0.1))
+    sky = scene(AYOExozodi(3.0, inner_radius_AU=0.1))
     norm = sky.photon_radiance_at(NODES, 0.0, 1.0, 0.0).sum() * arcsec2rad**2
 
     def total(radius):
@@ -188,7 +188,7 @@ def test_sharp_edge():
     The truth is the same exact integral over cells a quarter as wide. The lattice's
     cells are 1/8 of the shortest wave, and the hole has a radius of 3.3 of them.
     """
-    sky = scene(AYOExozodi(inner_radius_AU=0.0825))
+    sky = scene(AYOExozodi(3.0, inner_radius_AU=0.0825))
     lattice = lattice_of(count=32)
     flux = lattice_flux(sky, RULE, 0.0, lattice, Pointing(17.0))
     # The room is 17 points wide, 34 cells of the lattice.
@@ -244,6 +244,9 @@ def test_picture():
     coarse = scene(ExovistaDisk(grid, [450.0, 650.0], cube))
     with pytest.raises(ValueError, match="needs pixels of"):
         lattice_flux(coarse, RULE, 0.0, lattice, Pointing(0.0))
+    both = scene(CompositeDisk((ExovistaDisk(grid, [450.0, 650.0], cube),)))
+    with pytest.raises(ValueError, match="needs pixels of"):
+        lattice_flux(both, RULE, 0.0, lattice, Pointing(0.0))
     grid, cube = picture(0.99 * 0.5 / CUTOFF)
     fine = scene(ExovistaDisk(grid, [450.0, 650.0], cube))
     assert lattice_flux(fine, RULE, 0.0, lattice, Pointing(0.0)).sum() > 0

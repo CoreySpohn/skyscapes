@@ -92,10 +92,12 @@ class AbstractLocalZodi(eqx.Module):
     ) -> Array:
         """Node-effective photon radiance on a band rule's nodes, with ``flux_scale``.
 
-        The default samples the nodes. That is exact for a model whose knots
-        are piece edges of the rule, as the Table 19 knots of ``AYOZodi`` and
-        ``LeinertZodi`` are when the model is declared to
-        ``Quadrature.build``.
+        The default samples the nodes. The sum is not exact. It converges fast
+        where the radiance is smooth between the edges of the rule, which holds
+        for ``AYOZodi`` and ``LeinertZodi`` when they are declared to
+        ``Quadrature.build``, so that the knots of Table 19 are piece edges. A
+        rule that was not told of them is less accurate, by less than one
+        percent for two nodes per piece.
 
         Args:
             quadrature: Band rule from ``optixstuff.spectral.Quadrature.build``.
