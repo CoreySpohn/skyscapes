@@ -19,6 +19,9 @@ DEFAULT_CLOUD_ASYMMETRY_G = 0.85
 # cloud over ~half a decade in pressure -- a reasonable single-deck width
 # at the default 100-layer resolution.
 DEFAULT_CLOUD_LOG_SIGMA = 0.3
+# Moments of a cloud's Henyey-Greenstein function, g^l. The series of 128 terms
+# is the function itself to 3e-7 at g = 0.85 and to 4e-4 at g = 0.9.
+N_CLOUD_MOMENTS = 128
 
 
 class GrayCloud(AbstractClouds):
@@ -84,9 +87,11 @@ class GrayCloud(AbstractClouds):
         dtau_layer = tau_total * weights  # (n_layers,)
         dtau = jnp.broadcast_to(dtau_layer[:, None], (n_layers, n_nu))
         dtau_scatter = self.ssa * dtau
-        g_weighted_num = self.g * dtau_scatter
+        g = jnp.asarray(self.g, dtype=dtau.dtype)
         return Contribution(
-            dtau_total=dtau, dtau_scatter=dtau_scatter, g_weighted_num=g_weighted_num
+            dtau_total=dtau,
+            dtau_scatter=dtau_scatter,
+            moments=g ** jnp.arange(N_CLOUD_MOMENTS),
         )
 
 
@@ -122,4 +127,4 @@ class NoCloud(AbstractClouds):
             ``(n_layers, n_nu)``.
         """
         zeros = jnp.zeros((pressure.shape[0], n_nu))
-        return Contribution(dtau_total=zeros, dtau_scatter=zeros, g_weighted_num=zeros)
+        return Contribution(dtau_total=zeros, dtau_scatter=zeros, moments=jnp.ones(1))

@@ -15,6 +15,7 @@ from jaxtyping import Array
 
 from .._dtype import _working_dtype
 from .._repr import fmt_scalar_or_array
+from ._layers import Reflection
 from .base import AbstractPhysicalModel
 
 
@@ -130,6 +131,66 @@ def _wavenumber_cell(nu_grid, wavelength_nm, dtype):
     return right, knots[right] - knots[right - 1], target - knots[right - 1]
 
 
+def _sample_spectrum(spectrum, nu_grid, wavelength_nm, dtype):
+    """Read a spectrum ``(..., n_nu)`` at wavelengths, linear in wavenumber."""
+    spectrum = jnp.asarray(spectrum, dtype=dtype)
+    if len(nu_grid) == 1:
+        shape = (*spectrum.shape[:-1], np.size(wavelength_nm))
+        return jnp.broadcast_to(spectrum, shape)
+    right, width, offset = _wavenumber_cell(nu_grid, wavelength_nm, dtype)
+    y0, y1 = spectrum[..., right - 1], spectrum[..., right]
+    degenerate = width == 0
+    fraction = offset / jnp.where(degenerate, jnp.ones_like(width), width)
+    return jnp.where(degenerate, y1, y0 + fraction * (y1 - y0))
+
+
+def project_reflection(
+    reflection: Reflection,
+    nu_grid: Array,
+    *,
+    phase_angle_rad: Array,
+    star_planet_distance_AU: Array,
+    wavelength_nm: Array,
+    radius_Rearth: Array,
+) -> Array:
+    """Reflected-light contrast cube of atmospheres solved with directions.
+
+    Each planet's atmosphere sends its light into the phase angle asked for;
+    the curves are read at the wavelengths as ``project_reflected`` reads a
+    reflectivity, and scaled by ``(Rp/d)^2``. No Lambert factor enters.
+
+    Args:
+        reflection: One solve per planet, stacked along a leading ``K`` axis.
+        nu_grid: Wavenumber grid [cm^-1], shape ``(n_nu,)``.
+        phase_angle_rad: Star-planet-observer phase angle, shape ``(K, T)``.
+        star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
+        wavelength_nm: Wavelengths [nm], shape ``(W,)``.
+        radius_Rearth: Planet radius [Earth radii], shape ``(K,)``.
+
+    Returns:
+        Contrast, shape ``(W, K, T)``.
+    """
+    dtype = _working_dtype(
+        reflection.matrices,
+        wavelength_nm,
+        phase_angle_rad,
+        star_planet_distance_AU,
+        radius_Rearth,
+        nu_grid if isinstance(nu_grid, jax.Array) else None,
+    )
+    curves = jnp.stack(
+        [
+            jax.tree.map(lambda x, k=k: x[k], reflection).contrast_curve(
+                phase_angle_rad[k]
+            )
+            for k in range(reflection.matrices.shape[0])
+        ]
+    )  # (K, T, n_nu)
+    sampled = _sample_spectrum(curves, nu_grid, wavelength_nm, dtype)
+    scale = radius_Rearth[:, None] * Rearth2AU / star_planet_distance_AU
+    return jnp.moveaxis(sampled * scale[:, :, None] ** 2, -1, 0)
+
+
 def project_reflected(
     reflectivity: Array,
     nu_grid: Array,
@@ -166,16 +227,7 @@ def project_reflected(
         radius_Rearth,
         nu_grid if isinstance(nu_grid, jax.Array) else None,
     )
-    spectrum = jnp.asarray(reflectivity, dtype=dtype)
-    if len(nu_grid) == 1:
-        nw = np.size(wavelength_nm)
-        sampled = jnp.broadcast_to(spectrum, (spectrum.shape[0], nw))
-    else:
-        right, width, offset = _wavenumber_cell(nu_grid, wavelength_nm, dtype)
-        y0, y1 = spectrum[:, right - 1], spectrum[:, right]
-        degenerate = width == 0
-        fraction = offset / jnp.where(degenerate, jnp.ones_like(width), width)
-        sampled = jnp.where(degenerate, y1, y0 + fraction * (y1 - y0))
+    sampled = _sample_spectrum(reflectivity, nu_grid, wavelength_nm, dtype)
     albedo = spherical_to_geometric_albedo(sampled)
     return reflected_contrast(
         phase_angle_rad[None, :, :],

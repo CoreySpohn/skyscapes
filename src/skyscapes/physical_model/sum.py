@@ -1,7 +1,9 @@
 """Additive radiative components sharing one planet's geometry and radius."""
 
+import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 from optixstuff.spectral import Knots, same_wavelength, spectral_breaks
 
@@ -11,7 +13,7 @@ from .base import AbstractPhysicalModel
 
 
 class SumPhysicalModel(AbstractPhysicalModel):
-    """Sum photon flux from a nonempty tuple of physical models.
+    """Sum photon flux from a nonempty tuple of physical models, with weights.
 
     All components receive the same radius, orbit geometry, epochs and host
     star. Their parameters remain differentiable PyTree leaves. Contrast is
@@ -21,15 +23,35 @@ class SumPhysicalModel(AbstractPhysicalModel):
     is tabulated, the summed flux is integrated as one table on that union;
     otherwise each component keeps its own node form (contrast or flux).
 
+    A weight is the part of the component's light that the planet sends: two
+    reflecting atmospheres with weights ``f`` and ``1 - f`` are a planet with
+    the second cloud deck or ground under a fraction ``1 - f`` of its disk, if
+    the parts are mixed evenly over the disk. Reflected plus thermal light
+    needs no weights.
+
     Attributes:
         components: Physical models describing the same ``K`` planets.
+        weights: One weight per component, shape ``(C,)``, or per component and
+            planet, shape ``(C, K)``. None weights every component by one.
     """
 
     components: tuple[AbstractPhysicalModel, ...]
+    weights: Array | None = eqx.field(
+        default=None,
+        converter=lambda w: None if w is None else as_float_leaf(w),
+    )
 
     def at_geometry(self, geometry: Geometry) -> "SumPhysicalModel":
         """Share one geometry among reflected and emitted components."""
-        return SumPhysicalModel(tuple(c.at_geometry(geometry) for c in self.components))
+        components = tuple(c.at_geometry(geometry) for c in self.components)
+        return SumPhysicalModel(components, self.weights)
+
+    def _weighted(self, values):
+        """Sum the components' ``(..., K, T)`` values with the weights."""
+        if self.weights is None:
+            return sum(values)
+        rows = self.weights.reshape(len(self.components), -1, 1)  # (C, 1 or K, 1)
+        return sum(w * v for w, v in zip(rows, values, strict=True))
 
     @property
     def _tabulated(self) -> bool:
@@ -90,9 +112,16 @@ class SumPhysicalModel(AbstractPhysicalModel):
         return spectral_breaks(*self.components)
 
     def __check_init__(self):
-        """Reject an empty sum before tracing or evaluation."""
+        """Reject an empty sum or unmatched weights before evaluation."""
         if not self.components:
             raise ValueError("SumPhysicalModel needs at least one component")
+        if self.weights is not None:
+            shape = np.shape(self.weights)
+            if not shape or shape[0] != len(self.components) or len(shape) > 2:
+                raise ValueError(
+                    f"weights must have shape (C,) or (C, K) for "
+                    f"C={len(self.components)} components; got {shape}"
+                )
 
     def node_photon_flux_density(
         self,
@@ -135,7 +164,7 @@ class SumPhysicalModel(AbstractPhysicalModel):
         )
         if self._tabulated:
             return super().node_photon_flux_density(quadrature, resolution, **arguments)
-        return sum(
+        return self._weighted(
             component.node_photon_flux_density(quadrature, resolution, **arguments)
             for component in self.components
         )
@@ -155,7 +184,7 @@ class SumPhysicalModel(AbstractPhysicalModel):
 
         ``time_d`` is days from the scene epoch.
         """
-        return sum(
+        return self._weighted(
             component._photon_flux_density(
                 wavelength_nm,
                 phase_angle_rad=phase_angle_rad,
