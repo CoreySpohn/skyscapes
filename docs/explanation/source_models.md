@@ -202,6 +202,69 @@ nanometres, the result retains their shape, and both `jax.jit` and `jax.vmap` ov
 wavelength are supported. How a `Star` is filled from an ExoVista file, including
 units and starspots, is on the [ExoVista page](exovista.md).
 
+### A star that turns and has spots
+
+A dark spot takes light from the star. As the star turns it also shifts the spectral
+line: while the spot is on the half that comes towards us, the light that is missing is
+blue, and the star seems to recede. The regions around spots do more on a star like the
+Sun: less gas rises there, and gas that rises towards us is what makes the line of a
+quiet star blue. Such shifts of a few m/s are larger than what an Earth does to its star.
+
+`SpotLaw` says how strong the spots are, how fast the star turns and how long a spot
+lives, and any star takes one as `spots=`. Which spots there are is chance, so let's draw
+some and look at the light and the velocity that they make together.
+
+```{code-cell} ipython3
+from skyscapes.scene import SpotLaw
+
+spots = SpotLaw(
+    strength=1e-3,  # root of the sum of the squares of the shares of the disk covered
+    rotation_d=25.0,
+    life_d=40.0,
+    darkness=0.7,
+    convection_m_per_s=3000.0,
+    inclination_deg=70.0,
+)
+spotted = BlackbodyStar(teff_K=5772.0, radius_m=Rsun2m, spots=spots)
+
+dates_d = np.linspace(0.0, 150.0, 601)
+drawn = spots.draw(jax.random.key(0), dates_d, spotted.radius_m, alive=6)
+light, velocity = spots.light_and_velocity(drawn, spotted.radius_m)
+
+fig, axes = plt.subplots(2, 1, figsize=(6.6, 4.4), sharex=True, layout="constrained")
+axes[0].plot(dates_d, -1e3 * light, color=color)
+axes[0].set_ylabel("Change of light\n[parts per thousand]")
+axes[1].plot(dates_d, velocity, color=color)
+axes[1].set_ylabel("Velocity added [m/s]")
+axes[1].set_xlabel("Date [d]")
+plt.show()
+```
+
+The light falls when a spot comes to the front, and the velocity rises with it. The steps
+are spots that appear. In the law they appear at full size, on a real star within days.
+
+Nobody knows the spots of another star, but the law says what they have in common from
+date to date. Over a turn, light and velocity are sums of a few waves with random
+strengths, and the same strengths make both. So the law gives the covariance of any
+velocities and any brightness of the star, and a fit can use it as noise that knows its
+star (`photomancy.records`):
+
+```{code-cell} ipython3
+when = jnp.zeros(1)
+seen = jnp.concatenate(
+    (spots.light(when), spots.velocity_m_per_s(when, spotted.radius_m))
+)
+covariance = spots.covariance(jnp.zeros(2), seen)
+scatter = jnp.sqrt(jnp.diag(covariance))
+print(f"scatter of the light {scatter[0]:.1e}, of the velocity {scatter[1]:.2f} m/s")
+print(f"correlation at one date {covariance[0, 1] / scatter.prod():.2f}")
+```
+
+The disk of this star has the same brightness everywhere, and the bright regions shift the
+line but give no light. What that costs is said in the documentation of `SpotLaw`. The
+spectrum of the star is that with its usual spots and does not follow them, so an image of
+the star does not change.
+
 ### Which star to use
 
 Use `Star` for any real target, including every ExoVista system and every PHOENIX
