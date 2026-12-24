@@ -16,7 +16,9 @@ through time" (H2O, O2, O3, CH4, CO2, CO, N2O, SO2) is preregistered.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,40 @@ from jaxtyping import Array
 
 from ..psg_xs import PsgCrossSectionOpacity
 from .mmr_profile import AbstractMmrProfile
+
+# ---------------------------------------------------------------------------
+# Objects of ExoJAX
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, eq=False, repr=False)
+class _WhenNeeded:
+    """An object of ExoJAX, kept as the call that makes it.
+
+    A file can hold the call but not the object. Every attribute that this class
+    does not have is the object's, which is made when the first one is read.
+
+    Attributes:
+        make: A function at the top of a module.
+        arguments: Its keyword arguments.
+    """
+
+    make: Callable
+    arguments: dict
+
+    @cached_property
+    def built(self) -> Any:
+        """The object that ``make`` returns."""
+        # The first read may be inside jit, and what is kept must hold no tracer.
+        with jax.ensure_compile_time_eval():
+            return self.make(**self.arguments)
+
+    def __getattr__(self, name: str) -> Any:
+        """Read ``name`` from the object."""
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(self.built, name)
+
 
 # ---------------------------------------------------------------------------
 # PyTree records
@@ -56,7 +92,8 @@ class MolecularSpecies(eqx.Module):
         name: Molecule name, e.g. ``"H2O"``.
         molmass: Molar mass [g/mol].
         opa: Opacity engine. Either an ExoJAX ``OpaPremodit`` (for
-            HITRAN-backed line-list molecules) or
+            HITRAN-backed line-list molecules; a file keeps how to make it, so
+            reading one needs the line list) or
             :class:`~skyscapes.physical_model.exojax.psg_xs.PsgCrossSectionOpacity`
             (for visible cross-section absorbers like O3). May be
             ``None`` if the species contributes only Rayleigh scattering.
@@ -187,6 +224,44 @@ def _build_rayleigh_xs(
     return ray.xsvector()
 
 
+def _read_premodit(
+    *,
+    name: str,
+    databases_dir: str | None,
+    nu_grid: Array,
+    nu_min: float,
+    nu_max: float,
+    crit: float,
+    temperature_range_K: tuple[float, float],
+) -> tuple[Any, float]:
+    """Read the HITRAN lines of one molecule into (``OpaPremodit``, molar mass)."""
+    if databases_dir is None:
+        databases_dir = Path.home() / ".cache" / "skyscapes" / "exojax"
+        databases_dir.mkdir(parents=True, exist_ok=True)
+    mdb = MdbHitran(
+        str(Path(databases_dir) / database_path_hitran12(name)),
+        nurange=[nu_min, nu_max],
+        isotope=1,
+        crit=crit,
+        activation=False,
+    )
+    try:
+        # Extract the same line arrays before releasing the lazy reader.
+        # Deferred activation also lets us close empty line selections.
+        mdb.activate(mdb.df)
+    finally:
+        if mdb.engine == "vaex":
+            mdb.df.close()
+        del mdb.df
+    opa = OpaPremodit(mdb=mdb, nu_grid=nu_grid, auto_trange=list(temperature_range_K))
+    return opa, float(mdb.molmass)
+
+
+def _line_opacity(**lines) -> Any:
+    """The ``OpaPremodit`` of :func:`_read_premodit`."""
+    return _read_premodit(**lines)[0]
+
+
 def build_species_prebuilt(
     *,
     name: str,
@@ -259,22 +334,19 @@ def build_species_prebuilt(
         molmass = recipe.psg_xs_molmass
     else:
         require_float64("ExoJAX PreMODIT line opacity", jnp.asarray(nu_grid))
+        home = Path.home() / ".cache" / "skyscapes" / "exojax"
+        lines = {
+            "name": name,
+            # None is the reader's own cache, wherever the file is read.
+            "databases_dir": None if Path(databases_dir) == home else databases_dir,
+            "nu_grid": nu_grid,
+            "nu_min": float(nu_min),
+            "nu_max": float(nu_max),
+            "crit": crit,
+            "temperature_range_K": temperature_range_K,
+        }
         try:
-            mdb = MdbHitran(
-                str(Path(databases_dir) / database_path_hitran12(name)),
-                nurange=[float(nu_min), float(nu_max)],
-                isotope=1,
-                crit=crit,
-                activation=False,
-            )
-            try:
-                # Extract the same line arrays before releasing the lazy reader.
-                # Deferred activation also lets us close empty line selections.
-                mdb.activate(mdb.df)
-            finally:
-                if mdb.engine == "vaex":
-                    mdb.df.close()
-                del mdb.df
+            engine, molmass = _read_premodit(**lines)
         except ValueError as e:
             # HITRAN has no lines for this molecule in the requested
             # range (e.g. SO2 in the visible -- its strong bands are
@@ -293,10 +365,8 @@ def build_species_prebuilt(
                 molmass = recipe_default_molmass(name)
                 return molmass, None, _rayleigh()
             raise
-        opa = OpaPremodit(
-            mdb=mdb, nu_grid=nu_grid, auto_trange=list(temperature_range_K)
-        )
-        molmass = float(mdb.molmass)
+        opa = _WhenNeeded(_line_opacity, lines)
+        opa.__dict__["built"] = engine  # made already, to read the molar mass
 
     return molmass, opa, _rayleigh()
 
