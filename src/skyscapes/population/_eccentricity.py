@@ -22,21 +22,16 @@ def kipping_eccentricity(e_max=None):
     return beta if e_max is None else priorities.TruncatedDistribution(beta, high=e_max)
 
 
-def rayleigh_eccentricity(scale, e_max=None):
+def rayleigh_eccentricity(scale, e_max=1.0):
     """Rayleigh eccentricity distribution of mode `scale`.
 
     Args:
         scale: Mode of the density (0.049 is the Van Eylen et al. 2019 value
             for compact multi-planet systems).
-        e_max: Upper cut of the eccentricity, or ``None`` for no cut.
+        e_max: Upper cut of the eccentricity. The law itself has no end, and orbits
+            are closed below 1.
 
     Returns:
-        A `priorities.Rayleigh`, or a `priorities.TruncatedDistribution` of it
-        when `e_max` is given.
+        A `priorities.TruncatedDistribution` of a `priorities.Rayleigh`.
     """
-    rayleigh = priorities.Rayleigh(scale)
-    return (
-        rayleigh
-        if e_max is None
-        else priorities.TruncatedDistribution(rayleigh, high=e_max)
-    )
+    return priorities.TruncatedDistribution(priorities.Rayleigh(scale), high=e_max)

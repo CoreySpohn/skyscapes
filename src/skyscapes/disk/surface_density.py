@@ -14,7 +14,7 @@ from abc import abstractmethod
 import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import HostGrid, as_float_leaf, is_concrete
+from hwoutils.leaves import HostGrid, as_float_leaf, is_concrete, require_range
 from jax.tree_util import GetAttrKey, SequenceKey
 from jaxtyping import Array
 
@@ -56,19 +56,11 @@ def support_taper(r_AU, inner_radius_AU, outer_radius_AU, taper_width_AU):
 
 def _check_support(inner, outer, width):
     """Refuse an empty support or a nonpositive ramp width, when concrete."""
-    if not is_concrete(inner, outer, width):
-        return
-    if not 0 < float(inner) < float(outer):
-        raise ValueError("support needs 0 < inner_radius_AU < outer_radius_AU")
-    if float(width) <= 0:
-        raise ValueError("taper_width_AU must be positive")
-
-
-def _check_positive(**values):
-    """Refuse a nonpositive concrete value, naming it."""
-    for name, value in values.items():
-        if is_concrete(value) and not np.all(np.asarray(value) > 0):
-            raise ValueError(f"{name} must be positive")
+    require_range("inner_radius_AU", inner, 0.0, open_low=True)
+    require_range("taper_width_AU", width, 0.0, open_low=True)
+    require_range("outer_radius_AU", outer, 0.0, open_low=True)
+    if is_concrete(inner, outer) and not float(inner) < float(outer):
+        raise ValueError("support needs inner_radius_AU < outer_radius_AU")
 
 
 class AbstractSurfaceDensity(eqx.Module):
@@ -290,9 +282,8 @@ class GaussianRingRadialProfile(AbstractSurfaceDensity):
     def __check_init__(self):
         """Refuse an empty support, a nonpositive ramp or a nonpositive width."""
         _check_support(self.inner_radius_AU, self.outer_radius_AU, self.taper_width_AU)
-        _check_positive(
-            inner_log_width=self.inner_log_width, outer_log_width=self.outer_log_width
-        )
+        for name in ("inner_log_width", "outer_log_width"):
+            require_range(name, getattr(self, name), 0.0, open_low=True)
 
     def __call__(self, x_AU, y_AU):
         """Ring surface density at in-plane coordinates.
@@ -384,7 +375,7 @@ class ExovistaRadialProfile(AbstractSurfaceDensity):
     def __check_init__(self):
         """Refuse an empty support, a nonpositive ramp or ring width."""
         _check_support(self.inner_radius_AU, self.outer_radius_AU, self.taper_width_AU)
-        _check_positive(dror=self.dror)
+        require_range("dror", self.dror, 0.0, open_low=True)
 
     def __call__(self, x_AU, y_AU):
         """ExoVista surface density at in-plane coordinates.

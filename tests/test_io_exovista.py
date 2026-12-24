@@ -106,6 +106,10 @@ def test_from_exovista_respects_planet_indices(fits_fixture):
     """Explicit planet_indices controls the set of planets loaded."""
     sys_obj = from_exovista(fits_fixture, planet_indices=[0, 2])
     assert len(sys_obj.planets) == 2
+    # A mask reads as the planets 1, 0 and 1.
+    for wrong in ([0, 0], [True, False, True], [True, False]):
+        with pytest.raises(ValueError, match="each once"):
+            from_exovista(fits_fixture, planet_indices=wrong)
 
 
 def test_get_earth_like_planet_indices_returns_list(fits_fixture):

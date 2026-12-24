@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
+import equinox as eqx
 import eyepiece
 import jax.numpy as jnp
 import matplotlib
@@ -36,6 +37,7 @@ from skyscapes.disk import (
 )
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import FlatStar, Planet
+from skyscapes.viz._draw import _wrap
 from tests.conftest import radiance, sky_grid
 
 _DISK_GRID = sky_grid(81, 81, 1.3 * 5.0 / 10.0 / (81 / 2))
@@ -304,9 +306,16 @@ def test_colors_follow_the_active_mode_at_call_time():
 
 
 def test_source_styles_color_the_planets():
-    """A declared cast colors the planets it names; others take the role."""
+    """A declared cast colors the planets it names; others take the role.
+
+    An empty slot is no planet: it is not drawn.
+    """
+    system = make_system()
+    padded = eqx.tree_at(lambda s: s.valid, system, jnp.array([True, False]))
+    drawn = by_gid(viz.plot_system(padded, 0.0, track_time_d=jnp.arange(3.0)))
+    assert "planet/b" in drawn and not {"planet/c", "track/c"} & set(drawn)
     styles = eyepiece.style.SourceStyles(["star", "b", "c"])
-    gids = by_gid(viz.plot_system(make_system(), 0.0, styles=styles))
+    gids = by_gid(viz.plot_system(system, 0.0, styles=styles))
     from matplotlib.colors import to_rgba
 
     assert np.allclose(
@@ -475,10 +484,14 @@ def test_system_views_use_east_north_away(view):
 
 @pytest.mark.parametrize("incl", [20.0, 60.0, 75.0])
 def test_scattering_angle_on_the_minor_axis_is_90_minus_i(incl):
-    """A near-side grain on the minor axis scatters at 90 - i; far side 90 + i."""
+    """A near-side grain on the minor axis scatters at 90 - i; far side 90 + i.
+
+    So does one close to the star, where the gaps of the arrow must not turn it.
+    """
     system = make_system(incl, 30.0)
-    for sign, expected in ((1.0, 90.0 - incl), (-1.0, 90.0 + incl)):
-        result = viz.plot_disk_geometry(system, grain_radius_AU=sign * 3.0)
+    for radius in (3.0, -3.0, 0.4):
+        expected = 90.0 - np.sign(radius) * incl
+        result = viz.plot_disk_geometry(system, grain_radius_AU=radius)
         gids = by_gid(result)
         drawn = angle_between(
             arrow_vector(gids["incident"]), arrow_vector(gids["scattered"])
@@ -692,6 +705,10 @@ def test_parametric_disk_declares_the_support_of_its_surface_density():
             r"\[-180, 180\]",
         ),
         (lambda s: viz.plot_local_zodi_geometry(10.0, 10.0, view="x"), "view"),
+        (
+            lambda s: viz.plot_local_zodi_geometry(9.0, 9.0, grain_distance_AU=-0.5),
+            "grain_distance_AU",
+        ),
     ],
     ids=[
         "system-view",
@@ -704,6 +721,7 @@ def test_parametric_disk_declares_the_support_of_its_surface_density():
         "zodi-longitude-high",
         "zodi-longitude-low",
         "zodi-view",
+        "zodi-grain-behind",
     ],
 )
 def test_bad_inputs_raise_named_errors(call, match):
@@ -891,7 +909,21 @@ def test_disk_image_draws_the_same_midplane_above_90_degrees():
 
 
 def test_disk_image_refuses_blank_and_negative_arrays():
-    """A map with no positive pixel, or real negatives, is not drawn blank."""
+    """A map with no positive pixel, or real negatives, is not drawn blank.
+
+    The colors end at the peak for a small dynamic range too, and a grain is marked
+    only where both angles say where it is.
+    """
+    small = viz.plot_disk_radiance(
+        3 * np.ones((8, 8)),
+        pixel_scale_arcsec=0.1,
+        dynamic_range=2.0,
+        incl_deg=60.0,
+        dist_pc=DIST_PC,
+        grain_radius_AU=1.0,
+    )
+    assert small.artists["image"].get_clim() == (1.5, 3.0)
+    assert "sightline" not in by_gid(small)
     with pytest.raises(ValueError, match="nonnegative"):
         viz.plot_disk_radiance(np.zeros((8, 8)), pixel_scale_arcsec=0.1)
     image = np.ones((8, 8))
@@ -1218,6 +1250,17 @@ def test_zodi_grains_each_lit_from_the_sun_at_their_own_distance():
             arrow_vector(gids["scattered" + tag]), observer - grain
         ) == pytest.approx(0.0, abs=1e-4)
     assert "135" in gids["inset/scattering_angle/value"].get_text()
+    # A long sightline stays on the panel, and close to the Sun the sunlight still
+    # flies outward.
+    assert _wrap(-np.pi) == np.pi
+    with pytest.raises(ValueError, match="Sun"):
+        viz.plot_local_zodi_geometry(0.0, 0.0, grain_distance_AU=1.0)
+    far = viz.plot_local_zodi_geometry(
+        0.0, 90.0, ray_length_AU=5.0, grain_distance_AU=4.9
+    )
+    assert far.ax.get_ylim()[1] > 5.0
+    close = by_gid(viz.plot_local_zodi_geometry(0.0, 0.0, grain_distance_AU=0.95))
+    assert arrow_vector(close["incident"])[0] > 0
 
     before = state(gids["incident/2"])
     result.update(20.0, 60.0)

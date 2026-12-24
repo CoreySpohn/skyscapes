@@ -50,6 +50,7 @@ def fmt_scalar_or_array(x: Array, fmt: str = ".3g", max_items: int = 3) -> str:
     if a.shape == () or a.shape == (1,):
         v = float(a.reshape(-1)[0])
         return f"{v:{fmt}}"
+    a = a.reshape(-1)
     if a.size <= max_items:
         return "[" + ", ".join(f"{float(v):{fmt}}" for v in a) + "]"
     head = ", ".join(f"{float(v):{fmt}}" for v in a[:max_items])

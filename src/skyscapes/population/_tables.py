@@ -253,7 +253,13 @@ class OccurrenceTable(eqx.Module):
     mass_edges_Mearth: Array = eqx.field(converter=as_float_leaf)
 
     def __check_init__(self):
-        """Refuse rates and edges that are not numbers, or negative."""
+        """Refuse rates and edges that are not numbers, or negative, or do not match."""
+        cells = self.a_edges_AU.size - 1, self.mass_edges_Mearth.size - 1
+        if self.rate.shape != cells:
+            raise ValueError(
+                f"rate has shape {self.rate.shape}, but the edges make {cells} cells "
+                "in separation and mass"
+            )
         require_range("rate", self.rate, 0.0)
         require_range("a_edges_AU", self.a_edges_AU, 0.0, open_low=True)
         require_range("mass_edges_Mearth", self.mass_edges_Mearth, 0.0, open_low=True)

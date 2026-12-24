@@ -117,7 +117,11 @@ def _tanh_over_root_jvp(primals, tangents):
     eigenvalues, vectors = linalg.eigh(matrix, symmetrize_input=False)
     x, value, _ = _tanh_over_root_values(eigenvalues, half)
     gap = eigenvalues[:, None] - eigenvalues[None, :]
-    scale = jnp.abs(eigenvalues[:, None]) + jnp.abs(eigenvalues[None, :]) + 1.0
+    scale = (
+        jnp.abs(eigenvalues[:, None])
+        + jnp.abs(eigenvalues[None, :])
+        + 1.0 / jnp.maximum(1.0, half) ** 2
+    )
     close = jnp.abs(gap) <= jnp.finfo(eigenvalues.dtype).eps ** (1 / 3) * scale
     _, _, slope = _tanh_over_root_values(
         (eigenvalues[:, None] + eigenvalues[None, :]) / 2, half
@@ -342,9 +346,12 @@ class Reflection(eqx.Module):
         """
         if self.cover is not None:
             return self._mixed(lambda r: r.reflection_factor(mu, mu0, cos_azimuth))
+        dtype = self.matrices.dtype
         mu, mu0, cos_azimuth = jnp.broadcast_arrays(
-            *(jnp.atleast_1d(jnp.asarray(a)) for a in (mu, mu0, cos_azimuth))
+            *(jnp.atleast_1d(jnp.asarray(a, dtype)) for a in (mu, mu0, cos_azimuth))
         )
+        # At the limb the way through a layer has no end, and the limit is finite.
+        mu, mu0 = (jnp.maximum(x, jnp.finfo(dtype).eps) for x in (mu, mu0))
         n = self.matrices.shape[-1]
         nodes = _gauss(n)[0]
         a, b = _interpolation(nodes, mu), _interpolation(nodes, mu0)

@@ -565,6 +565,9 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         retrievals where parameters vary, use :meth:`from_default_setup`
         directly.
 
+        The key holds the settings and the directory of the opacity data, not what the
+        files there hold: after new data arrive under old names, clear ``cache_dir``.
+
         Args:
             atmosphere: The planets' :class:`~.atmosphere.Atmosphere`, with
                 ``log_gravity_cgs`` stated: there is no planet to take it from.
@@ -581,6 +584,8 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         bound.apply_defaults()
         key = dict(bound.arguments)
         del key["databases_dir"]
+        if databases_dir is not None:  # other line lists, other spectra
+            key["databases_dir"] = str(Path(databases_dir).resolve())
         if cache_dir is None:
             cache_dir = Path.home() / ".cache" / "skyscapes" / "physical_models"
         cache_dir = Path(cache_dir)
@@ -631,8 +636,10 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         dtau_scatter = abs_c.dtau_scatter + scat_c.dtau_scatter + deck.dtau_scatter
         g_num = _first_moment(abs_c) + _first_moment(scat_c) + _first_moment(deck)
 
-        ssa = jnp.where(dtau_total > 0, dtau_scatter / dtau_total, 0.0)
-        g_asym = jnp.where(dtau_scatter > 0, g_num / dtau_scatter, 0.0)
+        # A layer without opacity divides by one, or its reverse slope is NaN.
+        absorbs, scatters = dtau_total > 0, dtau_scatter > 0
+        ssa = jnp.where(absorbs, dtau_scatter / jnp.where(absorbs, dtau_total, 1), 0)
+        g_asym = jnp.where(scatters, g_num / jnp.where(scatters, dtau_scatter, 1), 0)
 
         F_unit = jnp.ones(self.n_nu)
         return self.rt_engine.run(dtau_total, ssa, g_asym, ground, F_unit)

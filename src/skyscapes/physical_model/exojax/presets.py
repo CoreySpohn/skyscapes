@@ -41,6 +41,7 @@ Example::
 from __future__ import annotations
 
 import jax.numpy as jnp
+from hwoutils.leaves import require_range
 from jaxtyping import Array
 
 from .components import (
@@ -159,6 +160,8 @@ def vmr_dict_to_mmr_dict(
         raise KeyError(
             f"Unknown bulk gas {bulk_gas!r}. Known: {sorted(BULK_GAS_RECIPES.keys())}"
         )
+    for name, vmr in vmrs.items():
+        require_range(f"the VMR of {name}", vmr, 0.0, 1.0)
     bulk_molmass = BULK_GAS_RECIPES[bulk_gas].molmass
     vmr_bulk = 1.0 - sum(vmrs.values())
     if vmr_bulk < 0:

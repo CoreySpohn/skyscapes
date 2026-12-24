@@ -109,7 +109,7 @@ def zero_magnitude_photon_flux_density(passband, *, zero_point_jy=None, band=Non
         return jy_to_photons_per_nm_per_m2(zero_point_jy, passband.center_nm)
     if band.width_nm == 0:
         return jy_to_photons_per_nm_per_m2(zero_point_jy, band.low_nm)
-    mean_inverse_nm = np.log(band.high_nm / band.low_nm) / band.width_nm
+    mean_inverse_nm = np.log1p(band.width_nm / band.low_nm) / band.width_nm
     return jy_to_photons_per_nm_per_m2(zero_point_jy, 1.0 / mean_inverse_nm)
 
 

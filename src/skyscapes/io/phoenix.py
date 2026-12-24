@@ -142,10 +142,16 @@ def _surface_flux(teff_K, logg, temperatures, fetch):
     # Each entry is (weight, log10 flux or the node flux itself for an exact
     # logg node); a lone weight-one entry returns the node bytes unchanged.
     parts = []
+    wavelength_nm = None
     for index, weight in ((lo, 1.0 - t_weight), (hi, t_weight)):
         if weight == 0.0:
             continue
-        wavelength_nm, logg_nodes, flux, _ = _read_model(fetch(int(nodes[index])))
+        wave, logg_nodes, flux, temperature = _read_model(fetch(int(nodes[index])))
+        if temperature != nodes[index]:
+            raise ValueError("TEFF differs from requested temperature")
+        if parts and not np.array_equal(wavelength_nm, wave):
+            raise ValueError("Atmospheres must share a wavelength grid")
+        wavelength_nm = wave
         available = np.any(flux > 0, axis=1)
         logg_nodes, flux = logg_nodes[available], flux[available]
         order = np.argsort(logg_nodes)

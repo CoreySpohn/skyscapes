@@ -25,8 +25,10 @@ def test_constructor_passes_the_distribution_contract():
     """A truncated Rayleigh from the constructor satisfies the priorities contract.
 
     Fails if a constructor builds a distribution whose draws, cdf or density
-    disagree. The Beta record has its own contract test in priorities.
+    disagree. The Beta record has its own contract test in priorities. Without a cut
+    the law ends at 1, where orbits open: the Rayleigh law does not.
     """
+    assert rayleigh_eccentricity(0.4).support()[1] == 1.0
     law = rayleigh_eccentricity(0.3, e_max=0.6)
     check_distribution(law, jax.random.key(0), n_draws=1_000, rtol=1e-6)
 

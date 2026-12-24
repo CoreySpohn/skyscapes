@@ -598,10 +598,14 @@ def from_exovista(
             else:
                 planet_indices = list(range(n_planets_total))
         if any(
-            not isinstance(i, Integral) or not 0 <= i < n_planets_total
+            isinstance(i, bool)
+            or not isinstance(i, Integral)
+            or not 0 <= i < n_planets_total
             for i in planet_indices
-        ):
-            raise ValueError("planet_indices must address existing planets (0-based).")
+        ) or len(set(planet_indices)) != len(planet_indices):
+            raise ValueError(
+                "planet_indices must address existing planets (0-based), each once."
+            )
 
         wavelengths_um = hdul[0].data
         wavelengths_nm = np.asarray(wavelengths_um, dtype=np.float64) * um2nm
