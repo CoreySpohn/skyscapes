@@ -107,9 +107,10 @@ class SpotLaw(eqx.Module):
     that reads the brightness quotes an error 1.3 to 1.8 times too small.
 
     **What can be free.** Data see ``strength`` only times ``darkness``, ``faculae`` and
-    ``convection_m_per_s``. So of these four, one has to be held. Velocities alone
-    hardly tell ``darkness`` from ``faculae``: hold both, or bring a series of the
-    brightness.
+    ``convection_m_per_s``. So of these four, one has to be held. Where the rising gas
+    leads, as on the Sun, velocities alone tell nothing of ``darkness`` and
+    ``faculae``: hold both. With a series of the brightness in three runs of nights each
+    is known to a fifth.
 
     Attributes:
         strength: Root of the mean sum of squares of the shares of the disk that spots
@@ -228,10 +229,10 @@ class SpotLaw(eqx.Module):
         if slope:
             rate = rate / d2s
             even, cosine, sine = 0 * even, rate * sine, -rate * cosine
-        turning = jnp.stack((cosine, sine), axis=-1).reshape(len(phase), -1)
+        turning = jnp.stack((cosine, sine), axis=-1).reshape(len(phase), 2 * _WAVES)
         waves = jnp.concatenate((even, turning), axis=-1)
         shares = jnp.repeat(shares, np.array([1] + [2] * _WAVES), axis=-1)
-        return (waves[:, None] * shares).reshape(len(phase), -1)
+        return (waves[:, None] * shares).reshape(len(phase), shares.size)
 
     def light(
         self,
