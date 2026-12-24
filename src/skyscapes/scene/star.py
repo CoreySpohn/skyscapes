@@ -515,6 +515,11 @@ class Star(AbstractStar):
         self._times_d = times_d
         flux_jy = as_float_leaf(flux_density_jy)
         check_held(held, len(self.knots), flux_jy.shape[0], "Star")
+        if flux_jy.shape[1:] != (np.size(times_d),):
+            raise ValueError(
+                f"flux_density_jy has shape {flux_jy.shape}, and needs one column for "
+                f"each of the {np.size(times_d)} times_d"
+            )
         self.held = held
         # Derived under a trace too, so from the converted local.
         self._flux_density_phot = jax.vmap(
