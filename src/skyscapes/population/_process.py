@@ -81,12 +81,14 @@ class HostStars(eqx.Module):
         """Store the host arrays and broadcast scalar star leaves to (S,).
 
         Args:
-            star_id: Unique, stable integer host identifiers, shape ``(S,)``.
+            star_id: Unique, stable integer host identifiers that fit int32, shape
+                ``(S,)``. A Gaia source ID does not: number the stars instead.
             mass_Msun: Host masses [solar masses], shape ``(S,)``.
             luminosity_Lsun: Host luminosities [solar luminosities], shape ``(S,)``.
             dist_pc: Distances to the hosts [pc], shape ``(S,)``.
             star: Photometric star; scalar numeric leaves broadcast to ``(S,)``.
         """
+        require_range("star_id", star_id, -(2**31), 2**31 - 1)
         self.star_id = jnp.asarray(star_id, jnp.int32)
         self.mass_Msun = jnp.asarray(mass_Msun)
         self.luminosity_Lsun = jnp.asarray(luminosity_Lsun)
