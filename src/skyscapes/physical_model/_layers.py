@@ -117,7 +117,11 @@ def _tanh_over_root_jvp(primals, tangents):
     eigenvalues, vectors = linalg.eigh(matrix, symmetrize_input=False)
     x, value, _ = _tanh_over_root_values(eigenvalues, half)
     gap = eigenvalues[:, None] - eigenvalues[None, :]
-    scale = jnp.abs(eigenvalues[:, None]) + jnp.abs(eigenvalues[None, :]) + 1.0
+    scale = (
+        jnp.abs(eigenvalues[:, None])
+        + jnp.abs(eigenvalues[None, :])
+        + 1.0 / jnp.maximum(1.0, half) ** 2
+    )
     close = jnp.abs(gap) <= jnp.finfo(eigenvalues.dtype).eps ** (1 / 3) * scale
     _, _, slope = _tanh_over_root_values(
         (eigenvalues[:, None] + eigenvalues[None, :]) / 2, half

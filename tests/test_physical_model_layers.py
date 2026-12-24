@@ -16,6 +16,7 @@ import pytest
 from hwoutils.precision import PrecisionError
 
 from skyscapes.physical_model import lambert_phase, reflect
+from skyscapes.physical_model._layers import _tanh_over_root
 
 pytestmark = pytest.mark.float64_only(reason="the solve with directions is float64")
 
@@ -226,6 +227,15 @@ def test_source_and_observer_change_places():
     np.testing.assert_array_equal(factor(1, 1, 1), factor(1.0, 1.0, 1.0))
     limb, beside = factor(jnp.array([0.0, 1e-9]), 0.5, 0.3)
     np.testing.assert_allclose(limb, beside, rtol=1e-7)
+
+
+def test_deep_layer_resolves_distinct_small_eigenvalues():
+    """A rotation mixes the two values by their divided difference."""
+    m = jnp.diag(jnp.array([0.0, 1e-6]))
+    dx = jnp.array([[0.0, 1.0], [1.0, 0.0]])
+    _, slope = jax.jvp(lambda x: _tanh_over_root(x, 1e4), (m,), (dx,))
+    expected = (1000 * np.tanh(10.0) - 1e4) / 1e-6
+    np.testing.assert_allclose(slope, dx * expected, rtol=1e-12)
 
 
 def test_two_halves_are_one_layer():
