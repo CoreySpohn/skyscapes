@@ -43,11 +43,11 @@ def _write_fake_psg_file(path):
         f.write(body)
 
 
-def test_load_psg_xs_table_parses_header_and_data(tmp_path, monkeypatch):
+def test_load_psg_xs_table_parses_header_and_data(tmp_path):
     """Parser pulls T-grid from #TEMP: line and a (N, T) sigma matrix.
 
     Columns in falling temperature are put in order, since the reader interpolates in
-    it. A download that is cut off leaves nothing that the next call takes for the file.
+    temperature.
     """
     path = tmp_path / "fake_o3.txt"
     _write_fake_psg_file(path)
@@ -56,6 +56,20 @@ def test_load_psg_xs_table_parses_header_and_data(tmp_path, monkeypatch):
     _, T_grid, sigma = _load_psg_xs_table(falling)
     np.testing.assert_array_equal(T_grid, [200.0, 300.0])
     np.testing.assert_array_equal(sigma, [[2e-25, 3e-25], [5e-25, 6e-25]])
+
+    wavelength_um, T_grid, sigma = _load_psg_xs_table(path)
+
+    assert wavelength_um.shape == (5,)
+    assert np.allclose(T_grid, [200.0, 250.0, 300.0])
+    assert sigma.shape == (5, 3)
+    # Sanity: the 600-nm row has the largest peak.
+    assert sigma[2, 0] == 5.0e-22
+
+
+def test_a_partial_download_is_never_served(tmp_path, monkeypatch):
+    """Neither a cached file nor an unfinished download survives a failed fetch."""
+    path = tmp_path / "fake_o3.txt"
+    _write_fake_psg_file(path)
 
     def cut_off(url, path):
         _write_fake_psg_file(path)
@@ -66,15 +80,8 @@ def test_load_psg_xs_table_parses_header_and_data(tmp_path, monkeypatch):
     for _ in range(2):
         with pytest.raises(OSError):
             psg_xs.fetch_psg_xs("https://example.org/o3", "new.txt", ".")
+        assert list(tmp_path.iterdir()) == [path]
     assert psg_xs.fetch_psg_xs("https://example.org/o3", path.name, ".") == path
-
-    wavelength_um, T_grid, sigma = _load_psg_xs_table(path)
-
-    assert wavelength_um.shape == (5,)
-    assert np.allclose(T_grid, [200.0, 250.0, 300.0])
-    assert sigma.shape == (5, 3)
-    # Sanity: the 600-nm row has the largest peak.
-    assert sigma[2, 0] == 5.0e-22
 
 
 def test_xsmatrix_shape_and_dtype(tmp_path):

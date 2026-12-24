@@ -26,6 +26,7 @@ from __future__ import annotations
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import jax
 import jax.numpy as jnp
@@ -61,9 +62,10 @@ def fetch_psg_xs(
     path = (cache_dir / cache_filename).resolve()
     if not path.exists():
         # A download that is cut off must not pass for the file at the next call.
-        part = path.with_name(path.name + ".part")
-        urllib.request.urlretrieve(url, part)
-        part.replace(path)
+        with TemporaryDirectory(dir=path.parent) as folder:
+            part = Path(folder) / path.name
+            urllib.request.urlretrieve(url, part)
+            part.replace(path)
     return path
 
 
