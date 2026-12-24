@@ -155,6 +155,8 @@ def test_interpolation_node_and_midpoint():
     Fails if a node picks up weight from its neighbor, or if the blend is
     linear in flux instead of log flux.
     """
+    with pytest.raises(ValueError, match="TEFF"):
+        phoenix_surface_flux(3550, 5.0, fetch=lambda _: fixture_fetch(3500))
     wl, node = phoenix_surface_flux(3500, 5.0, fetch=fixture_fetch)
     _, logg_nodes, flux_nodes, _ = _read_model(fixture_path(3500))
     np.testing.assert_array_equal(node, flux_nodes[list(logg_nodes).index(5.0)])
