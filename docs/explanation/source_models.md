@@ -206,9 +206,13 @@ units and starspots, is on the [ExoVista page](exovista.md).
 
 A dark spot takes light from the star. As the star turns it also shifts the spectral
 line: while the spot is on the half that comes towards us, the light that is missing is
-blue, and the star seems to recede. The regions around spots do more on a star like the
-Sun: less gas rises there, and gas that rises towards us is what makes the line of a
-quiet star blue. Such shifts of a few m/s are larger than what an Earth does to its star.
+blue, and the star seems to recede.
+
+Around a spot lies a larger region that is a little brighter than the rest, above all
+near the limb. It gives light back, and it shifts the line more than the spot does on a
+star like the Sun: less gas rises there, and gas that rises towards us is what makes the
+line of a quiet star blue. Such shifts of a few m/s are larger than what an Earth does to
+its star.
 
 `SpotLaw` says how strong the spots are, how fast the star turns and how long a spot
 lives, and any star takes one as `spots=`. Which spots there are is chance, so let's draw
@@ -221,7 +225,8 @@ spots = SpotLaw(
     strength=1e-3,  # root of the sum of the squares of the shares of the disk covered
     rotation_d=25.0,
     life_d=40.0,
-    darkness=0.7,
+    darkness=0.3,  # share of the light that is gone under a spot
+    faculae=0.5,  # what the bright regions add at the limb, for each part of a spot
     convection_m_per_s=3000.0,
     inclination_deg=70.0,
 )
@@ -260,10 +265,12 @@ print(f"scatter of the light {scatter[0]:.1e}, of the velocity {scatter[1]:.2f} 
 print(f"correlation at one date {covariance[0, 1] / scatter.prod():.2f}")
 ```
 
-The disk of this star has the same brightness everywhere, and the bright regions shift the
-line but give no light. What that costs is said in the documentation of `SpotLaw`. The
-spectrum of the star is that with its usual spots and does not follow them, so an image of
-the star does not change.
+Leave out `faculae` on a star that has them, and a fit that reads the brightness takes
+the light for that of dark spots alone. The error that it then quotes for a planet can be
+nearly two times too small. What the law leaves out itself, such as the darkening of the
+disk towards its limb, costs less and is in the documentation of `SpotLaw`. The spectrum
+of the star is that with its usual spots and does not follow them, so an image of the star
+does not change.
 
 ### Which star to use
 
