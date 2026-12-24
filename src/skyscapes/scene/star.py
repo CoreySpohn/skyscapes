@@ -35,7 +35,7 @@ from hwoutils.conversions import (
 from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import like
 from jaxtyping import Array
-from optixstuff.spectral import Knots, digest_knots, gauss_legendre_cells
+from optixstuff.spectral import Knots, digest_knots
 
 from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
@@ -232,13 +232,7 @@ class AbstractStar(eqx.Module):
         Returns:
             The band-mean photon flux density, a scalar.
         """
-        if band.width_nm == 0:
-            nodes_nm, weights = (band.center_nm,), (1.0,)
-        else:
-            nodes_nm, weights_nm = gauss_legendre_cells(
-                (band.low_nm, band.high_nm), _CALIBRATION_POINTS
-            )
-            weights = weights_nm / band.width_nm
+        nodes_nm, weights = band.mean_rule(_CALIBRATION_POINTS)
         nodes = like(nodes_nm, self.flux_scale)
         values = self._photon_flux_density(nodes, jnp.asarray(time_d), dist_pc=dist_pc)
         return jnp.sum(like(weights, values) * values)
