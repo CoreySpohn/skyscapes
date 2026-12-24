@@ -13,6 +13,7 @@ for a real target and epoch is the observatory model's job
 from __future__ import annotations
 
 import numpy as np
+from hwoutils.leaves import require_range
 from hwoutils.numerics import COARSEST, eps, same
 
 from skyscapes.viz import _geometry
@@ -21,6 +22,7 @@ from skyscapes.viz._draw import (
     AngleArc,
     Arrow,
     GrainInset,
+    between,
     halo,
     hide,
     resolve_show,
@@ -292,7 +294,7 @@ class _ZodiPanel:
             ):
                 grain = g3[:2]
                 k_in = grain / np.linalg.norm(grain)
-                incident.set(0.1 * R * k_in, grain - 0.04 * R * k_in)
+                incident.set(*between(np.zeros(2), grain, 0.1 * R, 0.04 * R))
                 back = obs - grain
                 back_len = np.linalg.norm(back)
                 if back_len > 0.0:
@@ -609,7 +611,7 @@ def plot_local_zodi_geometry(
     Raises:
         ValueError: If ``view`` is unknown, an angle is out of range, a
             ``show`` part is unknown, ``grain_distance_AU`` is an empty
-            or nested sequence, the look-angle radius is not positive, or
+            or nested sequence, a length is not positive, or
             ``look_angle_label_at`` is not an angle and a positive distance.
     """
     ep = eyepiece()
@@ -639,6 +641,12 @@ def plot_local_zodi_geometry(
             f"got {grain_distance_AU!r}"
         )
     ray_length = 1.6 * R if ray_length_AU is None else ray_length_AU
+    for name, length in (
+        ("observer_distance_AU", R),
+        ("grain_distance_AU", grain_distances),
+        ("ray_length_AU", ray_length),
+    ):
+        require_range(name, length, 0.0, open_low=True)
 
     if inset_bounds is None:
         inset_bounds = _default_inset(
@@ -665,8 +673,10 @@ def plot_local_zodi_geometry(
 
     reach = R + ray_length
     if view == "top":
-        ax.set_xlim(-1.25 * R, 1.05 * reach)
-        ax.set_ylim(-0.75 * reach, 0.75 * reach)
+        # Room for the sightline whichever way it turns.
+        tall = max(0.75 * reach, 1.05 * ray_length)
+        ax.set_xlim(min(-1.25 * R, 1.05 * (R - ray_length)), 1.05 * reach)
+        ax.set_ylim(-tall, tall)
         ax.set_xlabel(r"$x$, Sun to observer [AU]")
         ax.set_ylabel(r"$y$ [AU]")
     else:

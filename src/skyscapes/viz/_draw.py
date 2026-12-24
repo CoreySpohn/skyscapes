@@ -95,7 +95,25 @@ class Arrow:
 
 def _wrap(angle):
     """Wrap an angle in radians to ``(-pi, pi]``."""
-    return (angle + np.pi) % (2.0 * np.pi) - np.pi
+    return np.pi - (np.pi - angle) % (2.0 * np.pi)
+
+
+def between(start, end, after, before):
+    """Ends of an arrow that keeps its distance from both points.
+
+    Args:
+        start: 2D point that the arrow leaves.
+        end: 2D point that it goes to, another one.
+        after: Gap behind ``start``.
+        before: Gap ahead of ``end``.
+
+    Returns:
+        The tail and the head. Where the points are closer than three times a gap,
+        that gap is a third of the way, so the arrow never turns around.
+    """
+    way = np.linalg.norm(end - start)
+    along = (end - start) / way
+    return start + min(after, way / 3) * along, end - min(before, way / 3) * along
 
 
 class AngleArc:
