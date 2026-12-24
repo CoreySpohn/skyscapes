@@ -24,6 +24,7 @@ Format details (PSG xuv linelists):
 from __future__ import annotations
 
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
 import jax
@@ -101,6 +102,7 @@ def _load_psg_xs_table(
     return wavelength_um, T_grid, sigma
 
 
+@dataclass(init=False, eq=False, repr=False)
 class PsgCrossSectionOpacity:
     """Cross-section-backed opacity from any PSG xs file.
 
@@ -129,6 +131,8 @@ class PsgCrossSectionOpacity:
     name: str
     molmass: float
     nu_grid: Array
+    _T_grid: Array
+    _sigma_at_nu: Array
 
     def __init__(
         self,
