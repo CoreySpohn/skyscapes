@@ -37,6 +37,7 @@ from skyscapes.disk import (
 )
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import FlatStar, Planet
+from skyscapes.viz._draw import _wrap
 from tests.conftest import radiance, sky_grid
 
 _DISK_GRID = sky_grid(81, 81, 1.3 * 5.0 / 10.0 / (81 / 2))
@@ -1251,6 +1252,9 @@ def test_zodi_grains_each_lit_from_the_sun_at_their_own_distance():
     assert "135" in gids["inset/scattering_angle/value"].get_text()
     # A long sightline stays on the panel, and close to the Sun the sunlight still
     # flies outward.
+    assert _wrap(-np.pi) == np.pi
+    with pytest.raises(ValueError, match="Sun"):
+        viz.plot_local_zodi_geometry(0.0, 0.0, grain_distance_AU=1.0)
     far = viz.plot_local_zodi_geometry(
         0.0, 90.0, ray_length_AU=5.0, grain_distance_AU=4.9
     )

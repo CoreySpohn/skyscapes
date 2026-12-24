@@ -112,6 +112,8 @@ def between(start, end, after, before):
         that gap is a third of the way, so the arrow never turns around.
     """
     way = np.linalg.norm(end - start)
+    if way == 0:
+        return start, end
     along = (end - start) / way
     return start + min(after, way / 3) * along, end - min(before, way / 3) * along
 

@@ -278,6 +278,8 @@ class _ZodiPanel:
         )
         observer3 = np.array([R, 0.0, 0.0])
         grains3 = observer3 + np.outer(self.grain_distances, look)
+        if np.any(np.linalg.norm(grains3, axis=1) == 0):
+            raise ValueError("A grain cannot coincide with the Sun")
         grain3 = grains3[0]
         sun_dir = np.array([-1.0, 0.0, 0.0])
         elongation = float(np.degrees(np.arccos(np.clip(look @ sun_dir, -1.0, 1.0))))
@@ -293,7 +295,6 @@ class _ZodiPanel:
                 grains3, self.incident, self.scattered, strict=True
             ):
                 grain = g3[:2]
-                k_in = grain / np.linalg.norm(grain)
                 incident.set(*between(np.zeros(2), grain, 0.1 * R, 0.04 * R))
                 back = obs - grain
                 back_len = np.linalg.norm(back)
@@ -304,7 +305,7 @@ class _ZodiPanel:
                 else:  # looking at the pole: the scattered ray is out of the page
                     scattered.set(grain, grain)
             grain = grain3[:2]
-            k_in = grain / np.linalg.norm(grain)
+            k_in = grain / (np.linalg.norm(grain) or 1.0)
             back = obs - grain
             if not at_pole:
                 self._set_angle(
