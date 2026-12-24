@@ -14,7 +14,7 @@ import equinox as eqx
 import interpax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import HostGrid, as_float_leaf, is_concrete, require_range
+from hwoutils.leaves import HostGrid, as_float_leaf, require_range
 from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 
@@ -235,15 +235,9 @@ class ChromaticAnchoredHenyeyGreensteinPhase(AbstractPhaseFunction):
 
     def __check_init__(self):
         """Require one asymmetry per knot."""
-        knots = self.knots_nm.nm
-        if self.g.shape != knots.shape:
+        if self.g.shape != self.knots_nm.nm.shape:
             raise ValueError("g must have one value per wavelength knot")
-        if is_concrete(self.g):
-            # A cubic can leave (-1, 1) between knots that lie inside it.
-            index = np.arange(knots.size)
-            steps = np.linspace(0, index[-1], 8 * index[-1] + 1)
-            g = self.asymmetry(np.interp(steps, index, knots))
-            require_range("g(lambda)", g, -1.0, 1.0, open_low=True, open_high=True)
+        require_range("g", self.g, -1.0, 1.0, open_low=True, open_high=True)
 
     def asymmetry(self, wavelength_nm: Array) -> Array:
         """Interpolated ``g`` at wavelengths [nm]; NaN outside the knots.

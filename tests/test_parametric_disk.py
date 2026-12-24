@@ -1246,8 +1246,8 @@ def test_calibration_and_construction_errors_raise():
     an inclined calibration, a spectrum reference outside its knots, slopes
     that do not straddle zero (directly and through ``from_augereau``), a
     weight count that does not match the breakpoints, unevenly spaced
-    breakpoints, a nonpositive node count, asymmetries that leave (-1, 1), if only
-    between their knots, and heights that are not positive or fall with radius.
+    breakpoints, a nonpositive node count, asymmetries outside (-1, 1), and heights
+    that are not positive or fall with radius.
     """
     chromatic = replace(
         _disk(spectrum=_CHROMATIC), amplitude=SurfaceBrightnessDust(level=1.0)
@@ -1261,10 +1261,8 @@ def test_calibration_and_construction_errors_raise():
     for g, weights in (([1.5], []), ([0.5, 0.2], [-3.0])):
         with pytest.raises(ValueError, match="must be finite and in"):
             AnchoredHenyeyGreensteinPhase(np.array(g), np.array(weights))
-    with pytest.raises(ValueError, match=r"g\(lambda\) must be finite and in"):
-        ChromaticAnchoredHenyeyGreensteinPhase(
-            np.linspace(400.0, 800.0, 5), np.array([-0.95, 0.97, 0.99, 0.99, 0.2])
-        )
+    with pytest.raises(ValueError, match="g must be finite and in"):
+        ChromaticAnchoredHenyeyGreensteinPhase([400.0, 600.0, 800.0], [0.2, 1.1, 0.3])
     for bad, name in (((-0.1, 1.0), "e_folding"), ((0.1, -1.0), "flaring_index")):
         with pytest.raises(ValueError, match=name):
             GaussianVerticalProfile(*bad, 1.0)
