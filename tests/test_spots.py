@@ -13,13 +13,14 @@ from skyscapes.scene import BlackbodyStar, FlatStar, Scene, SpotLaw, Star, StarS
 
 RADIUS_M = 6.957e8
 ROTATION_D, LIFE_D = 25.0, 40.0
-# A tilted axis, and spots off the equator that do not see the two poles alike.
+# A tilted axis, spots off the equator, and bright regions that give back their light.
 TILTED = SpotLaw(
     3e-3,
     ROTATION_D,
     LIFE_D,
     darkness=0.8,
     convection_m_per_s=3000.0,
+    faculae=0.9,
     inclination_deg=60.0,
     latitude_deg=(-30.0, 40.0),
 )
@@ -36,12 +37,12 @@ LEVEL = SpotLaw(
 pytestmark = pytest.mark.float64_only(reason="the strengths of the spots are 64-bit")
 
 
-def disk(law, latitude_deg, longitude_deg, spot_deg, still_deg, rising_m_per_s):
+def disk(law, latitude_deg, longitude_deg, spot_deg, still_deg, rising_m_per_s, bright):
     """Return the light lost and the velocity of a star of pixels with one spot.
 
     The star turns as the longitude grows, so its left half comes towards us. Gas rises
-    everywhere but in a cap of ``still_deg``, which is as bright as the rest. The spot
-    is a dark cap of ``spot_deg`` in its middle.
+    everywhere but in a cap of ``still_deg``, which is brighter than the rest by the
+    share ``bright (1 - mu)``. The spot is a dark cap of ``spot_deg`` in its middle.
     """
     n = 1500
     axis = (np.arange(n) + 0.5) / n * 2 - 1
@@ -61,7 +62,8 @@ def disk(law, latitude_deg, longitude_deg, spot_deg, still_deg, rising_m_per_s):
     still = near > np.cos(np.deg2rad(still_deg))
     rate = 2 * np.pi / (float(law.rotation_d) * 86400)
     turning = RADIUS_M * rate * np.sin(tilt) * x
-    light = np.where(spot, 1 - float(law.darkness), 1.0) * on
+    light = np.where(spot, 1 - float(law.darkness), 1.0)
+    light = (light + np.where(still, bright * (1 - z), 0.0)) * on
     velocity = turning - np.where(still, 0.0, rising_m_per_s * z)
     quiet = np.sum(on * (turning - rising_m_per_s * z)) / on.sum()
     lost = 1 - light.sum() / on.sum()
@@ -72,12 +74,14 @@ def disk(law, latitude_deg, longitude_deg, spot_deg, still_deg, rising_m_per_s):
 def test_a_spot_does_what_it_does_to_a_disk_of_pixels(longitude_deg):
     """Fails on a wrong sign, radius or rate of what a spot does to light and line.
 
-    A spot of 4 degrees in a region of 8 where no gas rises, on pixels of 0.13 percent
-    of the disk. The formulas are those of a point, and the square of the cosine is one
-    percent less over the region. The law leaves out that the light that is lost had the
-    mean velocity of the quiet star, two thirds of that of the gas. It is added here.
+    A spot of 4 degrees in a bright region of 8 where no gas rises, on pixels of 0.13
+    percent of the disk. The formulas are those of a point, and the square of the cosine
+    is one percent less over the region. So the light holds to 1.5 percent of what the
+    spot takes, of which the region gives back up to nine tenths. The law leaves out
+    that the light that is lost had the mean velocity of the quiet star, two thirds of
+    that of the gas. It is added here.
     """
-    rising, spot_deg, still_deg = 300.0, 4.0, 8.0
+    rising, bright, spot_deg, still_deg = 300.0, 0.4, 4.0, 8.0
     cover, region = (4 * np.sin(np.deg2rad(r) / 2) ** 2 for r in (spot_deg, still_deg))
     law = SpotLaw(
         1e-3,
@@ -85,14 +89,15 @@ def test_a_spot_does_what_it_does_to_a_disk_of_pixels(longitude_deg):
         LIFE_D,
         darkness=0.8,
         convection_m_per_s=rising * region / cover,
+        faculae=bright * region / cover,
         inclination_deg=70.0,
     )
-    lost, speed = disk(law, 20.0, longitude_deg, spot_deg, still_deg, rising)
+    lost, speed = disk(law, 20.0, longitude_deg, spot_deg, still_deg, rising, bright)
     ones = jnp.ones((1, 1))
     area = cover * np.pi * RADIUS_M**2 * ones
     spots = StarSpots(jnp.zeros(1), 20.0 * ones, longitude_deg * ones, area, ones)
     light, velocity = law.light_and_velocity(spots, RADIUS_M)
-    np.testing.assert_allclose(light, lost, rtol=0.01)
+    np.testing.assert_allclose(light, lost, atol=0.015 * 0.8 * cover)
     velocity = velocity - 2 / 3 * rising * lost
     # The line is that of the light that is left.
     np.testing.assert_allclose(velocity / (1 - lost), speed, atol=0.07)
@@ -147,11 +152,11 @@ def test_the_waves_are_the_turning_of_a_spot():
         cosine = cosine + np.sin(tilt) * np.cos(latitude) * np.cos(angle)
         slope = -np.sin(tilt) * np.cos(latitude) * np.sin(angle)
         slope = slope * 2 * np.pi / (ROTATION_D * 86400)
-        light = 0.8 * np.maximum(cosine, 0)
+        light = np.maximum(cosine, 0) * (0.8 - 0.9 * (1 - cosine))
         velocity = light * RADIUS_M * slope + 3000 * np.maximum(cosine, 0) ** 2
         mine = slice(11 * belt, 11 * (belt + 1))
         waves = TILTED.light(dates)[:, mine] @ strengths
-        np.testing.assert_allclose(waves, light, atol=0.05 * light.max())
+        np.testing.assert_allclose(waves, light, atol=0.05 * np.abs(light).max())
         waves = TILTED.velocity_m_per_s(dates, RADIUS_M)[:, mine] @ strengths
         np.testing.assert_allclose(waves, velocity, atol=0.1 * np.abs(velocity).max())
 

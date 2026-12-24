@@ -72,40 +72,44 @@ class SpotLaw(eqx.Module):
 
     Spots appear at random dates and longitudes, on a few circles of latitude, and fade
     as ``exp(-t / life_d)``. A small spot that covers the share ``a`` of the disk and
-    stands at the angle ``theta`` from its middle takes the light ``a cos(theta)`` times
-    ``darkness``, and the surface under it moves along the line of sight as the star
-    turns. So the star loses light and its line moves by::
+    stands at the angle ``theta`` from its middle, with ``mu = cos(theta)``, takes the
+    light ``a mu (darkness - faculae (1 - mu))``: that of the dark spot, less what the
+    bright regions around it add towards the limb. The surface there moves along the
+    line of sight as the star turns, so the line of the star moves by the light that is
+    missing times that speed. Less gas rises there, which moves the line too::
 
-        light lost  F = darkness * sum of a cos(theta)
-        velocity      = darkness * (R / 2) * (slope of G as the star turns) + V * G
-                    G = sum of a cos(theta)**2
+        light lost  F = (darkness - faculae) M1 + faculae M2
+        velocity      = R * slope of ((darkness - faculae) M2 / 2 + faculae M3 / 3)
+                        + convection_m_per_s * M2
 
-    with the radius ``R`` of the star and ``V`` for ``convection_m_per_s``. The sums run
-    over the spots that we see. Both are read with the same spots, and yet the velocity
+    with the radius ``R`` of the star, and ``Mn`` the sum of ``a mu**n`` over the spots
+    that we see. The slope is that from the turning alone: spots that grow or fade shift
+    nothing by it. Light and velocity are read from the same spots, and yet the velocity
     is no function of the light: the known product of F and its slope (Aigrain et al.
-    2012, MNRAS 419, 3147) is exact for one spot only. Spots that grow or fade shift
-    nothing by it.
+    2012, MNRAS 419, 3147) is exact for one dark spot only.
 
-    **The waves.** Over a turn, F and G are sums of a few waves around the star, whose
-    shares follow from the tilt of the axis and the latitudes. The strengths of the
-    waves are random and forget in the life of a spot. They are a ``priorities.Process``
-    (:attr:`process`), and light and velocity are linear in them: :meth:`light` and
-    :meth:`velocity_m_per_s` give what each strength does at some dates, and
-    :meth:`covariance` what it makes data have in common.
+    **The waves.** Over a turn, each ``Mn`` is a sum of a few waves around the star,
+    whose shares follow from the tilt of the axis and the latitudes. The strengths of
+    the waves are random and forget in the life of a spot. They are a
+    ``priorities.Process`` (:attr:`process`), and light and velocity are linear in them:
+    :meth:`light` and :meth:`velocity_m_per_s` give what each strength does at some
+    dates, and :meth:`covariance` what it makes data have in common.
 
     **What it leaves out.** The disk is as bright at its limb as in its middle, spots
-    appear at full size, all latitudes turn at one rate, and the bright regions around
-    spots shift the line and give no light. A dark spot also hides light of the mean
-    color of the star, which is two thirds of the speed of the rising gas times F and a
-    few percent of V G. For a planet that 30 velocities find, a darkening of 0.6, spots
-    all over 30 degrees or spots that grow in 5 days change the real error over the
-    quoted one by 13 percent at most. **Bright regions do more.** Where they give back
-    about as much light as the spots take, as on the Sun, the brightness misleads: the
-    real error is then 1.3 to 1.8 times the one quoted with a series of the brightness,
-    and 0.7 times the one quoted without.
+    appear at full size, and all latitudes turn at one rate. A dark spot also hides
+    light of the mean color of the star, which is two thirds of the speed of the rising
+    gas times F and a few percent of the last term. For a planet that 30 velocities
+    find, a darkening of 0.6, spots all over 30 degrees or spots that grow in 5 days
+    change the real error over the quoted one by 13 percent at most.
 
-    ``strength``, ``darkness`` and ``convection_m_per_s`` cannot all be free: data see
-    ``strength * darkness`` and ``strength * convection_m_per_s``.
+    **Bright regions must not be left out in silence.** On a star like the Sun they give
+    back about as much light as the spots take. With ``faculae`` at zero there, a fit
+    that reads the brightness quotes an error 1.3 to 1.8 times too small.
+
+    **What can be free.** Data see ``strength`` only times ``darkness``, ``faculae`` and
+    ``convection_m_per_s``. So of these four, one has to be held. Velocities alone
+    hardly tell ``darkness`` from ``faculae``: hold both, or bring a series of the
+    brightness.
 
     Attributes:
         strength: Root of the mean sum of squares of the shares of the disk that spots
@@ -120,6 +124,10 @@ class SpotLaw(eqx.Module):
             makes the line blue, and in a spot and in the bright region around it less
             gas rises. So it is the speed that is missing there, times the size of that
             region over the size of the spot. On the Sun this does more than rotation.
+        faculae: Light that the bright regions around a spot add at the limb, over that
+            of a part of the surface as large as the spot: their contrast at the limb,
+            times their size over the size of the spot. Towards the middle of the disk
+            they fade as ``1 - mu``. Zero for none.
         inclination_deg: Angle between the axis and the line of sight [deg], 90 for a
             star seen from its equator.
         latitude_deg: Latitudes on which spots appear with equal chance [deg], one or
@@ -131,6 +139,7 @@ class SpotLaw(eqx.Module):
     life_d: Array = eqx.field(converter=as_float_leaf)
     darkness: Array = eqx.field(converter=as_float_leaf, kw_only=True)
     convection_m_per_s: Array = eqx.field(converter=as_float_leaf, kw_only=True)
+    faculae: Array = eqx.field(default=0.0, converter=as_float_leaf, kw_only=True)
     inclination_deg: Array = eqx.field(
         default=90.0, converter=as_float_leaf, kw_only=True
     )
@@ -147,6 +156,7 @@ class SpotLaw(eqx.Module):
             ("rotation_d", None, np.inf),
             ("life_d", None, np.inf),
             ("darkness", 0.0, 1.0),
+            ("faculae", 0.0, np.inf),
             ("latitude_deg", -90.0, 90.0),
         ):
             value = getattr(self, name)
@@ -172,45 +182,35 @@ class SpotLaw(eqx.Module):
         sigma = sigma.at[:, 0].multiply(jnp.sqrt(2.0)).ravel()
         return Process(names, sigma, jnp.full_like(sigma, self.life_d * d2s))
 
-    def _shares(self) -> tuple[Array, Array]:
-        """Shares of the waves in the cosine of a spot, and in its square.
+    def _shares(self) -> tuple[Array, Array, Array]:
+        """Shares of the waves in the cosine of a spot, its square and its cube.
 
         They are the Fourier coefficients over a turn of a spot of size one, which is
         seen where its cosine is positive.
 
         Returns:
-            Two arrays ``(B, 1 + _WAVES)``.
+            Three arrays ``(B, 1 + _WAVES)``.
         """
         latitude, tilt = self.latitude_deg * deg2rad, self.inclination_deg * deg2rad
         # Over a turn, the cosine of a spot is mean + swing * cos(longitude).
-        mean = jnp.cos(tilt) * jnp.sin(latitude)
-        swing = jnp.sin(tilt) * jnp.cos(latitude)
+        mean = (jnp.cos(tilt) * jnp.sin(latitude))[:, None]
+        swing = (jnp.sin(tilt) * jnp.cos(latitude))[:, None]
         rises = jnp.abs(mean) < swing
         below = (swing - mean) * (swing + mean)
         height = jnp.sqrt(jnp.where(rises, below, jnp.ones_like(below)))
         always = jnp.pi * like(mean > 0, mean)
         # Half of the turn during which it is seen.
         half = jnp.where(rises, jnp.arctan2(height, -mean), always)
-
-        def seen(k):
-            k = abs(k)
-            return half if k == 0 else jnp.sin(k * half) / k
-
-        cosine, square = [], []
-        for k in range(_WAVES + 1):
-            weight = (0.5 if k == 0 else 1.0) / np.pi
-            near = seen(k - 1) + seen(k + 1)
-            far = seen(k - 2) + seen(k + 2)
-            cosine.append(weight * (swing * near + 2 * mean * seen(k)))
-            square.append(
-                weight
-                * (
-                    (swing**2 + 2 * mean**2) * seen(k)
-                    + 2 * mean * swing * near
-                    + 0.5 * swing**2 * far
-                )
-            )
-        return jnp.stack(cosine, axis=-1), jnp.stack(square, axis=-1)
+        order = like(np.arange(1.0, _WAVES + 4), mean)
+        power = jnp.concatenate((half, jnp.sin(order * half) / order), axis=-1)
+        weight = like(np.array([1.0] + [2.0] * _WAVES) / np.pi, mean)
+        out = []
+        for _ in range(3):
+            # A cosine moves half of each wave one up and half of it one down.
+            down = jnp.concatenate((power[:, 1:2], power[:, :-2]), axis=-1)
+            power = mean * power[:, :-1] + 0.5 * swing * (down + power[:, 1:])
+            out.append(weight * power[:, : _WAVES + 1])
+        return tuple(out)
 
     def _waves(self, time_d: Array, shares: Array, slope: bool = False) -> Array:
         """Return what each strength does at some dates, ``(T, M)``.
@@ -233,20 +233,29 @@ class SpotLaw(eqx.Module):
         shares = jnp.repeat(shares, np.array([1] + [2] * _WAVES), axis=-1)
         return (waves[:, None] * shares).reshape(len(phase), -1)
 
-    def light(self, time_d: Array, darkness: Array | None = None) -> Array:
+    def light(
+        self,
+        time_d: Array,
+        darkness: Array | None = None,
+        faculae: Array | None = None,
+    ) -> Array:
         """Return the share of the light that each strength takes from the star.
 
         Args:
             time_d: Dates [d], ``(T,)``.
             darkness: The darkness of the spots in the band of the light, or None for
                 that of the law. Spots are fainter in the red.
+            faculae: That of the bright regions in this band, or None for that of the
+                law.
 
         Returns:
             ``(T, M)`` for the ``M`` strengths of :attr:`process`. The light lost is
             this times the strengths.
         """
         darkness = self.darkness if darkness is None else darkness
-        return darkness * self._waves(time_d, self._shares()[0])
+        faculae = self.faculae if faculae is None else faculae
+        cosine, square, _ = self._shares()
+        return self._waves(time_d, (darkness - faculae) * cosine + faculae * square)
 
     def velocity_m_per_s(self, time_d: Array, radius_m: Array) -> Array:
         """Return the velocity that each strength adds to the star [m/s].
@@ -259,8 +268,9 @@ class SpotLaw(eqx.Module):
             ``(T, M)``, positive for a star that seems to recede.
         """
         _check_radius(radius_m)
-        square = self._shares()[1]
-        turning = 0.5 * self.darkness * radius_m * self._waves(time_d, square, True)
+        _, square, cube = self._shares()
+        missing = (self.darkness - self.faculae) * square / 2 + self.faculae * cube / 3
+        turning = radius_m * self._waves(time_d, missing, True)
         return turning + self.convection_m_per_s * self._waves(time_d, square)
 
     def covariance(self, time_d: Array, seen: Array) -> Array:
@@ -345,10 +355,11 @@ class SpotLaw(eqx.Module):
         swing = jnp.sin(tilt) * jnp.cos(latitude)
         cosine = jnp.cos(tilt) * jnp.sin(latitude) + swing * jnp.cos(longitude)
         seen = spots.area_m2 / (jnp.pi * radius_m**2) * jnp.maximum(cosine, 0.0)
+        lost = seen * (self.darkness - self.faculae * (1 - cosine))
         slope = -swing * jnp.sin(longitude) * two_pi / (self.rotation_d * d2s)
-        turning = self.darkness * radius_m * jnp.sum(seen * slope, axis=-1)
+        turning = radius_m * jnp.sum(lost * slope, axis=-1)
         rising = self.convection_m_per_s * jnp.sum(seen * cosine, axis=-1)
-        return self.darkness * jnp.sum(seen, axis=-1), turning + rising
+        return jnp.sum(lost, axis=-1), turning + rising
 
 
 def _check_radius(radius_m: Array) -> None:
