@@ -10,7 +10,7 @@ from abc import abstractmethod
 
 import equinox as eqx
 import jax.numpy as jnp
-from hwoutils.leaves import as_float_leaf
+from hwoutils.leaves import as_float_leaf, require_range
 from jax.scipy.special import gammaln
 from jaxtyping import Array
 
@@ -34,6 +34,12 @@ class AbstractVerticalProfile(eqx.Module):
     flaring_index: eqx.AbstractVar[Array]
     height_radius_AU: eqx.AbstractVar[float]
 
+    def __check_init__(self):
+        """Refuse a height that is not positive and one that falls with radius."""
+        require_range("e_folding_height_AU", self.e_folding_height_AU, 0, open_low=True)
+        require_range("height_radius_AU", self.height_radius_AU, 0, open_low=True)
+        require_range("flaring_index", self.flaring_index, 0)
+
     def height_AU(self, r_AU: Array) -> Array:
         """The e-folding height ``h(r)`` [AU], finite at ``r = 0``.
 
@@ -44,8 +50,7 @@ class AbstractVerticalProfile(eqx.Module):
         Returns:
             Height [AU], the shape of ``r_AU``.
         """
-        safe_r = jnp.where(r_AU > 0, r_AU, jnp.full_like(r_AU, self.height_radius_AU))
-        ratio = safe_r / self.height_radius_AU
+        ratio = jnp.where(r_AU > 0, r_AU / self.height_radius_AU, 1.0)
         return self.e_folding_height_AU * ratio**self.flaring_index
 
     @abstractmethod
@@ -136,6 +141,10 @@ class PowerExponentialVerticalProfile(AbstractVerticalProfile):
     flaring_index: Array = eqx.field(converter=as_float_leaf)
     height_radius_AU: float = eqx.field(static=True, converter=float)
     exponent: Array = eqx.field(converter=as_float_leaf)
+
+    def __check_init__(self):
+        """Refuse an exponent that is not positive."""
+        require_range("exponent", self.exponent, 0, open_low=True)
 
     def __call__(self, z_AU, r_AU):
         """Power-exponential vertical law [AU^-1].

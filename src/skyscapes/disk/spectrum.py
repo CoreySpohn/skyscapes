@@ -2,8 +2,12 @@
 
 A spectrum is dimensionless and equals one at its declared reference
 wavelength, so the disk's level carries the absolute scale there. Tabulated
-spectra own their ``Knots``, are interpolated by a not-a-knot cubic spline,
-cover exactly their knot range and are NaN outside it (no extrapolation).
+spectra own their ``Knots``, are interpolated by local cubics, cover exactly their
+knot range and are NaN outside it (no extrapolation). A local cubic takes as slope at
+each knot the mean of the slopes of the straight lines on its two sides, and at the
+two ends that of the one line, so a value moves the curve only near its own knot. The
+curve and its slope are continuous, its curvature is not: this is not the spline that
+SciPy's ``CubicSpline`` draws.
 """
 
 from abc import abstractmethod
@@ -20,7 +24,7 @@ from ._phase import henyey_greenstein
 
 
 def _interpolate(knots: Knots, values: Array, wavelength_nm: Array) -> Array:
-    """Not-a-knot cubic through tabulated values; NaN outside the knots."""
+    """Local cubics through tabulated values; NaN outside the knots."""
     wave = jnp.asarray(wavelength_nm)
     dtype = jnp.result_type(wave, values)
     grid = knots.array(dtype)
@@ -69,6 +73,7 @@ class AbstractScatteringSpectrum(eqx.Module):
             Dimensionless spectrum, the shape of ``wavelength_nm``.
         """
         wave = jnp.asarray(wavelength_nm)
+        wave = wave.astype(jnp.result_type(wave, 1.0))
         reference = jnp.full((1,), self.reference_wavelength_nm, dtype=wave.dtype)
         return self._unnormalized(wave) / self._unnormalized(reference)[0]
 

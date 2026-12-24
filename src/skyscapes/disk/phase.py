@@ -14,7 +14,7 @@ import equinox as eqx
 import interpax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import HostGrid, as_float_leaf
+from hwoutils.leaves import HostGrid, as_float_leaf, is_concrete, require_range
 from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 
@@ -200,6 +200,8 @@ class AnchoredHenyeyGreensteinPhase(AbstractPhaseFunction):
             raise ValueError("g must be a 1-D array of at least one term")
         if self.weights.shape != (self.g.shape[0] - 1,):
             raise ValueError(f"weights must have shape ({self.g.shape[0] - 1},)")
+        require_range("g", self.g, -1.0, 1.0, open_low=True, open_high=True)
+        require_range("weights", self.weights, 0.0)
 
     def __call__(self, mu, sample, wavelength_nm):
         """Anchored mixture; gray and spatially uniform.
@@ -219,9 +221,9 @@ class AnchoredHenyeyGreensteinPhase(AbstractPhaseFunction):
 class ChromaticAnchoredHenyeyGreensteinPhase(AbstractPhaseFunction):
     """One Henyey-Greenstein term with a tabulated ``g(lambda)``, anchored at 90 deg.
 
-    ``Phi = HG(mu; g(lambda)) / HG(0; g(lambda))``. ``g`` is interpolated by a
-    not-a-knot cubic spline through its knots, covers exactly the knot range,
-    and is NaN outside it (no extrapolation).
+    ``Phi = HG(mu; g(lambda)) / HG(0; g(lambda))``. ``g`` is interpolated by local
+    cubics through its knots, as a disk's spectrum is (:mod:`skyscapes.disk.spectrum`),
+    covers exactly the knot range, and is NaN outside it (no extrapolation).
 
     Attributes:
         knots_nm: Static wavelength knots [nm], a ``Knots``.
@@ -233,8 +235,15 @@ class ChromaticAnchoredHenyeyGreensteinPhase(AbstractPhaseFunction):
 
     def __check_init__(self):
         """Require one asymmetry per knot."""
-        if self.g.shape != self.knots_nm.nm.shape:
+        knots = self.knots_nm.nm
+        if self.g.shape != knots.shape:
             raise ValueError("g must have one value per wavelength knot")
+        if is_concrete(self.g):
+            # A cubic can leave (-1, 1) between knots that lie inside it.
+            index = np.arange(knots.size)
+            steps = np.linspace(0, index[-1], 8 * index[-1] + 1)
+            g = self.asymmetry(np.interp(steps, index, knots))
+            require_range("g(lambda)", g, -1.0, 1.0, open_low=True, open_high=True)
 
     def asymmetry(self, wavelength_nm: Array) -> Array:
         """Interpolated ``g`` at wavelengths [nm]; NaN outside the knots.
@@ -263,11 +272,10 @@ class ChromaticAnchoredHenyeyGreensteinPhase(AbstractPhaseFunction):
         Args:
             mu: Scattering cosines.
             sample: Disk-frame sample, unused.
-            wavelength_nm: Wavelengths [nm].
+            wavelength_nm: Wavelengths [nm], shape ``lead + (1,) * mu.ndim``.
 
         Returns:
-            Dimensionless phase function, shape ``lead + mu.shape``
-            for wavelengths of shape ``lead``.
+            Dimensionless phase function, shape ``lead + mu.shape``.
         """
         g = self.asymmetry(wavelength_nm)
         return henyey_greenstein(mu, g) / henyey_greenstein(jnp.zeros_like(g), g)

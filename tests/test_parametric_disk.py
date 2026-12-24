@@ -23,6 +23,7 @@ from jax.test_util import check_grads
 from jax.tree_util import GetAttrKey, SequenceKey
 from optixstuff.spectral import Band, Quadrature, Resolution
 from scipy.integrate import quad
+from scipy.interpolate import CubicHermiteSpline, CubicSpline
 from scipy.special import erfcx
 from zodi import DensityDust, SurfaceBrightnessDust, Viewing
 
@@ -50,6 +51,7 @@ from skyscapes.disk import (
 )
 from skyscapes.disk._bspline import cardinal_cubic, cardinal_cubic_values
 from skyscapes.disk._los import TAIL_TOLERANCE
+from skyscapes.disk._phase import henyey_greenstein
 from skyscapes.disk.amplitude import _reference_response
 from skyscapes.scene import FlatStar, Scene, Star
 from skyscapes.scene.star import _NodeStar
@@ -711,6 +713,9 @@ def test_vertical_laws_integrate_to_one_and_bound_conservatively(law):
         short = convex.height_bounds(middle, middle, TAIL_TOLERANCE)
         at_end = convex(short, jnp.asarray(high)) / convex(0.0, jnp.asarray(high))
         assert float(at_end) > TAIL_TOLERANCE
+    # Whole numbers for the radius read the same heights as fractions.
+    whole = GaussianVerticalProfile(0.1, 1.0, 2.5).height_AU(jnp.array([0, 5]))
+    np.testing.assert_allclose(whole, [0.1, 0.2], rtol=float(ulps(4, 1.0)))
 
 
 # ---------------------------------------------------------------------------
@@ -784,7 +789,11 @@ def test_phase_families_match_their_definitions():
     old parameterization with one coefficient per basis function has a null
     direction (a common shift). Outside its knots the log-spline is constant
     (exact). The chromatic phase equals HG(g(lambda)) over its 90-deg value at
-    a knot (16 roundings).
+    a knot (16 roundings), and between knots g and a spectrum follow SciPy's cubic with
+    the slopes that the module states, the mean of the two lines at a knot (16
+    roundings); a not-a-knot spline is 1e-3 away. In the forward
+    peak of g = 0.999 the float32 phase is right to 1e-5, where 1 + g^2 - 2 g mu would
+    lose a tenth of it.
     """
     phases = _phases()
     mu = jnp.linspace(-1.0, 1.0, 41)
@@ -818,6 +827,23 @@ def test_phase_families_match_their_definitions():
     np.testing.assert_allclose(
         chromatic, expected, atol=float(ulps(16, expected.max()))
     )
+    knots, g = _PHASE_KNOTS_NM, np.asarray(phases["chromatic_hg"].g)
+    wave = np.linspace(knots[0], knots[-1], 50)
+    lines = np.diff(g) / np.diff(knots)
+    slopes = np.concatenate([lines[:1], (lines[1:] + lines[:-1]) / 2, lines[-1:]])
+    cubic = CubicHermiteSpline(knots, g, slopes)(wave)
+    assert np.abs(CubicSpline(knots, g)(wave) - cubic).max() > 1e-3
+    np.testing.assert_allclose(
+        phases["chromatic_hg"].asymmetry(wave), cubic, atol=float(ulps(16, 1.0))
+    )
+    table = TabulatedScatteringSpectrum(knots, g, 550.0)
+    np.testing.assert_allclose(table(wave), cubic / 0.35, atol=float(ulps(32, 1.0)))
+    between = replace(table, reference_wavelength_nm=550.5)
+    assert between(jnp.array([700])) == between(jnp.array([700.0]))
+
+    g, mu = np.float32(0.999), np.float32(1.0)
+    peak = henyey_greenstein(jnp.asarray(mu), jnp.asarray(g))
+    assert float(peak) == pytest.approx(_hg(1.0, float(g)), rel=1e-5)
 
 
 # ---------------------------------------------------------------------------
@@ -1220,7 +1246,8 @@ def test_calibration_and_construction_errors_raise():
     an inclined calibration, a spectrum reference outside its knots, slopes
     that do not straddle zero (directly and through ``from_augereau``), a
     weight count that does not match the breakpoints, unevenly spaced
-    breakpoints and a nonpositive node count.
+    breakpoints, a nonpositive node count, asymmetries that leave (-1, 1), if only
+    between their knots, and heights that are not positive or fall with radius.
     """
     chromatic = replace(
         _disk(spectrum=_CHROMATIC), amplitude=SurfaceBrightnessDust(level=1.0)
@@ -1231,9 +1258,23 @@ def test_calibration_and_construction_errors_raise():
     )
     with pytest.raises(LookupError, match="node star"):
         density_level(chromatic.amplitude, chromatic, star=node_star, dist_pc=10.0)
-    with pytest.raises(ValueError, match="outer_log_width must be positive"):
+    for g, weights in (([1.5], []), ([0.5, 0.2], [-3.0])):
+        with pytest.raises(ValueError, match="must be finite and in"):
+            AnchoredHenyeyGreensteinPhase(np.array(g), np.array(weights))
+    with pytest.raises(ValueError, match=r"g\(lambda\) must be finite and in"):
+        ChromaticAnchoredHenyeyGreensteinPhase(
+            np.linspace(400.0, 800.0, 5), np.array([-0.95, 0.97, 0.99, 0.99, 0.2])
+        )
+    for bad, name in (((-0.1, 1.0), "e_folding"), ((0.1, -1.0), "flaring_index")):
+        with pytest.raises(ValueError, match=name):
+            GaussianVerticalProfile(*bad, 1.0)
+    with pytest.raises(ValueError, match="exponent"):
+        PowerExponentialVerticalProfile(0.1, 1.0, 1.0, 0.0)
+    with pytest.raises(ValueError, match="taper_width_AU"):
+        _belt(taper_width_AU=np.nan)
+    with pytest.raises(ValueError, match="outer_log_width must be"):
         GaussianRingRadialProfile(1.2, 0.03, 0.0, 0.3, 3.0, 0.3)
-    with pytest.raises(ValueError, match="dror must be positive"):
+    with pytest.raises(ValueError, match="dror must be"):
         ExovistaRadialProfile(1.0, -0.05, 0.2, 1.0, 0.1, 3.0, 0.05)
     augereau = {**LEGACY_GRATER, "taper_width_AU": LEGACY_GRATER["cutoff_width_AU"]}
     del augereau["cutoff_width_AU"]

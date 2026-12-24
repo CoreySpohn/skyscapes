@@ -341,7 +341,8 @@ def test_zero_point_is_the_band_mean_of_the_zero_magnitude_density():
     smooth: basis floating-point, measured 2e-16). A call with no band is the
     monochromatic value at 550 nm, and the band mean is lower by
     1 - 1/(550 mean(1/lambda)) = 2.1e-3, which a center read misses by far more
-    than the tolerance.
+    than the tolerance. A band of 1e-9 nm gives the value at its edge, where the
+    logarithm of the ratio of its ends would lose five digits.
     """
     passband = _dust("band").passband
 
@@ -354,6 +355,9 @@ def test_zero_point_is_the_band_mean_of_the_zero_magnitude_density():
     centre = zero_magnitude_photon_flux_density(passband)
     np.testing.assert_allclose(centre, photons(550.0), rtol=1e-15)
     assert abs(centre / mean - 1) > 1e-3
+    band = Band(550.0, 550.0 + 1e-9)
+    narrow = zero_magnitude_photon_flux_density(passband, band=band)
+    np.testing.assert_allclose(narrow, photons(550.0), rtol=1e-11)
 
 
 def test_sources_calibration_is_one_traced_program():
