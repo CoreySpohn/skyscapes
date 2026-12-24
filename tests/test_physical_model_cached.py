@@ -153,6 +153,9 @@ def test_cache_key_is_stable_and_input_sensitive():
     key5 = _cache_key(**modified3)
     assert key5 != key1
 
+    # The place of a value counts, not only the order of the values.
+    assert _cache_key(x=((1, 2), 3)) != _cache_key(x=(1, (2, 3)))
+
 
 def test_cache_key_handles_eqx_modules():
     """Passing an AbstractMmrProfile (eqx.Module) is hashable."""
