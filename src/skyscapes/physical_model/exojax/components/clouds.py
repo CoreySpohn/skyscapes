@@ -27,7 +27,7 @@ N_CLOUD_MOMENTS = 128
 class GrayCloud(AbstractClouds):
     """Single-layer gray-scattering cloud.
 
-    The total cloud scattering optical depth is distributed across
+    The total cloud optical depth is distributed across
     layers via a Gaussian in log-pressure (softmax-normalised so the
     weights are well-defined even when the cloud pressure is far
     outside the layer grid -- useful for ablation runs with
@@ -42,10 +42,10 @@ class GrayCloud(AbstractClouds):
 
     Attributes:
         log_pressure_bar: Log10 cloud-deck pressure [bar], shape ``(K,)``.
-        log_opt_depth: Log10 of the vertically-integrated cloud
-            scattering optical depth, shape ``(K,)``.
-
-        ssa: Single-scattering albedo (default 1.0, pure scattering).
+        log_opt_depth: Log10 of the vertically-integrated cloud optical
+            depth, absorption and scattering together, shape ``(K,)``.
+        ssa: Single-scattering albedo, the share of that depth which scatters
+            (default 1.0, pure scattering).
         g: Asymmetry parameter (default 0.85, forward-peaked).
         log_sigma: Vertical-distribution width in log10(P) [dex].
     """

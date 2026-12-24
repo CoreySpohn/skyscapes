@@ -10,7 +10,9 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
+from skyscapes.physical_model.exojax import psg_xs
 from skyscapes.physical_model.exojax.components.species import MOLECULE_RECIPES
 from skyscapes.physical_model.exojax.psg_xs import (
     PsgCrossSectionOpacity,
@@ -41,10 +43,30 @@ def _write_fake_psg_file(path):
         f.write(body)
 
 
-def test_load_psg_xs_table_parses_header_and_data(tmp_path):
-    """Parser pulls T-grid from #TEMP: line and a (N, T) sigma matrix."""
+def test_load_psg_xs_table_parses_header_and_data(tmp_path, monkeypatch):
+    """Parser pulls T-grid from #TEMP: line and a (N, T) sigma matrix.
+
+    Columns in falling temperature are put in order, since the reader interpolates in
+    it. A download that is cut off leaves nothing that the next call takes for the file.
+    """
     path = tmp_path / "fake_o3.txt"
     _write_fake_psg_file(path)
+    falling = tmp_path / "falling.txt"
+    falling.write_text("#TEMP: 300 200\n0.4 3e-25 2e-25\n0.5 6e-25 5e-25\n")
+    _, T_grid, sigma = _load_psg_xs_table(falling)
+    np.testing.assert_array_equal(T_grid, [200.0, 300.0])
+    np.testing.assert_array_equal(sigma, [[2e-25, 3e-25], [5e-25, 6e-25]])
+
+    def cut_off(url, path):
+        _write_fake_psg_file(path)
+        raise OSError
+
+    monkeypatch.setattr(psg_xs.urllib.request, "urlretrieve", cut_off)
+    monkeypatch.chdir(tmp_path)
+    for _ in range(2):
+        with pytest.raises(OSError):
+            psg_xs.fetch_psg_xs("https://example.org/o3", "new.txt", ".")
+    assert psg_xs.fetch_psg_xs("https://example.org/o3", path.name, ".") == path
 
     wavelength_um, T_grid, sigma = _load_psg_xs_table(path)
 
