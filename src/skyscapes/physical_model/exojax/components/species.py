@@ -25,11 +25,14 @@ from typing import Any
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 from exojax.database import molinfo
 from exojax.database.hitran.api import MdbHitran
 from exojax.database.multimol import database_path_hitran12
 from exojax.opacity import OpaPremodit
 from exojax.opacity.opacont import OpaRayleigh
+from exojax.utils.grids import wavenumber_grid
+from hwoutils.conversions import nm_to_wavenumber_cm
 from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import require_float64
 from jaxtyping import Array
@@ -369,6 +372,20 @@ def build_species_prebuilt(
         opa.__dict__["built"] = engine  # made already, to read the molar mass
 
     return molmass, opa, _rayleigh()
+
+
+def _wavenumbers(low_nm: float, high_nm: float, count: int) -> np.ndarray:
+    """Return a grid [cm^-1] in even steps of the logarithm that ends at both limits.
+
+    ExoJAX premodit needs an even number of points, so an odd count takes one more.
+    """
+    ends = nm_to_wavenumber_cm(high_nm), nm_to_wavenumber_cm(low_nm)
+    grid, _, _ = wavenumber_grid(
+        *ends, count + count % 2, xsmode="premodit", unit="cm-1"
+    )
+    # Roundoff in logspace must not exclude the declared wavelength limits.
+    grid[[0, -1]] = ends
+    return grid
 
 
 def _prepare_species(names, **options) -> dict[str, dict[str, Any]]:

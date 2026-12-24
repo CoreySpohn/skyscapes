@@ -10,12 +10,11 @@ wavelength dependence of ssa(lambda) and g(lambda) is fixed at engine-build time
 from __future__ import annotations
 
 import equinox as eqx
-import jax
 import jax.numpy as jnp
 from jaxtyping import Array
 
 from .base import AbstractClouds, Contribution
-from .clouds import DEFAULT_CLOUD_LOG_SIGMA, N_CLOUD_MOMENTS
+from .clouds import DEFAULT_CLOUD_LOG_SIGMA, N_CLOUD_MOMENTS, deck_depth
 
 
 class MieCloud(AbstractClouds):
@@ -74,24 +73,11 @@ class MieCloud(AbstractClouds):
             :class:`Contribution` with spectrally varying single-scattering
             albedo and asymmetry, fields of shape ``(n_layers, n_nu)``.
         """
-        n_layers = pressure.shape[0]
-        log_p_layers = jnp.log10(pressure)
-        deck = self.log_pressure_bar[k]
-        log_w = -0.5 * ((log_p_layers - deck) / self.log_sigma) ** 2
-        cloud_weights = jax.nn.softmax(log_w)
-        tau_total = 10.0 ** self.log_opt_depth[k]
-        dtau_layer = tau_total * cloud_weights  # (n_layers,)
-        dtau = jnp.broadcast_to(dtau_layer[:, None], (n_layers, n_nu))
-
-        # Wavelength-dependent ssa(lambda), g(lambda) broadcast across
-        # layers. Unlike GrayCloud's scalar ssa/g, Mie clouds vary the
-        # scattering properties across the spectrum.
-        ssa_per_nu = jnp.broadcast_to(self.ssa_grid[None, :], dtau.shape)
-        dtau_scatter = ssa_per_nu * dtau
+        dtau = deck_depth(self, k, pressure, n_nu)
         # Only g is known for each wavelength, so the moments are g^l.
         order = jnp.arange(N_CLOUD_MOMENTS)
         return Contribution(
             dtau_total=dtau,
-            dtau_scatter=dtau_scatter,
+            dtau_scatter=self.ssa_grid * dtau,
             moments=self.g_grid[None, :] ** order[:, None],
         )

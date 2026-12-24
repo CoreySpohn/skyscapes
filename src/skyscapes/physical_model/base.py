@@ -324,3 +324,72 @@ class AbstractPhysicalModel(eqx.Module):
         return self.contrast(
             phase_angle_rad, star_planet_distance_AU, wavelength_nm, Rp_Rearth
         )
+
+
+class AbstractTimedModel(AbstractPhysicalModel):
+    """A model whose contrast needs the date or the host star, not a phase alone.
+
+    By default the contrast is the model's own flux, ``_photon_flux_density``, over the
+    flux of the star.
+    """
+
+    def contrast(
+        self,
+        phase_angle_rad: Array,
+        star_planet_distance_AU: Array,
+        wavelength_nm: Array,
+        Rp_Rearth: Array,
+    ) -> Array:
+        """Refuse: neither the date nor the star is given here.
+
+        Args:
+            phase_angle_rad: Unused.
+            star_planet_distance_AU: Unused.
+            wavelength_nm: Unused.
+            Rp_Rearth: Unused.
+
+        Raises:
+            ValueError: Always. It points to :meth:`contrast_at_time`.
+        """
+        raise ValueError(
+            f"{type(self).__name__} needs the date and the star. "
+            "Use contrast_at_time(..., time_d=..., star=...)"
+        )
+
+    def contrast_at_time(
+        self,
+        phase_angle_rad: Array,
+        star_planet_distance_AU: Array,
+        wavelength_nm: Array,
+        Rp_Rearth: Array,
+        *,
+        time_d: Array,
+        star=None,
+        dist_pc: Array | None = None,
+    ) -> Array:
+        """Planet flux over the flux of the star at one wavelength.
+
+        Args:
+            phase_angle_rad: Phase angle [rad], shape ``(K, T)``.
+            star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
+            wavelength_nm: Scalar wavelength [nm].
+            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``.
+            time_d: Observation times in days from the scene epoch, shape ``(T,)``.
+            star: The host ``AbstractStar``; required.
+            dist_pc: Observer distance supplied by the system [pc].
+
+        Returns:
+            Planet-to-star flux ratio, shape ``(K, T)``.
+        """
+        if star is None:
+            raise ValueError(f"{type(self).__name__} needs the host star")
+        flux = self._photon_flux_density(
+            wavelength_nm,
+            phase_angle_rad=phase_angle_rad,
+            star_planet_distance_AU=star_planet_distance_AU,
+            Rp_Rearth=Rp_Rearth,
+            time_d=time_d,
+            star=star,
+            dist_pc=dist_pc,
+        )
+        return flux / star.photon_flux_density(wavelength_nm, time_d, dist_pc=dist_pc)

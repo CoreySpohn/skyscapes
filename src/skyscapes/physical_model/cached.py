@@ -40,7 +40,7 @@ from .._repr import indent
 from .._tables import wavenumber_knots
 from ._layers import Reflection
 from .base import AbstractPhysicalModel
-from .lambertian import project_reflected, project_reflection
+from .lambertian import project_reflected
 
 # Bump when the cache file layout changes in a way that invalidates
 # previously-saved caches.
@@ -241,8 +241,7 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
         Returns:
             Contrast (planet-to-star flux ratio), shape ``(W, K, T)``.
         """
-        angles = self.directions != "column"
-        return (project_reflection if angles else project_reflected)(
+        return project_reflected(
             self.reflectivity,
             self.nu_grid.values,
             phase_angle_rad=phase_angle_rad,

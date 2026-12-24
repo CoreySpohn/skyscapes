@@ -5,6 +5,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 from jaxtyping import Array
 
+from .absorption import gas_depth
 from .base import AbstractScattering, Contribution
 from .species import BulkGasResidual, MolecularSpecies
 
@@ -52,33 +53,19 @@ class RayleighScattering(AbstractScattering):
             :class:`Contribution` of this component, fields of shape
             ``(n_layers, n_nu)``.
         """
-        pressure = rt_engine.pressure
-
-        def _ray(sigma_nu, mmr_profile, molmass):
-            return rt_engine.opacity_profile_xs(
-                jnp.broadcast_to(sigma_nu[None, :], (n_layers, n_nu)),
-                mmr_profile,
-                molmass,
-                gravity,
-            )
-
-        profiles = []
-        dtau = None
-        for gas in species:
-            profile = gas.profile.evaluate(pressure)
-            profiles.append(profile)
-            term = _ray(gas.rayleigh_xs, profile, gas.molmass)
-            dtau = term if dtau is None else dtau + term
-        if dtau is None:
+        if not species:
             raise ValueError(
                 "Rayleigh scattering requires at least one tracked species"
             )
-
+        pressure, shape = rt_engine.pressure, (n_layers, n_nu)
+        gases = [(s, jnp.broadcast_to(s.rayleigh_xs, shape)) for s in species]
+        dtau = gas_depth(gases, pressure, gravity, rt_engine)
         if bulk is not None:
             # Keep the original reduction order in the small residual profiles.
-            total_tracked = jnp.stack(profiles).sum(axis=0)
-            mmr_bulk_profile = jnp.maximum(0.0, 1.0 - total_tracked)
-            dtau = dtau + _ray(bulk.rayleigh_xs, mmr_bulk_profile, bulk.molmass)
+            tracked = jnp.stack([s.profile.evaluate(pressure) for s in species])
+            rest = jnp.maximum(0.0, 1.0 - tracked.sum(axis=0))
+            xs = jnp.broadcast_to(bulk.rayleigh_xs, shape)
+            dtau = dtau + rt_engine.opacity_profile_xs(xs, rest, bulk.molmass, gravity)
 
         # Rayleigh: pure scattering (ssa=1) with (3/4)(1 + cos^2), so g = 0.
         moments = jnp.array([1.0, 0.0, 0.1], dtype=dtau.dtype)

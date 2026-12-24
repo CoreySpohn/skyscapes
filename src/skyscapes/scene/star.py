@@ -27,14 +27,12 @@ import interpax
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.constants import pc2m
 from hwoutils.conversions import (
     angular_diameter_arcsec,
     jy_to_photons_per_nm_per_m2,
     photons_per_nm_per_m2_to_jy,
 )
 from hwoutils.leaves import as_float_leaf
-from hwoutils.planck import planck_photon_radiance
 from hwoutils.precision import like
 from jaxtyping import Array
 from optixstuff.spectral import Knots, digest_knots, gauss_legendre_cells
@@ -43,6 +41,7 @@ from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
 from .._sample_time import SampleOrigin
 from .._tables import bin_middles, check_held, read_table
+from ..physical_model.blackbody import blackbody_flux
 from .spots import SpotLaw, StarSpots
 
 # Gauss-Legendre points of the band mean a smooth star is calibrated with.
@@ -390,11 +389,7 @@ class BlackbodyStar(AbstractStar):
         )
         wave = jnp.asarray(wavelength_nm, dtype=dtype)
         distance = jnp.asarray(dist_pc, dtype=dtype)
-        return (
-            planck_photon_radiance(wave, self.teff_K)
-            * jnp.pi
-            * (self.radius_m / (distance * pc2m)) ** 2
-        )
+        return blackbody_flux(wave, self.teff_K, self.radius_m, distance)
 
     def __repr__(self) -> str:
         """Compact one-line summary of temperature and radius.

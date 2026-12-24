@@ -5,13 +5,18 @@ import interpax
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import HostGrid, as_bulk_leaf, as_float_leaf
+from hwoutils.leaves import (
+    HostGrid,
+    as_bulk_leaf,
+    as_float_leaf,
+    require_increasing,
+)
 from jaxtyping import Array
 from optixstuff.spectral import Knots
 
 from .._sample_time import SampleOrigin
 from .._tables import check_held, knots_of, read_table
-from .base import AbstractPhysicalModel
+from .base import AbstractTimedModel
 
 
 def _wavelength_grid(values) -> HostGrid:
@@ -22,7 +27,7 @@ def _wavelength_grid(values) -> HostGrid:
         raise ValueError(f"wavelengths_nm: {error}") from None
 
 
-class TimeSeriesPhysicalModel(AbstractPhysicalModel):
+class TimeSeriesPhysicalModel(AbstractTimedModel):
     """Tabulated planet-to-star contrast over wavelength and days from the scene epoch.
 
     ``held`` says what the numbers are along wavelength. ``"linear"``: points of
@@ -93,15 +98,7 @@ class TimeSeriesPhysicalModel(AbstractPhysicalModel):
     def __check_init__(self):
         """Reject invalid table coordinates and contrasts before evaluation."""
         for name in ("wavelengths_nm", "times_d"):
-            grid = np.asarray(getattr(self, name))
-            if grid.ndim != 1 or grid.size == 0:
-                raise ValueError(f"{name} must be a nonempty one-dimensional grid")
-            if (
-                np.iscomplexobj(grid)
-                or not np.all(np.isfinite(grid))
-                or np.any(grid[1:] <= grid[:-1])
-            ):
-                raise ValueError(f"{name} must be finite and strictly increasing")
+            require_increasing(name, getattr(self, name))
 
         contrast = np.asarray(self.contrast_grid)
         if contrast.ndim != 3 or contrast.shape[2] != self.times_d.size:
@@ -128,28 +125,6 @@ class TimeSeriesPhysicalModel(AbstractPhysicalModel):
             1-D array of the table wavelengths [nm], float64 host data.
         """
         return self.wavelengths_nm.values
-
-    def contrast(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-    ) -> Array:
-        """Require physical epochs rather than substituting orbital phase.
-
-        Args:
-            phase_angle_rad: Phase angle [rad]; unused.
-            star_planet_distance_AU: Star-planet distance [AU]; unused.
-            wavelength_nm: Wavelength [nm]; unused.
-            Rp_Rearth: Planet radius [Earth radii]; unused.
-
-        Returns:
-            Nothing; this method always raises ``ValueError``.
-        """
-        raise ValueError(
-            "Use contrast_at_time(..., time_d=...) for a time-series model"
-        )
 
     def contrast_at_time(
         self,

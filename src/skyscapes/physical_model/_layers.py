@@ -39,6 +39,7 @@ import jax.numpy as jnp
 import numpy as np
 from hwoutils import linalg
 from hwoutils.precision import require_float64
+from hwoutils.quadrature import gauss_legendre_rule
 from jax.scipy.linalg import solve_triangular
 from jaxtyping import Array
 from scipy.special import lpmv
@@ -47,12 +48,6 @@ from scipy.special import lpmv
 _PLACES = 8
 # Wavelengths solved at a time; bounds the memory of a solve and of its slope.
 _BATCH = 100
-
-
-def _gauss(n):
-    """Gauss points and weights on (0, 1), as NumPy float64."""
-    x, w = np.polynomial.legendre.leggauss(n)
-    return (x + 1) / 2, w / 2
 
 
 def _associated_legendre(mu, terms, orders):
@@ -168,7 +163,7 @@ def _matrices(depth, share, moments, ground, n):
     """
     dtype = depth.dtype
     terms, orders = n, 2 * n
-    mu, w = _gauss(n)
+    mu, w = gauss_legendre_rule(0, 1, n)
     degree, azimuth = np.arange(orders), np.arange(terms)
     odd = jnp.asarray(((degree[None, :] + azimuth[:, None]) % 2), dtype)
     X = jnp.asarray(_associated_legendre(mu, terms, orders) * np.sqrt(w / mu), dtype)
@@ -231,7 +226,8 @@ def _disk(phase_angle_rad):
     star and to the observer, and the solid angle of each place.
     """
     x, wx = np.polynomial.legendre.leggauss(_PLACES)
-    y, wy = _gauss(_PLACES)  # sine of latitude, one half of the planet
+    # Sine of latitude, one half of the planet.
+    y, wy = gauss_legendre_rule(0, 1, _PLACES)
     x, y = (a.ravel() for a in np.meshgrid(x, y, indexing="ij"))
     weight = 2 * np.outer(wx, wy).ravel()
     dtype = phase_angle_rad.dtype
@@ -353,7 +349,7 @@ class Reflection(eqx.Module):
         # At the limb the way through a layer has no end, and the limit is finite.
         mu, mu0 = (jnp.maximum(x, jnp.finfo(dtype).eps) for x in (mu, mu0))
         n = self.matrices.shape[-1]
-        nodes = _gauss(n)[0]
+        nodes = gauss_legendre_rule(0, 1, n)[0]
         a, b = _interpolation(nodes, mu), _interpolation(nodes, mu0)
         basis = _azimuth_basis(cos_azimuth, n)
         sines = jnp.sqrt((1 - mu**2) * (1 - mu0**2))
@@ -391,7 +387,7 @@ class Reflection(eqx.Module):
         limit = jnp.pi - jnp.sqrt(jnp.finfo(angle.dtype).eps)
         flat = jnp.clip(angle.reshape(-1), 0.0, limit)
         n = self.matrices.shape[-1]
-        nodes = _gauss(n)[0]
+        nodes = gauss_legendre_rule(0, 1, n)[0]
         mu, mu0, cos_azimuth, solid = jax.vmap(_disk)(flat)  # (phases, places)
         weight = solid * mu * mu0 / jnp.pi
         # The disk integral is linear in the matrices: integrate the geometry once.

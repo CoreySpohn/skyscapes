@@ -15,7 +15,7 @@ import jax
 import jax.numpy as jnp
 from hwoutils import constants as const
 from hwoutils.constants import G_si, Mearth2kg, Msun2kg, Rearth2m
-from hwoutils.leaves import HostGrid, as_float_leaf
+from hwoutils.leaves import HostGrid, as_float_leaf, optional
 from jaxtyping import Array
 from optixstuff.spectral import Knots
 
@@ -77,11 +77,6 @@ def _gases(species):
     )
 
 
-def _optional_leaf(value):
-    """A working-precision leaf, or None."""
-    return None if value is None else as_float_leaf(value)
-
-
 def _leaf_dict(values):
     """Convert each value of a mapping to a working-precision leaf."""
     return {key: as_float_leaf(value) for key, value in values.items()}
@@ -130,11 +125,15 @@ class Atmosphere(eqx.Module):
     surface: AbstractSurface
     clouds: AbstractClouds = NoCloud()
     other_clouds: AbstractClouds = NoCloud()
-    cloud_cover: Array | None = eqx.field(default=None, converter=_optional_leaf)
+    cloud_cover: Array | None = eqx.field(
+        default=None, converter=optional(as_float_leaf)
+    )
     bulk: str | None = eqx.field(static=True, default="N2")
-    log_gravity_cgs: Array | None = eqx.field(default=None, converter=_optional_leaf)
+    log_gravity_cgs: Array | None = eqx.field(
+        default=None, converter=optional(as_float_leaf)
+    )
     surface_temperature_K: Array | None = eqx.field(
-        default=None, converter=_optional_leaf
+        default=None, converter=optional(as_float_leaf)
     )
     cia_vmr: dict[str, Array] = eqx.field(default_factory=dict, converter=_leaf_dict)
     mean_molecular_weight: Array = eqx.field(default=28.97, converter=as_float_leaf)

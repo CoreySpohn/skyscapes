@@ -24,6 +24,27 @@ DEFAULT_CLOUD_LOG_SIGMA = 0.3
 N_CLOUD_MOMENTS = 128
 
 
+def deck_depth(cloud, k: int, pressure: Array, n_nu: int) -> Array:
+    """Spread the optical depth of a cloud deck over the layers.
+
+    The weights are a Gaussian in log pressure. The softmax keeps them defined where
+    the deck lies far from every layer (0/0 otherwise).
+
+    Args:
+        cloud: Cloud with ``log_pressure_bar``, ``log_opt_depth`` and ``log_sigma``.
+        k: Planet index.
+        pressure: Layer pressures [bar], shape ``(n_layers,)``.
+        n_nu: Number of wavenumber grid points.
+
+    Returns:
+        Optical depths, shape ``(n_layers, n_nu)``, the same at every wavenumber.
+    """
+    offset = jnp.log10(pressure) - cloud.log_pressure_bar[k]
+    weights = jax.nn.softmax(-0.5 * (offset / cloud.log_sigma) ** 2)
+    layers = 10.0 ** cloud.log_opt_depth[k] * weights
+    return jnp.broadcast_to(layers[:, None], (layers.size, n_nu))
+
+
 class GrayCloud(AbstractClouds):
     """Single-layer gray-scattering cloud.
 
@@ -68,21 +89,11 @@ class GrayCloud(AbstractClouds):
             :class:`Contribution` with wavelength-independent optical depth,
             fields of shape ``(n_layers, n_nu)``.
         """
-        n_layers = pressure.shape[0]
-        log_p_layers = jnp.log10(pressure)
-        deck = self.log_pressure_bar[k]
-        log_w = -0.5 * ((log_p_layers - deck) / self.log_sigma) ** 2
-        # Softmax stabilizes the normalisation when the cloud pressure
-        # is far from any layer (would otherwise give 0/0 underflow).
-        weights = jax.nn.softmax(log_w)
-        tau_total = 10.0 ** self.log_opt_depth[k]
-        dtau_layer = tau_total * weights  # (n_layers,)
-        dtau = jnp.broadcast_to(dtau_layer[:, None], (n_layers, n_nu))
-        dtau_scatter = self.ssa * dtau
+        dtau = deck_depth(self, k, pressure, n_nu)
         g = jnp.asarray(self.g, dtype=dtau.dtype)
         return Contribution(
             dtau_total=dtau,
-            dtau_scatter=dtau_scatter,
+            dtau_scatter=self.ssa * dtau,
             moments=g ** jnp.arange(N_CLOUD_MOMENTS),
         )
 

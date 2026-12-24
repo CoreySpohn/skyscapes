@@ -11,6 +11,7 @@ from hwoutils.conversions import (
     wavenumber_cm_to_nm,
 )
 from hwoutils.leaves import as_float_leaf
+from hwoutils.numerics import round_up, split_host
 from jaxtyping import Array
 
 from .._dtype import _working_dtype
@@ -108,13 +109,10 @@ def _wavenumber_cell(nu_grid, wavelength_nm, dtype):
     if host_knots and np.dtype(dtype).itemsize < np.dtype(np.float64).itemsize:
         knots = np.asarray(nu_grid, dtype=np.float64)
         wave_knots = wavenumber_cm_to_nm(knots)
-        high = wave_knots.astype(dtype)
-        low = wave_knots - high
+        high, low = split_host(wave_knots, dtype)
         # Floor each threshold so a working-width wavelength compares to the
         # exact host knot even when multiple knots round to the same value.
-        floor = np.where(
-            low < 0, np.nextafter(high, np.asarray(-np.inf, dtype=dtype)), high
-        )
+        floor = -round_up(-wave_knots, dtype)
         right = n - jnp.searchsorted(jnp.asarray(floor[::-1]), wave, side="left")
         right = jnp.clip(jnp.where(wave < 0, 1, right), 1, n - 1)
         left = right - 1
@@ -144,55 +142,8 @@ def _sample_spectrum(spectrum, nu_grid, wavelength_nm, dtype):
     return jnp.where(degenerate, y1, y0 + fraction * (y1 - y0))
 
 
-def project_reflection(
-    reflection: Reflection,
-    nu_grid: Array,
-    *,
-    phase_angle_rad: Array,
-    star_planet_distance_AU: Array,
-    wavelength_nm: Array,
-    radius_Rearth: Array,
-) -> Array:
-    """Reflected-light contrast cube of atmospheres solved with directions.
-
-    Each planet's atmosphere sends its light into the phase angle asked for;
-    the curves are read at the wavelengths as ``project_reflected`` reads a
-    reflectivity, and scaled by ``(Rp/d)^2``. No Lambert factor enters.
-
-    Args:
-        reflection: One solve per planet, stacked along a leading ``K`` axis.
-        nu_grid: Wavenumber grid [cm^-1], shape ``(n_nu,)``.
-        phase_angle_rad: Star-planet-observer phase angle, shape ``(K, T)``.
-        star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
-        wavelength_nm: Wavelengths [nm], shape ``(W,)``.
-        radius_Rearth: Planet radius [Earth radii], shape ``(K,)``.
-
-    Returns:
-        Contrast, shape ``(W, K, T)``.
-    """
-    dtype = _working_dtype(
-        reflection.matrices,
-        wavelength_nm,
-        phase_angle_rad,
-        star_planet_distance_AU,
-        radius_Rearth,
-        nu_grid if isinstance(nu_grid, jax.Array) else None,
-    )
-    curves = jnp.stack(
-        [
-            jax.tree.map(lambda x, k=k: x[k], reflection).contrast_curve(
-                phase_angle_rad[k]
-            )
-            for k in range(reflection.matrices.shape[0])
-        ]
-    )  # (K, T, n_nu)
-    sampled = _sample_spectrum(curves, nu_grid, wavelength_nm, dtype)
-    scale = radius_Rearth[:, None] * Rearth2AU / star_planet_distance_AU
-    return jnp.moveaxis(sampled * scale[:, :, None] ** 2, -1, 0)
-
-
 def project_reflected(
-    reflectivity: Array,
+    reflectivity: Array | Reflection,
     nu_grid: Array,
     *,
     phase_angle_rad: Array,
@@ -200,16 +151,18 @@ def project_reflected(
     wavelength_nm: Array,
     radius_Rearth: Array,
 ) -> Array:
-    """Reflected-light contrast cube from a plane-parallel reflectivity.
+    """Reflected-light contrast cube of solved atmospheres.
 
-    Interpolates ``reflectivity`` onto the wavelengths (linear, with linear
-    extrapolation, so values outside the grid can be negative). A zero-width
-    cell returns the right sample. The projection converts the
-    spherical albedo to geometric albedo with the Lambertian-sphere factor
-    2/3 (Seager 2010, eq 3.36), and applies Lambert phase and ``(Rp/d)^2``.
+    The spectra are read at the wavelengths with straight lines in wavenumber, which
+    go on outside the grid, so values there can be negative. A zero-width cell returns
+    the right sample. A plane-parallel reflectivity is a spherical albedo. It becomes a
+    geometric one with the Lambertian-sphere factor 2/3 (Seager 2010, eq 3.36), and
+    takes the Lambert phase. An atmosphere solved with directions sends its light into
+    the phase angle asked for, with neither. Both are scaled by ``(Rp/d)^2``.
 
     Args:
-        reflectivity: Plane-parallel reflectivity ``R(nu)``, shape ``(K, n_nu)``.
+        reflectivity: Plane-parallel reflectivity ``R(nu)``, shape ``(K, n_nu)``, or a
+            ``Reflection``, one solve per planet along a leading ``K`` axis.
         nu_grid: Wavenumber grid [cm^-1], shape ``(n_nu,)``.
         phase_angle_rad: Star-planet-observer phase angle, shape ``(K, T)``.
         star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
@@ -219,14 +172,25 @@ def project_reflected(
     Returns:
         Contrast, shape ``(W, K, T)``.
     """
+    directions = isinstance(reflectivity, Reflection)
     dtype = _working_dtype(
-        reflectivity,
+        reflectivity.matrices if directions else reflectivity,
         wavelength_nm,
         phase_angle_rad,
         star_planet_distance_AU,
         radius_Rearth,
         nu_grid if isinstance(nu_grid, jax.Array) else None,
     )
+    if directions:
+        solves = (
+            jax.tree.map(lambda x, k=k: x[k], reflectivity)
+            for k in range(len(reflectivity.matrices))
+        )
+        pairs = zip(solves, phase_angle_rad, strict=True)
+        curves = jnp.stack([solve.contrast_curve(beta) for solve, beta in pairs])
+        sampled = _sample_spectrum(curves, nu_grid, wavelength_nm, dtype)  # (K, T, W)
+        scale = radius_Rearth[:, None] * Rearth2AU / star_planet_distance_AU
+        return jnp.moveaxis(sampled * scale[:, :, None] ** 2, -1, 0)
     sampled = _sample_spectrum(reflectivity, nu_grid, wavelength_nm, dtype)
     albedo = spherical_to_geometric_albedo(sampled)
     return reflected_contrast(

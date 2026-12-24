@@ -18,14 +18,30 @@ from .base import AbstractAbsorption, Contribution
 from .species import MolecularSpecies
 
 
-def _absorption(pairs, temperature, pressure, gravity, rt_engine):
-    """Accumulate optical depth without stacking a matrix for every species."""
+def gas_depth(pairs, pressure, gravity, rt_engine):
+    """Add up the optical depth of gases, without a stack of one matrix for each.
+
+    Args:
+        pairs: Each species with its cross-section, shape ``(n_layers, n_nu)``.
+        pressure: Layer pressures [bar], shape ``(n_layers,)``.
+        gravity: Surface gravity [cm/s^2], scalar.
+        rt_engine: ExoJAX radiative-transfer engine.
+
+    Returns:
+        Optical depth, shape ``(n_layers, n_nu)``, or None for no gas.
+    """
     total = None
     for species, xs in pairs:
         term = rt_engine.opacity_profile_xs(
             xs, species.profile.evaluate(pressure), species.molmass, gravity
         )
         total = term if total is None else total + term
+    return total
+
+
+def _absorption(pairs, temperature, pressure, gravity, rt_engine):
+    """Return the contribution of gases that absorb and do not scatter."""
+    total = gas_depth(pairs, pressure, gravity, rt_engine)
     if total is None:
         shape = (pressure.shape[0], rt_engine.nu_grid.shape[0])
         total = jnp.zeros(shape, dtype=temperature.dtype)
