@@ -1572,7 +1572,9 @@ class Scene(eqx.Module):
             )
         values = []
         for band in bands:
-            rule = next((q for q in resolution.quadratures if q.bands == (band,)), None)
+            # Not the rule of an exposure in the same band: that one holds the filter.
+            rules = (q for q in resolution.quadratures if q.factor_nm is None)
+            rule = next((q for q in rules if q.bands == (band,)), None)
             if rule is None:
                 raise LookupError(
                     f"no calibration quadrature for {band}: build the Resolution "

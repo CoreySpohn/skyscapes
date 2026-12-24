@@ -18,6 +18,7 @@ from optixstuff.spectral import Band
 from orbix.observatory import PrecomputedObserver
 from orbix.testing import FixedObserver
 from scipy.special import gammainc, gammaln
+from zodi import DensityDust, SurfaceBrightnessDust
 
 from skyscapes.disk import (
     AYOExozodi,
@@ -49,6 +50,7 @@ from skyscapes.scene import (
     Star,
 )
 from tests import test_population_process as population_tests
+from tests.test_disk import profile
 from tests.test_parametric_disk import ported_disk
 
 process = population_tests.process
@@ -364,6 +366,38 @@ def test_a_band_holds_the_light_of_whole_spectra(kind, nodes, moved):
         got = values @ (seen.weights_nm * response * image(seen.nodes_nm))
         want, scale = true @ image(nm), true.sum(axis=1)
         np.testing.assert_allclose(got / scale, want / scale, rtol=0, atol=1e-9)
+
+
+@vv.case("stellar-photometry", "code-verification")
+def test_dust_is_calibrated_without_the_filter():
+    """Fails if the calibration of dust in the observed band sees the instrument.
+
+    The brightness of the dust is stated against the star's mean over the calibration
+    band, which is a fact of the sky. So the level, the dust over a disk of level one,
+    is the same through a filter with the calibration band's own edges, through no
+    filter, and in a band that ends elsewhere. The star is a sloped table: through the
+    filter its mean, and with it the level, is off by a tenth.
+    """
+    sky, at = rough_scene("table"), jnp.array([0.04, -0.02])
+    edges = sky.star.wavelengths_nm
+    lines = sky.star.flux_density_jy * np.linspace(0.5, 2.0, 240)[:, None]
+    star = Star(
+        wavelengths_nm=edges, times_d=jnp.zeros(1), flux_density_jy=lines, held="bins"
+    )
+    sky = eqx.tree_at(lambda s: s.star, sky, star)
+    amount = SurfaceBrightnessDust(level=3, luminosity_rule="bolometric")
+    dust = profile("augereau", amount, calibration_band=BAND)
+    one = DensityDust(level=1.0, profile_id="parametric-disk", calibration_id="x")
+    ideal = BandRule.from_band(BAND, order=3)
+    levels = []
+    for seen in (passband(3), ideal, BandRule.from_band(Band(500.0, 598.0), order=3)):
+        lit, unit = (
+            disk_radiance(replace(sky, disk=d), seen, 0.0, at)
+            for d in (dust, replace(dust, amplitude=one))
+        )
+        levels.append(lit / unit)
+    np.testing.assert_allclose(levels[0], levels[1], rtol=1e-12)
+    np.testing.assert_allclose(levels[2], levels[1], rtol=1e-12)
 
 
 @vv.case("stellar-photometry", "code-verification")
