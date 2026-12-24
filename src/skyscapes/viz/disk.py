@@ -11,11 +11,14 @@ drawn in the geometry panel.
 
 from __future__ import annotations
 
+import eyepiece as ep
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.conversions import au_to_arcsec
+from hwoutils.leaves import require_range
 from hwoutils.numerics import COARSEST, eps
 from optixstuff.grids import Image, PixelGrid, SkyOrientation, resample
+from orbix.viz import SKY_AXIS_LABELS
 
 from skyscapes.disk import AbstractDisk
 from skyscapes.viz import _geometry
@@ -30,9 +33,8 @@ from skyscapes.viz._draw import (
     hide,
     resolve_show,
 )
-from skyscapes.viz._require import eyepiece
+from skyscapes.viz._geometry import SIDE_LABELS
 
-_SKY_LABELS = ("RA offset [arcsec]", "Dec offset [arcsec]")
 # Below this sin(i) (about 6 degrees from face-on) no half of the disk is
 # meaningfully nearer the observer, and the near/far labels are left off.
 _MIN_SIN_FOR_NEAR = 0.1
@@ -55,10 +57,6 @@ GEOMETRY_PARTS = (
 # label, the single part they were before they could be shown apart.
 GEOMETRY_GROUPS = {"observer": ("observer_mark", "observer_label")}
 IMAGE_PARTS = ("star", "outline", "sightline")
-_SIDE_LABELS = (
-    r"$z$, away from the observer [AU]",
-    "offset along the projected minor axis [AU]",
-)
 
 
 def _resolve_disk(obj, incl_deg, position_angle_deg, dist_pc):
@@ -165,13 +163,12 @@ def plot_disk_radiance(
             magnitude). A surface brightness cannot be negative.
             ``update`` applies the same check to each new frame.
     """
-    ep = eyepiece()
     shown = resolve_show(show, IMAGE_PARTS)
     disk, incl, pa, dist = _resolve_disk(
         disk_or_image, incl_deg, position_angle_deg, dist_pc
     )
     if incl is not None:
-        _check_incl(incl)
+        require_range("incl_deg", incl, 0, 180)
     if disk is not None:
         system = disk_or_image
         if star is None:
@@ -248,12 +245,12 @@ def plot_disk_radiance(
     )
     ax = base.ax
     ax.set_ylim(*(extent[2:] if extent is not None else (-half_y, half_y)))
-    ax.set_xlabel(_SKY_LABELS[0])
-    ax.set_ylabel(_SKY_LABELS[1])
+    ax.set_xlabel(SKY_AXIS_LABELS[0])
+    ax.set_ylabel(SKY_AXIS_LABELS[1])
 
     artists = dict(base.artists)
     star = ax.scatter(
-        [0.0], [0.0], s=90, marker="*", color=eyepiece().style.role("star"), zorder=5
+        [0.0], [0.0], s=90, marker="*", color=ep.style.role("star"), zorder=5
     )
     star.set_gid("star")
     scatters = [star]
@@ -267,7 +264,7 @@ def plot_disk_radiance(
     if can_outline:
         for name in ("inner", "outer"):
             (line,) = ax.plot(
-                [], [], color=eyepiece().style.role("disk"), lw=0.9, ls="--", alpha=0.9
+                [], [], color=ep.style.role("disk"), lw=0.9, ls="--", alpha=0.9
             )
             line.set_gid(f"disk/{name}")
             rings.append(line)
@@ -281,7 +278,7 @@ def plot_disk_radiance(
             [0.0],
             s=70,
             facecolors="none",
-            edgecolors=eyepiece().style.neutral(0.6),
+            edgecolors=ep.style.neutral(0.6),
             linewidths=1.4,
             zorder=6,
         )
@@ -343,7 +340,7 @@ def plot_disk_radiance(
             new_image = resample(new_image, target).data
         new_image = np.asarray(new_image, dtype=float)
         if incl_deg is not None:
-            _check_incl(incl_deg)
+            require_range("incl_deg", incl_deg, 0, 180)
         _check_brightness(new_image)
         base.update(new_image)
         if incl_deg is None and position_angle_deg is None:
@@ -396,8 +393,8 @@ class _GeometryPanel:
         self.grain_radius = grain_radius
         self.thickness = thickness
         self.big = radii[1]
-        disk_color = eyepiece().style.role("disk")
-        scenery = eyepiece().style.neutral(0.45)
+        disk_color = ep.style.role("disk")
+        scenery = ep.style.neutral(0.45)
         R = self.big
 
         (self.plane,) = ax.plot([0.0, 0.0], [-1.2 * R, 1.2 * R], color=scenery)
@@ -412,7 +409,7 @@ class _GeometryPanel:
         self.near.set_gid("disk/near")
         (self.far,) = ax.plot([], [], color=disk_color, lw=2.4)
         self.far.set_gid("disk/far")
-        (self.sightline,) = ax.plot([], [], color=eyepiece().style.neutral(0.6), lw=0.9)
+        (self.sightline,) = ax.plot([], [], color=ep.style.neutral(0.6), lw=0.9)
         self.sightline.set_gid("sightline")
         self.path = None
         if thickness is not None:
@@ -425,7 +422,7 @@ class _GeometryPanel:
             [0.0],
             s=170,
             marker="*",
-            color=eyepiece().style.role("star"),
+            color=ep.style.role("star"),
             zorder=5,
         )
         self.star.set_gid("star")
@@ -434,22 +431,18 @@ class _GeometryPanel:
         )
         self.grain.set_gid("grain")
         self.incident = Arrow(
-            ax, (0, 0), (0, 0), color=eyepiece().style.role("star"), gid="incident"
+            ax, (0, 0), (0, 0), color=ep.style.role("star"), gid="incident"
         )
         self.scattered = Arrow(ax, (0, 0), (0, 0), color=disk_color, gid="scattered")
         self.observer = Arrow(
             ax,
             (-1.05 * R, 0.95 * R),
             (-1.4 * R, 0.95 * R),
-            color=eyepiece().style.neutral(0.75),
+            color=ep.style.neutral(0.75),
             gid="observer",
         )
-        self.theta = AngleArc(
-            ax, color=eyepiece().style.role("text"), gid="scattering_angle"
-        )
-        self.incl_arc = AngleArc(
-            ax, color=eyepiece().style.neutral(0.75), gid="inclination"
-        )
+        self.theta = AngleArc(ax, color=ep.style.role("text"), gid="scattering_angle")
+        self.incl_arc = AngleArc(ax, color=ep.style.neutral(0.75), gid="inclination")
         self.texts = [self.observer.artist, self.incident.artist]
         self.texts += [self.scattered.artist, self.theta.text, self.incl_arc.text]
         self.near_label = self.far_label = None
@@ -464,7 +457,7 @@ class _GeometryPanel:
                 -1.22 * R,
                 1.0 * R,
                 observer_text,
-                color=eyepiece().style.neutral(0.75),
+                color=ep.style.neutral(0.75),
                 fontsize="small",
                 ha="center",
                 va="bottom",
@@ -749,7 +742,6 @@ def plot_disk_geometry(
             outside ``[0, 180]``, a ``show`` part is unknown, or
             ``inset_values`` is not one of ``"corner"``, ``"arcs"``, None.
     """
-    ep = eyepiece()
     import matplotlib.pyplot as plt
 
     if inset_values not in VALUE_PLACES:
@@ -795,18 +787,18 @@ def plot_disk_geometry(
         Args:
             incl_deg: Midplane inclination [deg], in ``[0, 180]``.
         """
-        _check_incl(incl_deg)
+        require_range("incl_deg", incl_deg, 0, 180)
         panel.place(float(incl_deg))
 
-    _check_incl(incl)
+    require_range("incl_deg", incl, 0, 180)
     panel.place(float(incl))
     hide(panel.parts(shown), shown)
     R = radii[1]
     ax.set_xlim(-1.45 * R, 1.2 * R)
     ax.set_ylim(-1.2 * R, 1.2 * R)
     ax.set_aspect("equal")
-    ax.set_xlabel(_SIDE_LABELS[0])
-    ax.set_ylabel(_SIDE_LABELS[1])
+    ax.set_xlabel(SIDE_LABELS[0])
+    ax.set_ylabel(SIDE_LABELS[1])
     return ep.PlotResult(ax=ax, artists=panel.artists(), update=update)
 
 
@@ -827,9 +819,3 @@ def _check_brightness(image):
         f" minimum {worst:.3g}); a log display would draw it blank or"
         f" clipped."
     )
-
-
-def _check_incl(incl_deg):
-    """Reject inclinations outside the documented ``[0, 180]`` range."""
-    if not 0.0 <= float(incl_deg) <= 180.0:
-        raise ValueError(f"incl_deg must lie in [0, 180], got {incl_deg}")

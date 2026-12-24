@@ -8,6 +8,12 @@ from __future__ import annotations
 
 import numpy as np
 
+# The axes of a view from the side.
+SIDE_LABELS = (
+    r"$z$, away from the observer [AU]",
+    "offset along the projected minor axis [AU]",
+)
+
 
 def disk_axes_sky(incl_deg, position_angle_deg):
     """Right-handed (east, north, away) unit vectors of the disk's axes.
