@@ -17,8 +17,8 @@ import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import d2s
 from hwoutils.precision import require_float64
+from hwoutils.quadrature import gauss_legendre_rule
 from jax import Array
-from numpy.polynomial.legendre import leggauss
 from optixstuff.exposure import Pointing
 from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule, Lattice, Passband, as_passband
@@ -171,9 +171,8 @@ def sources(
     duration = eqx.error_if(
         jnp.asarray(stop_s - start_s), stop_s < start_s, "Reversed source window"
     )
-    points, weights = leggauss(5)
-    times_s = start_s + duration * jnp.asarray((points + 1) / 2)
-    mean = jnp.asarray(weights / 2)
+    points, mean = map(jnp.asarray, gauss_legendre_rule(0, 1, 5))
+    times_s = start_s + duration * points
     geometry = planet_geometry(scene, times_s)
     rest = scene.dist_pc, passband, quadrature, resolution, geometry.time_d
     star = scene.star.flux_scale * _star_at_nodes(scene.star, *rest)

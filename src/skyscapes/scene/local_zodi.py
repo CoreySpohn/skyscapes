@@ -314,9 +314,7 @@ class PrecomputedZodi(AbstractLocalZodi):
         radiance = self.radiance_phot_per_s_m2_nm_sr
         dtype = _working_dtype(wavelength_nm, radiance, self.flux_scale)
         wave = jnp.asarray(wavelength_nm, dtype=dtype)
-        return read_table(
-            self.held, self.knots.array(dtype), radiance, wave, points=_points
-        )
+        return read_table(self.held, self.knots.array(dtype), radiance, wave)
 
     def spectral_interpolant(self):
         """Return the read of a radiance table on the knots.
@@ -335,7 +333,7 @@ class PrecomputedZodi(AbstractLocalZodi):
                 jnp.asarray(knots, dtype=dtype),
                 jnp.asarray(values, dtype=dtype),
                 jnp.asarray(wavelength_nm, dtype=dtype),
-                points=_clamped_points,
+                points=interp_linear,
             )
 
         return interpolant
@@ -366,14 +364,3 @@ class PrecomputedZodi(AbstractLocalZodi):
             points = quadrature.nodes_nm if rule.kind == "identity" else rule.fine_nm
             values = rule.apply(self._photon_radiance(points, sky_frame, time_d))
         return self.flux_scale * values
-
-
-def _points(wavelength_nm, knots, radiance):
-    """Straight lines between the points of a radiance table, NaN outside."""
-    outside = jnp.asarray(jnp.nan, dtype=wavelength_nm.dtype)
-    return interp_linear(wavelength_nm, knots, radiance, left=outside, right=outside)
-
-
-def _clamped_points(wavelength_nm, knots, radiance):
-    """Straight lines between the points, the end values outside."""
-    return interp_linear(wavelength_nm, knots, radiance)

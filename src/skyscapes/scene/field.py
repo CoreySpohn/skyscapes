@@ -2,35 +2,41 @@
 
 from __future__ import annotations
 
-from functools import partial
-
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import arcsec2rad
 from hwoutils.leaves import as_float_leaf, is_traced
+from hwoutils.quadrature import gauss_legendre_rule
 from jaxtyping import Array
-from numpy.polynomial.legendre import leggauss
 
 from .._on_sky import on_sky
 from .star import AbstractStar
 
 
-def _column(values, n, size):
-    """A ``(size,)`` float column holding ``values`` (length ``n``) then zeros."""
-    out = jnp.zeros(size)
-    if values is None:
-        return out
-    return out.at[:n].set(jnp.broadcast_to(jnp.asarray(values), (n,)))
+def _in_slots(spectra, capacity, columns, pads=None):
+    """Return the fields of stacked sources, in the first of ``capacity`` slots.
 
-
-def _stack_spectra(spectra, size):
-    """Stack apparent spectra on a leading axis, padding with the first one."""
-    padded = spectra + (spectra[0],) * (size - len(spectra))
-    return jax.tree.map(
+    A column of None is zero. The empty slots hold the first spectrum, and zero or the
+    value in ``pads`` in each column.
+    """
+    spectra = tuple(spectra)
+    n = len(spectra)
+    if n == 0:
+        raise ValueError("give at least one spectrum")
+    size = n if capacity is None else int(capacity)
+    if size < n:
+        raise ValueError(f"capacity {size} is below the {n} sources given")
+    fields = {"valid": jnp.arange(size) < n}
+    for name, values in columns.items():
+        given = jnp.broadcast_to(jnp.asarray(0.0 if values is None else values), (n,))
+        fields[name] = jnp.full(size, (pads or {}).get(name, 0.0)).at[:n].set(given)
+    padded = spectra + (spectra[0],) * (size - n)
+    fields["spectrum"] = jax.tree.map(
         lambda *leaves: jnp.stack([as_float_leaf(x) for x in leaves]), *padded
     )
+    return fields
 
 
 def _node_values(spectrum, valid, quadrature, resolution, time_d, dist_pc):
@@ -156,25 +162,14 @@ class FieldSources(eqx.Module):
         Returns:
             The stacked sources.
         """
-        spectra = tuple(spectra)
-        n = len(spectra)
-        if n == 0:
-            raise ValueError("give at least one spectrum")
-        size = n if capacity is None else int(capacity)
-        if size < n:
-            raise ValueError(f"capacity {size} is below the {n} sources given")
-
-        column = partial(_column, n=n, size=size)
-        spectrum = _stack_spectra(spectra, size)
-        return cls(
-            east_arcsec=column(east_arcsec),
-            north_arcsec=column(north_arcsec),
-            pm_east_mas_per_yr=column(pm_east_mas_per_yr),
-            pm_north_mas_per_yr=column(pm_north_mas_per_yr),
-            parallax_mas=column(parallax_mas),
-            spectrum=spectrum,
-            valid=jnp.arange(size) < n,
+        columns = dict(
+            east_arcsec=east_arcsec,
+            north_arcsec=north_arcsec,
+            pm_east_mas_per_yr=pm_east_mas_per_yr,
+            pm_north_mas_per_yr=pm_north_mas_per_yr,
+            parallax_mas=parallax_mas,
         )
+        return cls(**_in_slots(spectra, capacity, columns))
 
     def node_flux_density(self, quadrature, resolution, time_d, *, dist_pc) -> Array:
         """Node-effective photon flux density of every source, zero where invalid.
@@ -410,31 +405,19 @@ class FieldGalaxies(eqx.Module):
         Returns:
             The stacked galaxies.
         """
-        spectra = tuple(spectra)
-        n = len(spectra)
-        if n == 0:
-            raise ValueError("give at least one spectrum")
-        size = n if capacity is None else int(capacity)
-        if size < n:
-            raise ValueError(f"capacity {size} is below the {n} galaxies given")
-        column = partial(_column, n=n, size=size)
-
-        def shape_column(values, pad):
-            return column(values) + jnp.where(jnp.arange(size) < n, 0.0, pad)
-
-        return cls(
-            east_arcsec=column(east_arcsec),
-            north_arcsec=column(north_arcsec),
-            pm_east_mas_per_yr=column(pm_east_mas_per_yr),
-            pm_north_mas_per_yr=column(pm_north_mas_per_yr),
-            parallax_mas=column(parallax_mas),
-            half_light_radius_arcsec=shape_column(half_light_radius_arcsec, 1.0),
-            sersic_index=shape_column(sersic_index, 1.0),
-            axis_ratio=shape_column(axis_ratio, 1.0),
-            position_angle_deg=column(position_angle_deg),
-            spectrum=_stack_spectra(spectra, size),
-            valid=jnp.arange(size) < n,
+        columns = dict(
+            east_arcsec=east_arcsec,
+            north_arcsec=north_arcsec,
+            pm_east_mas_per_yr=pm_east_mas_per_yr,
+            pm_north_mas_per_yr=pm_north_mas_per_yr,
+            parallax_mas=parallax_mas,
+            half_light_radius_arcsec=half_light_radius_arcsec,
+            sersic_index=sersic_index,
+            axis_ratio=axis_ratio,
+            position_angle_deg=position_angle_deg,
         )
+        shape = ("half_light_radius_arcsec", "sersic_index", "axis_ratio")
+        return cls(**_in_slots(spectra, capacity, columns, dict.fromkeys(shape, 1.0)))
 
     def node_flux_density(self, quadrature, resolution, time_d, *, dist_pc) -> Array:
         """Node-effective total photon flux density, zero where invalid.
@@ -524,8 +507,7 @@ class FieldGalaxies(eqx.Module):
         east, north = on_sky(*cells.coordinates(), pointing, magnification)
         area = cells.pixel_area / size**2
         # Nodes in the fourth root of the radius: there a cusp is close to a polynomial.
-        nodes, weights = leggauss(_CORE_RINGS)
-        nodes, weights = (nodes + 1) / 2, weights / 2
+        nodes, weights = gauss_legendre_rule(0, 1, _CORE_RINGS)
         turn = 2 * np.pi * (np.arange(_CORE_ANGLES) + 0.5) / _CORE_ANGLES
 
         def add(total, galaxy):
