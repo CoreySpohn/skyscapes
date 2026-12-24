@@ -319,19 +319,36 @@ def test_a_law_that_ignores_the_sample_shape_is_refused():
         law.sample(KEY, mu_AU3_per_d2=jnp.full((3, 2), GM))
 
 
-def test_a_mixture_with_per_planet_weights_and_shared_components_is_refused():
-    """Fails if the shape-rule failure is not reported by law name and rule.
+def test_planets_with_their_own_weights_draw_from_shared_components():
+    """Fails if a planet draws with the weights of another, or shares its draw.
 
-    Weights (2, 2) over components of batch (2,) make ``Mixture.sample`` break the
-    shape rule inside priorities. This case becomes an independence test when
-    priorities draws mixtures over the joint batch of weights and components.
+    The first planet has the lower component only, the second the upper one, which is
+    the lower one shifted by 2. Two draws are equal with probability zero, also once the
+    shift is taken off.
     """
     mix = priorities.Mixture(
-        jnp.zeros((2, 2)),
+        jnp.array([[0.0, -jnp.inf], [-jnp.inf, 0.0]]),
         priorities.Uniform(jnp.array([1.0, 3.0]), jnp.array([2.0, 4.0])),
     )
     law = OrbitLaw(E_LAW, a_AU=mix)
-    with pytest.raises(ValueError, match="must return draws of shape sample_shape"):
+    a = np.asarray(law.sample(KEY, mu_AU3_per_d2=jnp.full((3, 2), GM)).a_AU)
+    inside = a - [1.0, 3.0]
+    assert a.shape == (3, 2) and np.all((inside >= 0) & (inside <= 1))
+    assert np.unique(inside.round(9)).size == 6
+
+
+class _Failing(_Tuple):
+    """A law whose draw fails."""
+
+    def sample(self, key, sample_shape=()):
+        raise TypeError("no draw")
+
+
+def test_a_law_that_fails_to_draw_is_refused_by_name():
+    """Fails if the failure of a law is not reported by its name and the shape rule."""
+    law = OrbitLaw(E_LAW, a_AU=_Failing(jnp.zeros(3)))
+    rule = r"_Failing\.sample failed .* must return draws of shape sample_shape"
+    with pytest.raises(ValueError, match=rule):
         law.sample(KEY, mu_AU3_per_d2=jnp.full((3, 2), GM))
 
 
