@@ -15,9 +15,11 @@ from .conftest import two_body_reference
 
 
 def test_lambertian_is_abstract_physical_model():
-    """LambertianPhysicalModel subclasses AbstractPhysicalModel."""
+    """LambertianPhysicalModel subclasses AbstractPhysicalModel, and a batch prints."""
     lamb = LambertianPhysicalModel(Ag=jnp.array([0.3]))
     assert isinstance(lamb, AbstractPhysicalModel)
+    many = LambertianPhysicalModel(Ag=jnp.full((2, 2), 0.3))
+    assert "[0.3, 0.3, 0.3, ... (N=4)]" in repr(many)
 
 
 def test_lambertian_phase_zero_angle():

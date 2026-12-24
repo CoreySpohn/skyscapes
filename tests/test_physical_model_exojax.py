@@ -728,9 +728,14 @@ def test_clouds_change_the_spectrum():
     *brighten* a Lambertian atmosphere -- that's a scattering effect
     only ``ArtReflectPure`` captures. Here we just assert that the
     cloud machinery is wired in: the spectrum visibly changes when the
-    cloud opacity is non-negligible.
+    cloud opacity is non-negligible. The stated depth is the whole one, and
+    the albedo's share of it scatters.
     """
     K = 1
+    deck = GrayCloud(jnp.array([-1.0]), jnp.array([0.3]), ssa=0.6)
+    layers = deck.compute(0, jnp.logspace(-5.0, 0.0, 20), 1)
+    np.testing.assert_allclose(layers.dtau_total.sum(), 10**0.3, rtol=1e-12)
+    np.testing.assert_allclose(layers.dtau_scatter.sum(), 0.6 * 10**0.3, rtol=1e-12)
     model_no_cloud = make_physical_model(K=K)  # cloud tau effectively zero
     model_with_cloud = eqx.tree_at(
         lambda m: (

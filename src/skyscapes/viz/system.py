@@ -111,8 +111,8 @@ def plot_system(
             and the planet labels, so this view matches every other figure
             of the document. Names it does not declare take the brand
             roles (star yellow, planet cyan).
-        planet_labels: One label per planet, in ``Scene.positions`` order.
-            None labels them ``b``, ``c``, ... .
+        planet_labels: One label per planet slot, in ``Scene.positions`` order.
+            None labels them ``b``, ``c``, ... . An empty slot is not drawn.
         track_time_d: Optional times in days from the scene epoch,
             shape ``(T,)``, over which to draw each planet's track.
         disk_radii_AU: ``(r_in, r_out)`` for the disk rings. None reads the
@@ -225,7 +225,10 @@ def plot_system(
         track = None
         if track_time_d is not None:
             track = _positions_xyz_AU(system, like(track_time_d, orbit_scale))
+        valid = np.asarray(system.valid)
         for k, name in enumerate(names):
+            if not valid[k]:
+                continue
             color, marker = _planet_style(styles, name)
             if track is not None:
                 h, v = to_2d(np.moveaxis(track[k], 0, -1))

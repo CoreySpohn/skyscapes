@@ -28,7 +28,7 @@ class PopulationConfig(eqx.Module):
     """Settings of the draw; the defaults are the ExoVista generator's.
 
     Attributes:
-        eccentricity: Eccentricity distribution of the planets, a
+        eccentricity: Eccentricity distribution of the planets on [0, 1], a
             `priorities.AbstractDistribution` such as `kipping_eccentricity()`, or
             ``None`` for circular orbits (the ExoVista default).
         inclination_rad: Distribution of the planet inclination to the system midplane
@@ -55,24 +55,26 @@ class PopulationConfig(eqx.Module):
     max_planets: int = eqx.field(static=True, default=40)
 
     def __check_init__(self):
-        """Refuse no slots, numbers out of range, and inclinations beyond ``[0, pi]``.
-
-        Returns:
-            None.
-        """
+        """Refuse no slots, numbers out of range, and laws beyond a bound orbit."""
         if self.max_planets < 1:
             raise ValueError("max_planets must be at least 1")
         require_range("mutual_hill_min", self.mutual_hill_min, 0.0)
         require_range(
             "earth_candidate_probability", self.earth_candidate_probability, 0.0, 1.0
         )
-        if self.inclination_rad is None:
-            return
-        low, high = self.inclination_rad.support()
-        if not is_concrete(low, high):
-            return
-        if bool(jnp.any(low < 0.0)) or bool(jnp.any(high > math.pi)):
-            raise ValueError("inclination_rad must have support within [0, pi]")
+        for name, top, end in (
+            ("eccentricity", 1.0, "1"),
+            ("inclination_rad", math.pi, "pi"),
+        ):
+            law = getattr(self, name)
+            if law is None or not is_concrete(support := law.support()):
+                continue
+            low, high = support
+            if bool(jnp.any(low < 0.0)) or bool(jnp.any(high > top)):
+                raise ValueError(
+                    f"{name} must have support within [0, {end}]: cut the law with "
+                    f"priorities.TruncatedDistribution(law, high={end})"
+                )
 
 
 def _unit_uniform(key, shape, ref):
@@ -139,15 +141,22 @@ def _type_weights(types, config, a_scaled, radius):
         types.radius_min_Rearth,
     )
     fits = (
-        (r_lo < radius[..., None])
+        (r_lo <= radius[..., None])
         & (radius[..., None] < types.radius_max_Rearth)
-        & (types.a_min_AU < a_scaled[..., None])
+        & (types.a_min_AU <= a_scaled[..., None])
         & (a_scaled[..., None] < types.a_max_AU)
     )
-    any_candidate = jnp.any(fits & types.earth_candidate, axis=-1, keepdims=True)
+    weight = types.weight * fits
+    in_box = jnp.any(fits & types.earth_candidate, axis=-1, keepdims=True)
     p_eec = like(config.earth_candidate_probability, types.weight)
-    scale = jnp.where(types.earth_candidate, p_eec, 1.0 - p_eec)
-    weight = types.weight * fits * jnp.where(any_candidate, scale, jnp.ones_like(scale))
+
+    def shares(group):
+        total = jnp.sum(weight * group, axis=-1, keepdims=True)
+        return weight * group / jnp.where(total > 0, total, 1.0)
+
+    candidate = types.earth_candidate
+    split = p_eec * shares(candidate) + (1.0 - p_eec) * shares(~candidate)
+    weight = jnp.where(in_box, split, weight)
     fallback = types.names.index("Mars") if "Mars" in types.names else 0
     is_fallback = jnp.arange(len(types.names)) == fallback
     held = jnp.any(weight > 0, axis=-1, keepdims=True)
@@ -158,7 +167,7 @@ def _sample_types(key, types, config, a_scaled, radius):
     """Draw a type for each planet."""
     cum = jnp.cumsum(_type_weights(types, config, a_scaled, radius), axis=-1)
     draw = _unit_uniform(key, radius.shape, cum) * cum[..., -1]
-    index = jnp.sum(cum < draw[..., None], axis=-1)
+    index = jnp.sum(cum <= draw[..., None], axis=-1)
     return jnp.minimum(index, len(types.names) - 1)
 
 

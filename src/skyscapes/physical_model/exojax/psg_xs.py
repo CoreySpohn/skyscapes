@@ -26,6 +26,7 @@ from __future__ import annotations
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import jax
 import jax.numpy as jnp
@@ -58,9 +59,13 @@ def fetch_psg_xs(
         cache_dir = Path.home() / ".cache" / "skyscapes"
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    path = cache_dir / cache_filename
+    path = (cache_dir / cache_filename).resolve()
     if not path.exists():
-        urllib.request.urlretrieve(url, path)
+        # A download that is cut off must not pass for the file at the next call.
+        with TemporaryDirectory(dir=path.parent) as folder:
+            part = Path(folder) / path.name
+            urllib.request.urlretrieve(url, part)
+            part.replace(path)
     return path
 
 
@@ -79,8 +84,9 @@ def _load_psg_xs_table(
         path: Path to the PSG ASCII file.
 
     Returns:
-        Tuple of ``(wavelength_um, T_grid_K, sigma)`` where ``sigma``
-        has shape ``(n_wavelengths, n_temperatures)`` in cm^2/molecule.
+        Tuple of ``(wavelength_um, T_grid_K, sigma)``, the temperatures rising
+        whatever their order in the file. ``sigma`` has shape
+        ``(n_wavelengths, n_temperatures)`` in cm^2/molecule.
     """
     T_grid = None
     with open(path) as f:
@@ -99,7 +105,8 @@ def _load_psg_xs_table(
             f"PSG xs file at {path}: #TEMP header lists {T_grid.size} "
             f"temperatures but data has {sigma.shape[1]} sigma columns."
         )
-    return wavelength_um, T_grid, sigma
+    order = np.argsort(T_grid)
+    return wavelength_um, T_grid[order], sigma[:, order]
 
 
 @dataclass(init=False, eq=False, repr=False)

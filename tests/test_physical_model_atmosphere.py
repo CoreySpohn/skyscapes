@@ -239,7 +239,11 @@ def test_the_ground_reflects_what_the_air_above_it_sends_down(engines):
 
 @pytest.mark.parametrize("directions", ["column", 4])
 def test_planet_without_air(engines, directions):
-    """It reflects by its albedo and glows by one less than it."""
+    """It reflects by its albedo and glows by one less than it.
+
+    A cloud of no depth changes nothing, and neither does moving it: its slope is zero,
+    not NaN.
+    """
     albedo, ground_K = 0.3, 280.0
     reflected, thermal = _airless(engines, albedo, ground_K, directions)
     phase = jnp.array([[0.0, 1.0]])
@@ -252,6 +256,18 @@ def test_planet_without_air(engines, directions):
     np.testing.assert_allclose(
         contrast, 2.0 / 3.0 * albedo * lambert * ratio**2, rtol=2e-3
     )
+
+    def seen(deck_bar):
+        cloud = GrayCloud(deck_bar, jnp.array([-jnp.inf]))
+        air = eqx.tree_at(lambda a: a.clouds, reflected.atmosphere, cloud)
+        model = eqx.tree_at(lambda m: m.atmosphere, reflected, air)
+        cube = model.contrast_cube(
+            phase, jnp.ones((1, 2)), jnp.array([750.0]), jnp.array([1.0])
+        )
+        return cube[0, 0, 0] / contrast[0]
+
+    value, slope = jax.value_and_grad(seen)(jnp.array([-1.0]))
+    assert value == pytest.approx(1.0, abs=1e-12) and slope[0] == 0.0
     nu = np.asarray(thermal.nu_grid.array())
     np.testing.assert_allclose(
         thermal.emergent_flux()[0], (1 - albedo) * _planck(nu, ground_K), rtol=1e-6

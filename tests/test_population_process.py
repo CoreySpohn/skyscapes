@@ -142,13 +142,17 @@ def test_density_requires_float64_inputs(process, marks, method):
                 run(system, stars)
 
 
-def test_mark_marginals(process, marks):
+def test_mark_marginals(process, marks, monkeypatch):
     """Fails if the cell weights, isotropy or type probabilities drift.
 
     These planets are small, so the radius names the cell and the mass scatters
     about the mean mass at that radius by a factor of 10**(0.0403/0.279) below
     2.04 Earth masses and 10**(0.146/0.589) above. The cut at 71.6 Earth masses is
     3.8 widths above the heaviest.
+
+    In the candidate box a planet is a candidate type with the stated probability of
+    0.4, whatever the weights of the types there, from the inner edge on; the other
+    0.6 is shared as 1 to 3. A draw of exactly zero takes the first type that can be.
 
     Five 8-bin chi-square tests use false-rejection probability 1e-4 each.
     N=1536 resolves order 4/sqrt(N)=0.102 marginal errors. Type counts
@@ -180,6 +184,7 @@ def test_mark_marginals(process, marks):
             probabilities = np.repeat([0.6 / 4, 0.4 / 4], 4)
         expected = len(value) * probabilities
         assert np.sum((observed - expected) ** 2 / expected) < chi2.ppf(1 - 1e-4, 7)
+    from skyscapes.population import _draw
     from skyscapes.population._draw import _type_weights
 
     probabilities = _type_weights(
@@ -193,6 +198,12 @@ def test_mark_marginals(process, marks):
         expected = probabilities[:, index].sum()
         sigma = np.sqrt(np.sum(probabilities[:, index] * (1 - probabilities[:, index])))
         assert abs(np.sum(labels == index) - expected) < 4 * sigma
+    for a_scaled in (0.95, 1.2):
+        place = process.types, process.config, jnp.asarray(a_scaled), jnp.asarray(1.0)
+        np.testing.assert_allclose(_type_weights(*place), [0.15, 0.45, 0.4], rtol=1e-12)
+    monkeypatch.setattr(_draw, "_unit_uniform", lambda key, shape, _: jnp.zeros(shape))
+    types = eqx.tree_at(lambda t: t.weight, process.types, jnp.array([0.0, 3.0, 2.0]))
+    assert _draw._sample_types(None, types, *place[1:]) == 1
 
 
 def test_mark_density_normalization(process, marks):
@@ -1069,7 +1080,11 @@ def test_a_draw_speaks_up(process):
 
 
 def test_stars_that_are_none_are_refused(process, worlds):
-    """Fails if two stars share an ID, a mass is negative, or a system has two stars."""
+    """Fails if two stars share an ID, a mass is negative, or a system has two stars.
+
+    The same for an ID that int32 would wrap into another, a law of eccentricities
+    that reaches open orbits, and a table with its axes exchanged.
+    """
     one = jnp.ones(2)
     star = FlatStar(one, 0 * one)
     with pytest.raises(ValueError, match="star_id must be unique, and 4 is not"):
@@ -1084,6 +1099,12 @@ def test_stars_that_are_none_are_refused(process, worlds):
         process.earth_like(system, _hosts())
     with pytest.raises(ValueError, match="max_planets"):
         PopulationConfig(max_planets=0)
+    with pytest.raises(ValueError, match="star_id must be finite and in"):
+        HostStars(np.array([4, 4472832130942575872]), one, one, one, star)
+    with pytest.raises(ValueError, match=r"eccentricity must .* within \[0, 1\]"):
+        PopulationConfig(eccentricity=priorities.Rayleigh(0.4))
+    with pytest.raises(ValueError, match=r"the edges make \(1, 2\) cells"):
+        OccurrenceTable([[0.8], [0.4]], [0.5, 2.0], [0.5, 2.0, 8.0])
 
 
 def test_draws_follow_the_orbit_law(process):

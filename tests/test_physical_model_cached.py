@@ -194,8 +194,11 @@ def test_cached_setup_roundtrip_using_fake_engines(tmp_path, monkeypatch):
     built_resolutions = []
 
     # Monkey-patch build_exojax_engines to skip ExoJAX entirely.
-    def fake_build(*, molecules, resolving_power=None, **_):
+    directories = []
+
+    def fake_build(*, molecules, resolving_power=None, databases_dir=None, **_):
         built_resolutions.append(resolving_power)
+        directories.append(databases_dir)
         species_prebuilt = {
             s.name: {
                 "molmass": s.molmass,
@@ -251,6 +254,9 @@ def test_cached_setup_roundtrip_using_fake_engines(tmp_path, monkeypatch):
     ExoJaxPhysicalModel.from_default_setup_cached(**kwargs, resolving_power=3.0e5)
     assert built_resolutions == [1.5e5, 3.0e5]
     assert len(list(tmp_path.glob("*.npz"))) == 2, "resolution must enter the cache key"
+    for _ in range(2):
+        ExoJaxPhysicalModel.from_default_setup_cached(**kwargs, databases_dir="other")
+    assert directories == [None, None, "other"], "other line lists give other spectra"
 
     # The two should produce identical spectra at the same wavelength.
     phase = jnp.full((K, 1), 0.5)

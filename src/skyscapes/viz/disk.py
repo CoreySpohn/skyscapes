@@ -25,6 +25,7 @@ from skyscapes.viz._draw import (
     AngleArc,
     Arrow,
     GrainInset,
+    between,
     halo,
     hide,
     resolve_show,
@@ -239,7 +240,7 @@ def plot_disk_radiance(
         extent=extent if extent is not None else (half_x, -half_x, -half_y, half_y),
         floor=floor,
         vmin=floor,
-        vmax=max(peak, 10.0 * floor),
+        vmax=peak if peak > 0.0 else 10.0 * floor,
         colorbar=colorbar,
         cbar_label="disk radiance [ph s^-1 m^-2 nm^-1 sr^-1]",
         imshow_kw=imshow_kw,
@@ -273,7 +274,8 @@ def plot_disk_radiance(
         artists["lines"] = rings
 
     marker = None
-    if grain_radius_AU is not None and dist is not None and incl is not None:
+    # A place on the sky needs both angles.
+    if all(x is not None for x in (grain_radius_AU, dist, incl, pa)):
         marker = ax.scatter(
             [0.0],
             [0.0],
@@ -573,8 +575,7 @@ class _GeometryPanel:
             self.path.set_data(zs, us)
 
         k_in = grain / np.linalg.norm(grain)
-        start = 0.12 * R * k_in
-        self.incident.set(start, grain - 0.05 * R * k_in)
+        self.incident.set(*between(np.zeros(2), grain, 0.12 * R, 0.05 * R))
         self.scattered.set(
             grain - np.array([0.04 * R, 0.0]), grain - np.array([0.42 * R, 0.0])
         )
@@ -697,8 +698,8 @@ def plot_disk_geometry(
         inset: Whether to draw the grain inset.
         inset_bounds: The inset's ``[x0, y0, width, height]`` in axes
             fractions (``Axes.inset_axes``). None puts it in the quadrant
-            the disk and the sightline leave empty: lower right for a
-            near-side grain, upper left for a far-side one.
+            the disk and the sightline leave empty: lower left for a
+            near-side grain, upper right for a far-side one.
         inset_values: Where the inset prints the two angle values, as
             ``values`` of ``plot_scattering_angle``: ``"corner"``,
             ``"arcs"`` (on the arc labels, which a small inset has more

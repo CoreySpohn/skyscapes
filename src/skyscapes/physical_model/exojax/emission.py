@@ -597,14 +597,15 @@ class ExoJaxEmissionModel(AbstractExoJaxModel):
                 ``(T,)``.
             star: Host star supplying the stellar photon flux density;
                 required.
-            dist_pc: Observer distance [pc]. ``None`` lets the star supply its
-                own distance.
+            dist_pc: Required observer distance [pc].
 
         Returns:
             Planet-to-star photon flux ratio, shape ``(K, T)``.
         """
         if star is None:
             raise ValueError("ExoJaxEmissionModel needs the host star")
+        if dist_pc is None:
+            raise ValueError("ExoJaxEmissionModel needs dist_pc")
         flux = self._photon_flux_density(
             wavelength_nm,
             phase_angle_rad=phase_angle_rad,
