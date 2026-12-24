@@ -291,8 +291,9 @@ any scene are on [what a scene holds](the_scene.md).
 
 ## Reference: starspots and the stellar header
 
-`Star.spots` is either `None` or a `StarSpots` object imported from the
-optional ExoVista spot extension. It stores `times_d` and geometry
+`Star.spots` of an imported star is either `None` or a `StarSpots` object from the
+optional ExoVista spot extension. (A star of your own can hold the law of its spots
+there, see [source models](source_models.md).) It stores `times_d` and geometry
 arrays with shape `(n_times, n_spots)`:
 
 | Field | Meaning |

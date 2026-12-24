@@ -7,7 +7,7 @@ from .local_zodi import AbstractLocalZodi, AYOZodi, LeinertZodi, PrecomputedZodi
 from .planet import Planet
 from .scene import Scene, lambertian_from_area
 from .sources import Sources, check_sources
-from .spots import StarSpots
+from .spots import SpotLaw, StarSpots
 from .star import AbstractStar, BlackbodyStar, FlatStar, Star
 
 __all__ = [
@@ -23,6 +23,7 @@ __all__ = [
     "PrecomputedZodi",
     "Scene",
     "Sources",
+    "SpotLaw",
     "Star",
     "StarSpots",
     "check_sources",

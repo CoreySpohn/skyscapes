@@ -43,7 +43,7 @@ from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
 from .._sample_time import SampleOrigin
 from .._tables import bin_middles, check_held, read_table
-from .spots import StarSpots
+from .spots import SpotLaw, StarSpots
 
 # Gauss-Legendre points of the band mean a smooth star is calibrated with.
 _CALIBRATION_POINTS = 8
@@ -64,6 +64,10 @@ class AbstractStar(eqx.Module):
     star scale and a planet scale are correlated, not degenerate. It is
     checked finite, not positive.
 
+    ``spots`` holds the law by which spots come and go (:class:`SpotLaw`), or a record
+    of them, or None. The law tells how light and velocity of the star change together.
+    The spectrum is that of the star with its usual spots, and does not follow them.
+
     Attributes:
         flux_scale: Dimensionless factor on all light from the star, default one.
         apparent_spectrum: Class trait every concrete star declares, True when
@@ -77,11 +81,13 @@ class AbstractStar(eqx.Module):
             response, across a band. A star that is not smooth is integrated
             on cells between its ``spectral_breaks_nm``; one with no breaks
             (a node star) cannot be integrated against a response.
+        spots: The spots of the star, None unless a star has them.
     """
 
     flux_scale: eqx.AbstractVar[Array]
     apparent_spectrum: eqx.AbstractClassVar[bool]
     smooth_spectrum: ClassVar[bool] = False
+    spots: ClassVar[SpotLaw | StarSpots | None] = None
 
     def __check_init__(self):
         """Require a finite ``flux_scale``."""
@@ -271,6 +277,7 @@ class FlatStar(AbstractStar):
         fixed_diameter_arcsec: Angular diameter in arcseconds, default 0.0 (point star).
         flux_scale: Dimensionless factor on the flux, default one; see
             :class:`AbstractStar`.
+        spots: Law of the spots, or None.
         apparent_spectrum: True; the stored flux is the flux at the observer.
         smooth_spectrum: True; the spectrum is constant.
     """
@@ -278,6 +285,7 @@ class FlatStar(AbstractStar):
     flux_phot_per_nm_m2: Array = eqx.field(converter=as_float_leaf)
     fixed_diameter_arcsec: Array = eqx.field(default=0.0, converter=as_float_leaf)
     flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
+    spots: SpotLaw | None = eqx.field(default=None, kw_only=True)
     apparent_spectrum: ClassVar[bool] = True
     smooth_spectrum: ClassVar[bool] = True
 
@@ -336,6 +344,7 @@ class BlackbodyStar(AbstractStar):
         radius_m: Stellar radius in meters.
         flux_scale: Dimensionless factor on the flux, default one; see
             :class:`AbstractStar`.
+        spots: Law of the spots, or None.
         apparent_spectrum: False; the spectrum is diluted by the observer
             distance, so it cannot be a field source.
         smooth_spectrum: True; the Planck function is smooth.
@@ -344,6 +353,7 @@ class BlackbodyStar(AbstractStar):
     teff_K: Array = eqx.field(converter=as_float_leaf)
     radius_m: Array = eqx.field(converter=as_float_leaf)
     flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
+    spots: SpotLaw | None = eqx.field(default=None, kw_only=True)
     apparent_spectrum: ClassVar[bool] = False
     smooth_spectrum: ClassVar[bool] = True
 
@@ -414,6 +424,8 @@ class Star(AbstractStar):
     on the scene clock. A single epoch represents a static spectrum. Spot
     records are retained for later surface modeling; they do not alter the
     tabulated flux or automatically add spatially resolved stellar emission.
+    A table with several epochs holds what the spots do to the light, so it takes
+    no :class:`SpotLaw`, which would state it twice.
     ``flux_scale`` is a dimensionless factor on the tabulated flux, default one;
     see :class:`AbstractStar`.
 
@@ -431,7 +443,7 @@ class Star(AbstractStar):
         fixed_diameter_arcsec: Apparent stellar diameter [arcsec]; zero is a
             point star.
         luminosity_Lsun: Stellar luminosity [solar luminosities].
-        spots: Imported spot history, or None.
+        spots: Imported spot history, or the law of the spots, or None.
         sample_origin: First-sample offset of a shared-epoch import, or None.
         apparent_spectrum: True; the table is the flux at the observer.
         smooth_spectrum: False; band integrals split at the knots.
@@ -441,7 +453,7 @@ class Star(AbstractStar):
     flux_scale: Array = eqx.field(converter=as_float_leaf)
     fixed_diameter_arcsec: Array = eqx.field(converter=as_float_leaf)
     luminosity_Lsun: Array = eqx.field(converter=as_float_leaf)
-    spots: StarSpots | None
+    spots: StarSpots | SpotLaw | None
     sample_origin: SampleOrigin | None
 
     held: str = eqx.field(static=True)
@@ -458,7 +470,7 @@ class Star(AbstractStar):
         flux_density_jy: Array,
         fixed_diameter_arcsec: float = 0.0,
         luminosity_Lsun: float = 1.0,
-        spots: StarSpots | None = None,
+        spots: StarSpots | SpotLaw | None = None,
         held: Literal["linear", "bins"] | None = None,
         flux_scale: Array | float = 1.0,
     ):
@@ -481,7 +493,7 @@ class Star(AbstractStar):
             fixed_diameter_arcsec: Apparent stellar diameter [arcsec]; zero is
                 a point star.
             luminosity_Lsun: Stellar luminosity [solar luminosities].
-            spots: Imported spot history, or None.
+            spots: Imported spot history, or the law of the spots, or None.
             held: ``"linear"`` or ``"bins"``. It must be given.
             flux_scale: Dimensionless factor on the tabulated flux, default one.
         """
@@ -489,6 +501,11 @@ class Star(AbstractStar):
         self.fixed_diameter_arcsec = fixed_diameter_arcsec
         self.luminosity_Lsun = luminosity_Lsun
         self.sample_origin = None
+        if isinstance(spots, SpotLaw) and np.size(times_d) > 1:
+            raise ValueError(
+                "a table of the star at several dates holds what its spots do to the "
+                "light, and a law of the spots would state it twice"
+            )
         self.spots = spots
         self.knots = (
             wavelengths_nm

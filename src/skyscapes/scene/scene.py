@@ -12,7 +12,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.constants import G, Msun2kg
+from hwoutils.constants import G, Msun2kg, arcsec2rad, pc2m
 from hwoutils.conversions import days_to_years, mas_to_arcsec
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import as_float_leaf, is_concrete, is_traced
@@ -890,6 +890,12 @@ class Scene(eqx.Module):
     def star_mass_Msun(self):
         """Stellar mass [solar masses], owned by the dynamics star."""
         return self.dynamics.star.mass_Msun
+
+    @property
+    def star_radius_m(self):
+        """Radius of the star [m], from its apparent diameter and its distance."""
+        diameter_arcsec = self.star.angular_diameter_arcsec(self.dist_pc)
+        return 0.5 * diameter_arcsec * arcsec2rad * self.dist_pc * pc2m
 
     @property
     def planet_mass_Msun(self):
