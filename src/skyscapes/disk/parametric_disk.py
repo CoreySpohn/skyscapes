@@ -39,7 +39,7 @@ from jaxtyping import Array
 from optixstuff.spectral import Band, spectral_breaks
 from zodi import AbstractDustAmplitude, DensityDust, SurfaceBrightnessDust
 
-from ._los import DiskFrameSample, _sincos_deg, los_integrate_scattered, safe_sqrt
+from ._los import DiskFrameSample, _sincos_deg, los_integrate_scattered
 from ._phase import henyey_greenstein
 from .amplitude import (
     as_leaf_amplitude,
@@ -62,6 +62,7 @@ from .surface_density import (
     AbstractSurfaceDensity,
     ExovistaRadialProfile,
     TwoPowerLawRadialProfile,
+    cylindrical_radius,
 )
 from .vertical import (
     AbstractVerticalProfile,
@@ -236,7 +237,7 @@ class ParametricDisk(AbstractDisk):
         phase_wave = wave.reshape(wave.shape + (1,) * (1 + len(sky_shape)))
 
         def integrand(sample: DiskFrameSample) -> Array:
-            r_AU = safe_sqrt(sample.x_AU**2 + sample.y_AU**2)
+            r_AU = cylindrical_radius(sample.x_AU, sample.y_AU)
             density = self.surface_density(sample.x_AU, sample.y_AU)
             density = density * self.vertical(sample.z_AU, r_AU)
             phase = self.phase(sample.scattering_cosine, sample, phase_wave)

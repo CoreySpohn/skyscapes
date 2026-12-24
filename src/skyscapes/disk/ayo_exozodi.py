@@ -8,14 +8,14 @@ import numpy as np
 from hwoutils.constants import arcsec2rad
 from hwoutils.conversions import arcsec_to_au, au_to_arcsec
 from hwoutils.leaves import as_float_leaf, is_concrete, optional
+from hwoutils.numerics import safe_sqrt
 from hwoutils.precision import like
+from hwoutils.quadrature import gauss_legendre_rule
 from jaxtyping import Array
-from numpy.polynomial.legendre import leggauss
 from zodi.exozodi import MAG_1ZODI_V_ARCSEC2, exozodi_flux_ratio_v
 
 from .._dtype import _working_dtype
-from ._los import safe_sqrt
-from .base import AbstractDisk
+from .base import AbstractDisk, at_the_middle
 
 
 def _edge(x, y, dx, dy, radius):
@@ -30,17 +30,17 @@ def _edge(x, y, dx, dy, radius):
     h = (x * dy - y * dx) / length
     along = (x * dx + y * dy) / length
     scale = jnp.maximum(jnp.abs(h), radius)
-    crossing = safe_sqrt(radius**2 - h**2)
+    crossing = safe_sqrt(jnp.maximum(radius**2 - h**2, 0))
     lower = jnp.arcsinh(crossing / scale)
-    points, weights = leggauss(24)
+    points, weights = gauss_legendre_rule(0, 1, 24)
 
     def primitive(endpoint):
         upper = jnp.arcsinh(jnp.abs(endpoint) / scale)
         width = jnp.maximum(upper - lower, 0)
-        t = lower[..., None] + width[..., None] * jnp.asarray((points + 1) / 2)
+        t = lower[..., None] + width[..., None] * jnp.asarray(points)
         r2 = h[..., None] ** 2 + (scale[..., None] * jnp.sinh(t)) ** 2
         value = jnp.log(r2 / radius**2) * jnp.cosh(t) / r2
-        return jnp.sign(endpoint) * width * (value @ jnp.asarray(weights / 4))
+        return jnp.sign(endpoint) * width * (value @ jnp.asarray(weights / 2))
 
     return h * scale * (primitive(along + length) - primitive(along))
 
@@ -144,9 +144,7 @@ class AYOExozodi(AbstractDisk):
     ) -> Array:
         """Integrate the disk over each cell exactly, and put it on the lattice.
 
-        The sharp edge is what one sample in a cell would miss. The mean over a cell of
-        width p differs from the value in its middle by p**2 / 24 times the curvature,
-        which the second difference of the neighboring cells takes off. See
+        The sharp edge is what one sample in a cell would miss. See
         :meth:`AbstractDisk.light_on_lattice` for the arguments.
         """
         wide = self._integrate(
@@ -158,10 +156,7 @@ class AYOExozodi(AbstractDisk):
             dist_pc,
             magnification,
         )
-        here = wide[:, 1:-1, 1:-1]
-        beside = wide[:, 1:-1, 2:] + wide[:, 1:-1, :-2]
-        beside = beside + wide[:, 2:, 1:-1] + wide[:, :-2, 1:-1]
-        return lattice.deposit_cells(here - (beside - 4 * here) / 24, cells)
+        return lattice.deposit_cells(at_the_middle(wide), cells)
 
     def _integrate(
         self, wavelength_nm, time_d, cells, pointing, star, dist_pc, magnification=None

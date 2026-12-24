@@ -16,7 +16,7 @@ from optixstuff.grids import PixelGrid, SkyOrientation
 from optixstuff.spectral import Knots, as_knots
 
 from .._tables import checked_wavelength
-from .base import AbstractDisk, check_sky_grid
+from .base import AbstractDisk, at_the_middle, check_sky_grid
 
 _cached_operator = functools.lru_cache(maxsize=16)(not_a_knot_operator)
 
@@ -169,11 +169,7 @@ class ExovistaDisk(AbstractDisk):
         wave, planes = self._lit_planes(wavelength_nm, time_d, star, dist_pc)
         light = self.flux_scale * planes
         # The picture is dark around its edge.
-        light = jnp.pad(light, ((0, 0), (2, 2), (2, 2)))
-        here = light[:, 1:-1, 1:-1]
-        beside = light[:, 1:-1, 2:] + light[:, 1:-1, :-2]
-        beside = beside + light[:, 2:, 1:-1] + light[:, :-2, 1:-1]
-        light = here - (beside - 4 * here) / 24
+        light = at_the_middle(jnp.pad(light, ((0, 0), (2, 2), (2, 2))))
 
         x, y = grid.padded(1).coordinates()
         east, north = grid.orientation.detector_to_sky(x, y)
