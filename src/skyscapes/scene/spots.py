@@ -93,12 +93,16 @@ class SpotLaw(eqx.Module):
     :meth:`velocity_m_per_s` give what each strength does at some dates, and
     :meth:`covariance` what it makes data have in common.
 
-    **What it leaves out.** The disk has the same brightness everywhere, the bright
-    regions around spots shift the line and give no light, spots appear at full size and
-    all latitudes turn at one rate. A dark spot also takes away light of the mean color
-    of a star whose gas rises: two thirds of the speed of the gas times F, to the red
-    where G is to the blue. It is a few percent where the regions are ten times larger
-    than the spots.
+    **What it leaves out.** The disk is as bright at its limb as in its middle, spots
+    appear at full size, all latitudes turn at one rate, and the bright regions around
+    spots shift the line and give no light. A dark spot also hides light of the mean
+    color of the star, which is two thirds of the speed of the rising gas times F and a
+    few percent of V G. For a planet that 30 velocities find, a darkening of 0.6, spots
+    all over 30 degrees or spots that grow in 5 days change the real error over the
+    quoted one by 13 percent at most. **Bright regions do more.** Where they give back
+    about as much light as the spots take, as on the Sun, the brightness misleads: the
+    real error is then 1.3 to 1.8 times the one quoted with a series of the brightness,
+    and 0.7 times the one quoted without.
 
     ``strength``, ``darkness`` and ``convection_m_per_s`` cannot all be free: data see
     ``strength * darkness`` and ``strength * convection_m_per_s``.
