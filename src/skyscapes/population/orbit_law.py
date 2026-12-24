@@ -270,7 +270,9 @@ class OrbitLaw(AbstractOrbitLaw):
     when it is drawn.
 
     Attributes:
-        eccentricity: Scalar law on the eccentricity, supported on ``[0, 1)``.
+        eccentricity: Scalar law on the eccentricity, supported on ``[0, 1)``. A wider
+            one is not refused, and draws orbits that are not closed: 4.6 percent of
+            them for ``priorities.Rayleigh(0.4)``. ``rayleigh_eccentricity`` cuts it.
         a_AU: Scalar law on the semi-major axis in AU, or ``None``.
         period_d: Scalar law on the period in days, or ``None``.
     """
@@ -313,7 +315,7 @@ class OrbitLaw(AbstractOrbitLaw):
         if self.a_AU is not None:
             a = like(orbit.a_AU, self)
             return out + size_term(self.a_AU.log_prob(a), jnp.log(a))
-        period = two_pi / like(orbit.n_rad_per_d, self)
+        period = like(orbit.period_d, self)
         return out + size_term(self.period_d.log_prob(period), jnp.log(1.5 * period))
 
     def sample(self, key, *, mu_AU3_per_d2, epoch_d=0.0) -> FrameOrbit:
