@@ -75,7 +75,7 @@ from .components import (
     RayleighScattering,
     build_bulk_prebuilt,
 )
-from .components.species import _prepare_species
+from .components.species import _prepare_species, _WhenNeeded
 
 # Default molecule set: the five-molecule biosignature set used in
 # most HWO reflected-light studies. Replace via ``molecules=...`` to
@@ -101,6 +101,11 @@ def grid_resolving_power(nu_grid: Array) -> float:
         Resolving power (dimensionless) of the grid sampling.
     """
     return len(nu_grid) / log(float(nu_grid[-1]) / float(nu_grid[0]))
+
+
+def _reflection_rt(**arguments) -> ArtReflectPure:
+    """ExoJAX's two-stream solver, made by a name that a file can hold."""
+    return ArtReflectPure(**arguments)
 
 
 def build_exojax_engines(
@@ -208,11 +213,14 @@ def build_exojax_engines(
             stacklevel=2,
         )
 
-    rt_engine = ArtReflectPure(
-        nu_grid=nu_grid,
-        pressure_top=pressure_top_bar,
-        pressure_btm=pressure_btm_bar,
-        nlayer=n_layers,
+    rt_engine = _WhenNeeded(
+        _reflection_rt,
+        {
+            "nu_grid": nu_grid,
+            "pressure_top": pressure_top_bar,
+            "pressure_btm": pressure_btm_bar,
+            "nlayer": n_layers,
+        },
     )
 
     species_prebuilt = _prepare_species(

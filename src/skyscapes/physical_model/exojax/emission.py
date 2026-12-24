@@ -71,7 +71,7 @@ from ..._dtype import _working_dtype
 from .atmosphere import AbstractExoJaxModel, Atmosphere, _opacities
 from .cia import TabulatedCIA, cia_path, load_cia
 from .components import Absorption, MolecularSpecies
-from .components.species import _prepare_species
+from .components.species import _prepare_species, _WhenNeeded
 
 # Optical depth of the opaque ground layer; exp(-tau / mu) underflows to
 # exactly zero for every quadrature angle.
@@ -97,6 +97,36 @@ def _escaping_flux(dtau: Array, source: Array, mus: Array, weights: Array) -> Ar
     above = jnp.concatenate([jnp.ones_like(trans[:, :1]), trans[:, :-1]], axis=1)
     intensity = jnp.sum(source[None] * (above - trans), axis=1)  # (M, n_nu)
     return jnp.einsum("m,m,mn->n", 2.0 * mus, weights, intensity)
+
+
+def _emission_rt(
+    *,
+    nu_grid: np.ndarray,
+    n_layers: int,
+    pressure_top_bar: float,
+    surface_pressure_bar: float,
+) -> ArtEmisPure:
+    """``ArtEmisPure`` whose layers end at the surface pressure."""
+    pressure_boundary = np.geomspace(
+        pressure_top_bar, surface_pressure_bar, n_layers + 1
+    )
+    pressure = np.sqrt(pressure_boundary[:-1] * pressure_boundary[1:])
+    rt_engine = ArtEmisPure(
+        nu_grid=nu_grid,
+        pressure_top=float(pressure[0]),
+        pressure_btm=float(pressure[-1]),
+        nlayer=n_layers,
+    )
+    # ArtEmisPure takes center pressures. Derive widths directly from the
+    # declared boundaries so hydrostatic column mass is exactly Delta P / g
+    # (Pierrehumbert 2010, Principles of Planetary Climate, Ch. 4).
+    rt_engine.pressure = pressure
+    rt_engine.pressure_boundary = pressure_boundary
+    rt_engine.dParr = np.diff(pressure_boundary)
+    rt_engine.pressure_decrease_rate = float(
+        pressure_boundary[0] / pressure_boundary[1]
+    )
+    return rt_engine
 
 
 def build_exojax_emission_engines(
@@ -169,24 +199,14 @@ def build_exojax_emission_engines(
     )
     # Roundoff in logspace must not exclude the declared wavelength limits.
     nu_grid[[0, -1]] = (nu_min, nu_max)
-    pressure_boundary = np.geomspace(
-        pressure_top_bar, surface_pressure_bar, n_layers + 1
-    )
-    pressure = np.sqrt(pressure_boundary[:-1] * pressure_boundary[1:])
-    rt_engine = ArtEmisPure(
-        nu_grid=nu_grid,
-        pressure_top=float(pressure[0]),
-        pressure_btm=float(pressure[-1]),
-        nlayer=n_layers,
-    )
-    # ArtEmisPure takes center pressures. Derive widths directly from the
-    # declared boundaries so hydrostatic column mass is exactly Delta P / g
-    # (Pierrehumbert 2010, Principles of Planetary Climate, Ch. 4).
-    rt_engine.pressure = pressure
-    rt_engine.pressure_boundary = pressure_boundary
-    rt_engine.dParr = np.diff(pressure_boundary)
-    rt_engine.pressure_decrease_rate = float(
-        pressure_boundary[0] / pressure_boundary[1]
+    rt_engine = _WhenNeeded(
+        _emission_rt,
+        {
+            "nu_grid": nu_grid,
+            "n_layers": n_layers,
+            "pressure_top_bar": pressure_top_bar,
+            "surface_pressure_bar": surface_pressure_bar,
+        },
     )
 
     cia_prebuilt = tuple(load_cia(pair, cia_dir, nu_grid) for pair in cia_pairs)

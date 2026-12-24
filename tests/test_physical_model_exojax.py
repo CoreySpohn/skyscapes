@@ -9,6 +9,8 @@ math without touching ExoJAX's internals.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import warnings
 from itertools import pairwise
 from pathlib import Path
@@ -20,6 +22,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from exojax.database.multimol import database_path_hitran12
+from hwoutils.files import difference, load, save
 from hwoutils.precision import PrecisionError
 
 import skyscapes.physical_model.exojax.components.species as species_pm
@@ -34,6 +37,7 @@ from skyscapes.physical_model.exojax import (
     EARTH_MODERN_VMRS,
     MOLECULE_RECIPES,
     Atmosphere,
+    ExoJaxEmissionModel,
     Gas,
     build_exojax_engines,
     vmr_dict_to_log_mmr_dict,
@@ -259,7 +263,7 @@ def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
     else:
         molmass, opa, _ = build()
         assert molmass == 32.0
-        assert opa is opacity
+        assert opa.built is opacity
     assert events == ["extract", "close"]
 
 
@@ -1093,3 +1097,91 @@ def test_directions_is_a_number_or_column(directions):
     """Anything but ``"column"`` or an int of at least 2 is refused."""
     with pytest.raises(ValueError, match="directions must be"):
         make_physical_model(K=1, directions=directions)
+
+
+class _Lines:
+    """Stands in for ``MdbHitran``: no line list, a molar mass."""
+
+    engine = "vaex"
+    molmass = 18.0
+
+    def __init__(self, *args, **kwargs):
+        self.df = type("Frame", (), {"close": lambda self: None})()
+
+    def activate(self, frame):
+        """Nothing to extract."""
+
+
+class _Premodit:
+    """Stands in for ``OpaPremodit``: a flat cross-section that grows with T."""
+
+    def __init__(self, *, mdb, nu_grid, auto_trange):
+        self.n_nu = len(nu_grid)
+
+    def xsmatrix(self, Tarr, pressure):
+        return 1.0e-24 * (Tarr / 300.0)[:, None] * jnp.ones(self.n_nu)
+
+
+def _spectra(models):
+    """What the two models of a file make, compiled, so engines are made inside."""
+    reflected, emitted = models
+    waves = jnp.linspace(610.0, 690.0, 7)
+    half_pi, au = jnp.full((1, 1), jnp.pi / 2), jnp.ones((1, 1))
+    return (
+        eqx.filter_jit(reflected.contrast_cube)(half_pi, au, waves, jnp.ones(1)),
+        eqx.filter_jit(emitted.flux_density_jy)(waves, jnp.ones(1), 10.0),
+    )
+
+
+_MODELS_OF_A_FILE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import jax
+jax.config.update("jax_enable_x64", True)
+from hwoutils.files import load, save
+import skyscapes.physical_model.exojax.components.species as species_pm
+import test_physical_model_exojax as t
+
+species_pm.MdbHitran, species_pm.OpaPremodit = t._Lines, t._Premodit
+models = load(sys.argv[2])
+spectra = t._spectra(models)
+save(sys.argv[3], (models, spectra))
+"""
+
+
+@pytest.mark.filterwarnings("ignore:R_grid=:UserWarning")
+def test_a_file_holds_the_exojax_models(tmp_path, monkeypatch):
+    """Both models come back in another process and make the same spectra."""
+    monkeypatch.setattr(species_pm, "MdbHitran", _Lines)
+    monkeypatch.setattr(species_pm, "OpaPremodit", _Premodit)
+    # The O3 table is in the cache already, so nothing is fetched.
+    (tmp_path / "psg_o3_xs.txt").write_text(
+        "#TEMP: 200 300\n0.55 1e-22 2e-22\n0.75 3e-22 4e-22\n"
+    )
+    setup = {"low_nm": 600.0, "high_nm": 700.0, "databases_dir": str(tmp_path)}
+    air = Atmosphere(
+        species={"H2O": jnp.array([-3.0]), "O3": jnp.array([-6.0])},
+        tp_profile=PowerLawTPProfile(
+            T_eq_K=jnp.array([288.0]), T_alpha=jnp.array([0.07])
+        ),
+        surface=FlatSurface(log_albedo=jnp.array([-0.5])),
+        log_gravity_cgs=jnp.array([2.99]),
+    )
+    engines = build_exojax_engines(
+        molecules=("H2O", "O3"), n_wavenumbers=200, n_layers=5, **setup
+    )
+    models = (
+        ExoJaxPhysicalModel.from_engines(engines, air, directions="column"),
+        ExoJaxEmissionModel.from_default_setup(
+            air, n_wavenumbers=200, n_layers=5, **setup
+        ),
+    )
+    save(tmp_path / "models", models)
+    args = (Path(__file__).parent, tmp_path / "models", tmp_path / "back")
+    subprocess.run(
+        [sys.executable, "-c", _MODELS_OF_A_FILE, *args], check=True, timeout=300
+    )
+    back, spectra = load(tmp_path / "back")
+    assert difference(models, back) is None
+    assert difference(_spectra(models), spectra) is None
+    assert all(jnp.all(jnp.isfinite(s)) and jnp.any(s > 0) for s in spectra)
