@@ -342,9 +342,12 @@ class Reflection(eqx.Module):
         """
         if self.cover is not None:
             return self._mixed(lambda r: r.reflection_factor(mu, mu0, cos_azimuth))
+        dtype = self.matrices.dtype
         mu, mu0, cos_azimuth = jnp.broadcast_arrays(
-            *(jnp.atleast_1d(jnp.asarray(a)) for a in (mu, mu0, cos_azimuth))
+            *(jnp.atleast_1d(jnp.asarray(a, dtype)) for a in (mu, mu0, cos_azimuth))
         )
+        # At the limb the way through a layer has no end, and the limit is finite.
+        mu, mu0 = (jnp.maximum(x, jnp.finfo(dtype).eps) for x in (mu, mu0))
         n = self.matrices.shape[-1]
         nodes = _gauss(n)[0]
         a, b = _interpolation(nodes, mu), _interpolation(nodes, mu0)

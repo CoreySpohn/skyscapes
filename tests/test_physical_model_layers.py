@@ -209,7 +209,11 @@ def mixed_layers():
 
 @pytest.mark.medium
 def test_source_and_observer_change_places():
-    """The reflection factor is the same with star and observer exchanged."""
+    """The reflection factor is the same with star and observer exchanged.
+
+    Whole numbers for the cosines read as fractions do, and the value at the limb is
+    the limit of the values beside it.
+    """
     solved = reflect(*mixed_layers(), 5)
     factor = eqx.filter_jit(solved.reflection_factor)
     rng = np.random.default_rng(3)
@@ -219,6 +223,9 @@ def test_source_and_observer_change_places():
         factor(mu0, mu, cos_azimuth),
         rtol=1e-12,
     )
+    np.testing.assert_array_equal(factor(1, 1, 1), factor(1.0, 1.0, 1.0))
+    limb, beside = factor(jnp.array([0.0, 1e-9]), 0.5, 0.3)
+    np.testing.assert_allclose(limb, beside, rtol=1e-7)
 
 
 def test_two_halves_are_one_layer():
