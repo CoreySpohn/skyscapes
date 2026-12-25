@@ -171,7 +171,7 @@ def sources(
     duration = eqx.error_if(
         jnp.asarray(stop_s - start_s), stop_s < start_s, "Reversed source window"
     )
-    points, mean = map(jnp.asarray, gauss_legendre_rule(0, 1, 5))
+    points, mean = gauss_legendre_rule(0, 1, 5)
     times_s = start_s + duration * points
     geometry = planet_geometry(scene, times_s)
     rest = scene.dist_pc, passband, quadrature, resolution, geometry.time_d
@@ -193,7 +193,7 @@ def sources(
     center = jnp.einsum("kta,kt->ka", offset_arcsec, fraction)
     diameter = scene.star.angular_diameter_arcsec(scene.dist_pc)
     # The polynomial through the five samples, read at the edges of the window.
-    to_ends = np.vander([-1.0, 1.0], 5) @ np.linalg.inv(np.vander(points, 5))
+    to_ends = np.vander([-0.5, 0.5], 5) @ np.linalg.inv(np.vander(points - 0.5, 5))
     ends = jnp.einsum("et,kta->kea", to_ends, offset_arcsec)
     ends = jnp.where(valid[:, None, None], ends, 0)
     return Sources(
