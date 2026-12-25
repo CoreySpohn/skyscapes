@@ -189,7 +189,9 @@ class AYOExozodi(AbstractDisk):
             basis = np.asarray(cells.basis)
             cell = abs(np.linalg.det(basis)) / np.hypot(*basis).max()
             fits = radius * jnp.abs(grown) <= (_BESIDE - 1) * cell
-            light = jax.lax.cond(fits, beside_the_star, lambda: middles(cells, aim))
+            # A slope would keep the numbers of both ways, and one of them is large.
+            all_cells = jax.checkpoint(lambda: middles(cells, aim))
+            light = jax.lax.cond(fits, beside_the_star, all_cells)
         spectrum = self._coefficient(wavelength_nm, time_d, star, dist_pc)
         light = lattice.deposit_cells(light, cells)
         return self.flux_scale * spectrum[:, None, None] * light
