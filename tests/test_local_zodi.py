@@ -180,8 +180,9 @@ def test_leinert_refuses_a_scene_without_a_date():
     undated = SkyFrame(10.0, ra_deg=100.0, dec_deg=-20.0)
     model = LeinertZodi()
     for read in (model.photon_radiance, eqx.filter_jit(model.photon_radiance)):
-        with pytest.raises(RuntimeError, match="no date"):
-            read(wave, undated, jnp.asarray(TIME_D))
+        for time_d in (TIME_D, [TIME_D, 2461000.5]):
+            with pytest.raises(RuntimeError, match="no date"):
+                read(wave[0], undated, jnp.asarray(time_d))
         dated = read(wave, FRAME, jnp.asarray(TIME_D))
         julian = read(wave, undated, jnp.asarray(2461000.5 + TIME_D))
         np.testing.assert_allclose(julian, dated, rtol=2e-3, atol=0)

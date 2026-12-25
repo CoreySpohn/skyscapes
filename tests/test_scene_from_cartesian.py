@@ -43,6 +43,10 @@ def test_stable_star_relative_semimajor_axis_order(snapshot):
     """Tied inner planets keep scene order and the fastest planet sorts last."""
     scene = _build(*snapshot)
     assert scene.body_index == (2, 0, 1)
+    # Truth: a = 1 / (2 - v^2) for the speeds 1.1 and 0.8 of the circular one, but for
+    # what the masses of the other planets add.
+    sizes = [float(scene.only_planet(k)[1].a_AU) for k in range(3)]
+    np.testing.assert_allclose(sizes, [1.266, 0.735, 0.735], rtol=0.01)
 
 
 def test_explicit_order_with_traced_states(snapshot):
