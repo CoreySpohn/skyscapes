@@ -129,10 +129,8 @@ filterwarnings = [
     "ignore:^unclosed file <_io[.]BufferedReader name='[^']+[.]hdf5'>$:ResourceWarning:h5py[.]_hl[.]files$",
     # ExoJAX warns on nonpositive HITRAN temperature exponents even for its linear grid.
     'ignore:There exists negative or zero value\.$:UserWarning:exojax\.opacity\._common\.set_ditgrid$',
-    # ExoJAX lacks King factors for several supported gases and defaults to 1.
+    # ExoJAX lacks King factors for H2, He and H2O and defaults to 1.
     'ignore:No King correction factor found for molecule .* Using default value of 1\.0\. Modify by setting opa\.king_factor\.$:UserWarning:exojax\.opacity\.opacont$',
-    # ExoJAX warns before skyscapes can apply its explicit N2O polarizability override.
-    "ignore:No polarizability found for molecule 'N2O'[.] Set opa[.]polarizability manually[.]:UserWarning:exojax[.]opacity[.]opacont$",
 ]
 markers = [
     "medium: tests with a 30-second default time budget",

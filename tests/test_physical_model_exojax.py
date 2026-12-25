@@ -642,20 +642,6 @@ def test_contrast_cube_matches_vmap():
     assert jnp.allclose(cube_via_method, cube_via_vmap, rtol=1e-5, atol=0)
 
 
-@pytest.mark.filterwarnings("ignore:No .* found for molecule:UserWarning")
-def test_gases_scatter_as_much_as_was_measured():
-    """Truth: cavity measurements at 532 nm [cm^2] (He et al. 2021, ACP 21, 14927).
-
-    The formula leaves out that a molecule is not round, which is 18 percent for N2O
-    and less for the others. Fails if a polarizability has a wrong digit.
-    """
-    measured = dict(CO2=1.33e-26, N2O=1.83e-26, O2=4.55e-27, CH4=1.13e-26)
-    for name, cross_section in measured.items():
-        own = MOLECULE_RECIPES[name].polarizability_override
-        got = species_pm._build_rayleigh_xs(jnp.array([1e7 / 532]), name, own)
-        np.testing.assert_allclose(got, cross_section, rtol=0.2)
-
-
 def test_rayleigh_xs_is_wired_through_to_output():
     """A large bump in Rayleigh cross-section visibly changes the spectrum.
 

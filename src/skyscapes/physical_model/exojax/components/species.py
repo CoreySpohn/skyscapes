@@ -11,6 +11,21 @@ To mix and match molecules: change the atmosphere's gases. To add a new
 molecule supported by HITRAN, register its recipe in
 :data:`MOLECULE_RECIPES`. H2O, O2, O3, CH4, CO2, CO, N2O and SO2 are
 preregistered.
+
+**Rayleigh scattering.** N2, O2, CO2, N2O and CH4 scatter by their refractive index at
+each wavelength and by the King factor, which counts that a molecule is not round. The
+formulas are those of He et al. (2021), Atmos. Chem. Phys. 21, 14927, CC BY 4.0.
+
+- From 330 to 710 nm the cross-sections are within 2 percent of the measured ones.
+- Beyond, the same formulas are carried on without a seam. For dry air they are within
+  0.5 percent of Bodhaine et al. (1999) from 250 to 1000 nm. At 200 nm they are 3.5
+  percent above the formula of that paper, which was fitted down to 250 nm.
+- Toward 1700 nm hardly anything changes but the fourth power of the wavenumber. The
+  bands of CO2, N2O and CH4 farther out are left out of the index.
+- Below 180 nm, where O2 absorbs, index and King factor stay as they are at 180 nm.
+
+Every other gas takes one polarizability for all light from ExoJAX, which warns if it
+knows no King factor and takes 1, as for H2, He and H2O.
 """
 
 from __future__ import annotations
@@ -31,6 +46,7 @@ from exojax.database.hitran.api import MdbHitran
 from exojax.database.multimol import database_path_hitran12
 from exojax.opacity import OpaPremodit
 from exojax.opacity.opacont import OpaRayleigh
+from exojax.opacity.rayleigh import xsvector_rayleigh_gas_from_refractive_index
 from exojax.utils.grids import wavenumber_grid
 from hwoutils.conversions import nm_to_wavenumber_cm
 from hwoutils.leaves import as_float_leaf
@@ -138,12 +154,6 @@ class BulkGasResidual(eqx.Module):
 # Recipe registry (construction-time)
 # ---------------------------------------------------------------------------
 
-# N2O polarizability used for Rayleigh scattering. ExoJAX's
-# polarizability table is missing N2O; the value here is the standard
-# atmospheric-science value used in widely-cited Rayleigh references.
-# Override at construction if a different source is preferred.
-N2O_POLARIZABILITY_CM3 = 3.03e-24
-
 
 @dataclass(frozen=True)
 class MoleculeRecipe:
@@ -160,8 +170,9 @@ class MoleculeRecipe:
         psg_xs_molmass: Molar mass [g/mol]; required when ``psg_xs_url``
             is set since we can't extract it from HITRAN in that case.
         polarizability_override: Explicit polarizability [cm^3] for the
-            Rayleigh cross-section, used when ExoJAX's table doesn't
-            have an entry. ``None`` lets ``OpaRayleigh`` look it up.
+            Rayleigh cross-section, with a King factor of ExoJAX. ``None``
+            takes the refractive index of the gas if it is known here
+            (N2, O2, CO2, N2O, CH4), and else ExoJAX's polarizability.
     """
 
     name: str
@@ -187,7 +198,7 @@ MOLECULE_RECIPES: dict[str, MoleculeRecipe] = {
     "O2": MoleculeRecipe("O2"),
     "O3": MoleculeRecipe("O3", psg_xs_url=PSG_O3_URL, psg_xs_molmass=47.99820),
     "CO": MoleculeRecipe("CO"),
-    "N2O": MoleculeRecipe("N2O", polarizability_override=N2O_POLARIZABILITY_CM3),
+    "N2O": MoleculeRecipe("N2O"),
     "SO2": MoleculeRecipe("SO2", psg_xs_url=PSG_SO2_URL, psg_xs_molmass=64.063),
 }
 
@@ -216,10 +227,90 @@ BULK_GAS_RECIPES: dict[str, BulkGasRecipe] = {
 }
 
 
+@dataclass(frozen=True)
+class _Refraction:
+    """Refractive index and King factor of a gas against ``x = nu^2`` [cm^-2].
+
+    ``(n - 1) 1e8 = constant + sum(strength / (pole - x))``. The King factor counts that
+    a molecule is not round: ``sum(king[k] x^k) / sum(king_below[k] x^k)``.
+
+    Attributes:
+        number_density: Of the gas that the index was measured in [cm^-3].
+        constant: Part of the index that all light sees.
+        poles: Pairs ``(strength, pole)``.
+        king: Coefficients of the King factor, lowest power first.
+        king_below: The same for what it is divided by.
+    """
+
+    number_density: float
+    constant: float
+    poles: tuple[tuple[float, float], ...]
+    king: tuple[float, ...] = (1.0,)
+    king_below: tuple[float, ...] = (1.0,)
+
+    def cross_section(self, nu: Array) -> Array:
+        """Rayleigh cross-section [cm^2] at wavenumbers [cm^-1]."""
+        x = jnp.minimum(nu, _LAST_NU) ** 2
+        excess = self.constant + sum(b / (pole - x) for b, pole in self.poles)
+        king, below = (
+            sum(c * x**k for k, c in enumerate(row))
+            for row in (self.king, self.king_below)
+        )
+        return xsvector_rayleigh_gas_from_refractive_index(
+            nu, 1.0 + 1e-8 * excess, self.number_density, king / below
+        )
+
+
+_AT_15_C, _AT_0_C = 2.546899e19, 2.68678e19  # molecules in a cm^3 at 1013.25 hPa
+_LAST_NU = nm_to_wavenumber_cm(180.0)
+
+# He et al. (2021): Table 1 for N2, O2 and CO2, and Eqs. 9 and 10, their fits to all
+# measurements, for N2O and CH4. They take the index of N2 from Bates (1984), of O2 from
+# Hohm (1993), of CO2 from Bideau-Mehu et al. (1973), and the King factors from Bates,
+# Sneep and Ubachs (2005) and Alms et al. (1975). The term of CO2 for its band at 4.1 um
+# is left out: it is below 1e-5 of the index at wavelengths below 1.7 um.
+_REFRACTION = {
+    "N2": _Refraction(
+        _AT_15_C, 5677.465, ((3.1881874e14, 1.44e10),), king=(1.034, 3.17e-12)
+    ),
+    "O2": _Refraction(
+        _AT_0_C,
+        20564.8,
+        ((2.480899e13, 4.09e9),),
+        king=(1.09, 1.385e-11, 1.448e-20),
+    ),
+    "CO2": _Refraction(
+        _AT_15_C,
+        0.0,
+        (
+            (1.1427e11 * 5799.25, 128908.9**2),
+            (1.1427e11 * 120.05, 89223.8**2),
+            (1.1427e11 * 5.3334, 75037.5**2),
+            (1.1427e11 * 4.3244, 67837.7**2),
+        ),
+        king=(1.1364, 2.53e-11),
+    ),
+    "N2O": _Refraction(
+        _AT_15_C,
+        22095.0,
+        ((1.66291e14, 6.75226e9),),
+        king=(3.3462, 7.08e-11),
+        king_below=(2.7692, -4.72e-11),
+    ),
+    "CH4": _Refraction(_AT_15_C, 3603.09, ((4.40362e14, 1.1741e10),)),
+}
+
+
 def _build_rayleigh_xs(
     nu_grid: Array, name: str, polarizability_override: float | None
 ) -> Array:
-    """Compute Rayleigh cross-section [cm^2/molecule] vs wavenumber."""
+    """Compute Rayleigh cross-section [cm^2/molecule] vs wavenumber.
+
+    A gas that is not in ``_REFRACTION`` has one polarizability for all light, and
+    ExoJAX warns if it knows no King factor for it and takes 1.
+    """
+    if polarizability_override is None and name in _REFRACTION:
+        return _REFRACTION[name].cross_section(nu_grid)
     ray = OpaRayleigh(nu_grid, molname=name)
     if polarizability_override is not None:
         ray.polarizability = polarizability_override
