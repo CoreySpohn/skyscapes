@@ -328,6 +328,7 @@ class Reflection(eqx.Module):
         legendre = _legendre(cos_angle, moments.shape[0])
         return legendre @ ((2 * degree + 1)[:, None] * moments)
 
+    @eqx.filter_jit
     def reflection_factor(self, mu, mu0, cos_azimuth) -> Array:
         """Reflection factor at single places, shape (places, waves).
 
@@ -370,6 +371,7 @@ class Reflection(eqx.Module):
         waves = jnp.arange(self.matrices.shape[0])
         return jax.lax.map(at_wave, waves, batch_size=_BATCH).T
 
+    @eqx.filter_jit
     def contrast_curve(self, phase_angle_rad) -> Array:
         """Contrast of a planet of ``Rp = a`` at each phase angle and wavelength.
 
@@ -421,6 +423,8 @@ class Reflection(eqx.Module):
         return curve.T.reshape((*angle.shape, -1))
 
 
+# A loop outside of a compiled function is a new program at every call.
+@eqx.filter_jit
 def reflect(dtau, share, moments, ground, directions: int) -> Reflection:
     """Solve a stack of layers over a matte ground, once for all phase angles.
 
