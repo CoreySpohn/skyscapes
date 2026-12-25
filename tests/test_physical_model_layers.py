@@ -15,8 +15,8 @@ import numpy as np
 import pytest
 from hwoutils.precision import PrecisionError
 
-from skyscapes.physical_model import lambert_phase, reflect
-from skyscapes.physical_model._layers import _tanh_over_root
+from skyscapes.physical_model import _layers, lambert_phase, reflect
+from skyscapes.physical_model._layers import _tanh_over_root, reflect_spectrum
 
 pytestmark = pytest.mark.float64_only(reason="the solve with directions is float64")
 
@@ -354,3 +354,39 @@ def test_thick_bottom_keeps_the_depth_above_it():
     )
     values = solved.reflection_factor(0.1, 0.2, 0.0)[0]
     np.testing.assert_array_max_ulp(values[0], values[1], 32)
+
+
+@pytest.mark.medium(reason="every wavelength of a small spectrum solved, 10 s")
+def test_a_spectrum_from_a_few_of_its_columns(monkeypatch):
+    """Fails if a wavelength is mixed from the wrong columns, or loses its slope.
+
+    Lines of two gases, one high up and one near the ground, over a cloud, and a ground
+    with the red edge of leaves. The reference solves all 701 wavelengths, which
+    are mixed in two sections that share one. The first error is that of a point, over
+    the brightest one.
+    """
+    monkeypatch.setattr(_layers, "_SECTION", 400)
+    rng = np.random.default_rng(5)
+    p = np.linspace(0.05, 1, 10)[:, None]
+    high, low = 10 ** rng.uniform(-3, 1.5, (2, 701))
+    waves = np.linspace(-1, 1, 701)
+    gas = 0.02 * (1 - 0.3 * waves) * np.ones_like(p)
+    cloud = np.where(abs(p - 0.7) < 0.1, 2.0, 0.0) * np.ones(701)
+    ground = 0.1 + 0.4 / (1 + np.exp(-(waves - 0.4) / 0.02))
+    moments = padded(RAYLEIGH, henyey_greenstein(0.85))
+    alpha = jnp.radians(jnp.array([40.0, 100.0]))
+
+    def spectrum(solver, amount):
+        absorbed = amount * (high * np.exp(-5 * p) + low * p**3)
+        total = gas + cloud + absorbed
+        share = jnp.stack([gas / total, cloud / total])
+        return solver(total, share, moments, ground, 3).contrast_curve(alpha)
+
+    slope = [jnp.array(1.0)], [jnp.array(1.0)]
+    (exact, by_all), (mixed, by_few) = (
+        jax.jvp(lambda x, f=f: spectrum(f, x), *slope)
+        for f in (reflect, reflect_spectrum)
+    )
+    np.testing.assert_allclose(mixed, exact, rtol=0, atol=2e-3 * float(exact.max()))
+    np.testing.assert_allclose(mixed.mean(1), exact.mean(1), rtol=1e-4)
+    np.testing.assert_allclose(by_few.mean(1), by_all.mean(1), rtol=1e-3)
