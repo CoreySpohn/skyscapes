@@ -375,7 +375,7 @@ ax.set_ylabel("Planet photon rate in the band [ph/s]")
 plt.show()
 ```
 
-A few thousand photons per hour at the brightest phase, and a few percent of that at the
+A few thousand photons per hour at the brightest phase, and two percent of that at the
 faintest, is the signal a coronagraph and detector have to separate from the
 starlight and the zodiacal light. That budget is what the downstream image simulator
 and exposure-time calculator need from the scene.

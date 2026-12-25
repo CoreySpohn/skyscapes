@@ -107,7 +107,7 @@ for name, star in stars.items():
 The flat star is a single number, chosen here to match the blackbody at 550 nm. The
 blackbody is a smooth curve set by a temperature and a radius. The tabulated star
 has the lines of a real atmosphere. The flat star matches the blackbody at 550 nm by
-construction; the blackbody and the tabulated star differ by about eleven percent there
+construction; the blackbody and the tabulated star differ by about ten percent there
 and by more elsewhere. They all implement the same interface, so a
 scene can swap one for another with `eqx.tree_at`.
 
@@ -396,8 +396,8 @@ for ax, (inclination, angle) in zip(axes, [(0.0, 0.0), (60.0, 35.0)]):
 plt.show()
 ```
 
-Each panel has its own color scale, so the tilted disk is not brighter or fainter than the
-face-on one by what the colorbars show. The same disk along a line through the star, face-on,
+Each panel has its own color scale, so compare the two by their colorbars and not by their
+colors. The same disk along a line through the star, face-on,
 shows its radial profile: the radiance peaks just inside `peak_radius_AU`, where the surface density peaks (the
 starlight it scatters dims as the inverse square of the radius), falls off with the
 inner and outer slopes, and drops to zero at the outer truncation radius, 3 AU here.

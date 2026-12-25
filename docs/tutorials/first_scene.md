@@ -422,7 +422,7 @@ ax.legend(frameon=False)
 plt.show()
 ```
 
-The planet rises several times above the zodi near its brightest phase and falls below it at
+The planet rises to 24 times the zodi near its brightest phase and falls below it at
 the faintest. A coronagraph removes the starlight
 but not the zodi, which is why the zodi is a scene component. Swapping `AYOZodi` for
 {class}`skyscapes.LeinertZodi` changes the model and needs a sky position; see
