@@ -202,18 +202,21 @@ def test_spot(turn, center):
 
 
 @vv.case("disk-brightness", "code-verification")
-@pytest.mark.medium(reason="the exact integral on 18,000 cells")
-def test_sharp_edge():
+@pytest.mark.medium(reason="the exact integral on 18,000 and 70,000 cells")
+@pytest.mark.parametrize("count, inner_radius_AU", [(32, 0.0825), (64, 0.5)])
+def test_sharp_edge(count, inner_radius_AU):
     """Fails if a sharp edge counts as one sample in each cell.
 
     The truth is the same exact integral over cells a quarter as wide. The lattice's
-    cells are 1/8 of the shortest wave, and the hole has a radius of 3.3 of them.
+    cells are 1/8 of the shortest wave, and the hole has a radius of 3.3 of them, or
+    of 20, more than the cells beside the star that are always integrated.
     """
-    sky = scene(AYOExozodi(3.0, inner_radius_AU=0.0825))
-    lattice = lattice_of(count=32)
+    sky = scene(AYOExozodi(3.0, inner_radius_AU=inner_radius_AU))
+    lattice = lattice_of(count=count)
     flux = lattice_flux(sky, RULE, 0.0, lattice, Pointing(17.0))
-    # The room is 17 points wide, 34 cells of the lattice.
-    fine = PixelGrid.regular((136, 136), 2 * lattice.room_arcsec / 136, "arcsec")
+    # The room is 17 points wide, 34 cells of the lattice, or 33 and 66.
+    n = 4 * (count + 2)
+    fine = PixelGrid.regular((n, n), 2 * lattice.room_arcsec / n, "arcsec")
     wide = cells_of(sky, fine.padded(1), Pointing(17.0))
     here = wide[:, 1:-1, 1:-1]
     beside = wide[:, 1:-1, 2:] + wide[:, 1:-1, :-2] + wide[:, 2:, 1:-1]
@@ -327,8 +330,16 @@ def test_picture():
     with pytest.raises(ValueError, match="needs pixels of"):
         lattice_flux(both, RULE, 0.0, lattice, Pointing(0.0))
     grid, cube = picture(0.99 * 0.5 / CUTOFF)
-    fine = scene(ExovistaDisk(grid, [450.0, 650.0], cube))
-    assert lattice_flux(fine, RULE, 0.0, lattice, Pointing(0.0)).sum() > 0
+    fine = ExovistaDisk(grid, [450.0, 650.0], cube)
+    light = lattice_flux(scene(fine), RULE, 0.0, lattice, Pointing(0.0))
+    assert light.sum() > 0
+    # A telescope that magnifies sees finer detail, and needs finer pixels.
+    with pytest.raises(ValueError, match="needs pixels of"):
+        lattice_flux(scene(fine), RULE, 0.0, lattice, Pointing(0.0), 1.1)
+    twice = scene(CompositeDisk((fine,), flux_scale=2.0))
+    np.testing.assert_allclose(
+        lattice_flux(twice, RULE, 0.0, lattice, Pointing(0.0)), 2 * light, rtol=1e-12
+    )
 
 
 @vv.case("disk-brightness", "code-verification")
@@ -353,7 +364,7 @@ def test_compiled_augereau():
 
 
 @pytest.mark.medium(reason="two disks on two lattices")
-@pytest.mark.parametrize("kind", ["ayo", "picture"])
+@pytest.mark.parametrize("kind", ["ayo", "picture", "spot"])
 def test_a_magnified_lattice_is_one_of_finer_points(kind):
     """Fails if a lattice for a telescope 1/s as wide reads the sky at the wrong angle.
 
@@ -362,6 +373,8 @@ def test_a_magnified_lattice_is_one_of_finer_points(kind):
     """
     if kind == "ayo":
         disk = AYOExozodi(2.0, inner_radius_AU=0.1)
+    elif kind == "spot":
+        disk = _Spot(jnp.ones(()))
     else:
         grid, cube = picture(0.6 * 0.5 / CUTOFF)
         disk = ExovistaDisk(grid, [450.0, 650.0], cube)

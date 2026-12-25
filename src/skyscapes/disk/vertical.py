@@ -7,6 +7,7 @@ over a radial interval, that the line-of-sight integrator uses for coverage.
 
 import math
 from abc import abstractmethod
+from typing import ClassVar
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -28,8 +29,11 @@ class AbstractVerticalProfile(eqx.Module):
             law falls to 1/e of its midplane value [AU].
         flaring_index: Power-law index of the height with radius.
         height_radius_AU: Static radius at which the height is quoted [AU].
+        smooth: Whether the law has no kink in the midplane. The line of sight is
+            integrated in two parts through a law that has one.
     """
 
+    smooth: ClassVar[bool] = True
     e_folding_height_AU: eqx.AbstractVar[Array]
     flaring_index: eqx.AbstractVar[Array]
     height_radius_AU: eqx.AbstractVar[float]
@@ -137,6 +141,7 @@ class PowerExponentialVerticalProfile(AbstractVerticalProfile):
         exponent: Exponent ``g`` of the law, positive.
     """
 
+    smooth: ClassVar[bool] = False
     e_folding_height_AU: Array = eqx.field(converter=as_float_leaf)
     flaring_index: Array = eqx.field(converter=as_float_leaf)
     height_radius_AU: float = eqx.field(static=True, converter=float)

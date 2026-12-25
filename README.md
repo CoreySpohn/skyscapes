@@ -13,8 +13,9 @@ JAX-native astrophysical scene modeling for HWO direct imaging.
 
 ## What skyscapes is
 
-An Earth-like planet around a nearby star is about half a billionth as bright as the
-star and a tenth of an arcsecond from it. `skyscapes` holds everything on the sky
+An Earth-like planet around a Sun-like star at 10 pc is, half lit, about two
+ten-billionths as bright as the star and at most a tenth of an arcsecond from it.
+`skyscapes` holds everything on the sky
 that a telescope sees around one star (the star, its planets, a disk, the
 local zodiacal light and background sources) together with the physical
 models that turn it into light. The same `Scene` feeds the

@@ -212,8 +212,12 @@ def test_earth_twin_profile_spans_216_to_286_kelvin(engines):
 
 
 @pytest.mark.parametrize("surface_bar", [1.0, 10**EARTH_TWIN_LOG_P0, 4.0])
-def test_pressure_column_ends_at_the_declared_surface(surface_bar, precision):
-    """Layer widths cover exactly the declared top-to-surface column."""
+def test_pressure_column_ends_at_the_declared_surface(surface_bar):
+    """Layer widths cover exactly the declared top-to-surface column.
+
+    Without a gas the planet glows as its ground, which has the temperature of the
+    profile at the declared surface.
+    """
     top_bar = 1.0e-4
     built = build_exojax_emission_engines(
         molecules=(), n_wavenumbers=N_NU, surface_pressure_bar=surface_bar
@@ -228,10 +232,11 @@ def test_pressure_column_ends_at_the_declared_surface(surface_bar, precision):
         rtol=1e-10,
     )
     model = _model(built, (280.0, 40.0))
+    nu, ground_K = np.asarray(model.nu_grid), 280.0 + 40.0 * np.log10(surface_bar)
     np.testing.assert_allclose(
-        model.atmosphere.tp_profile.temperature(model.surface_pressure_bar),
-        np.asarray(280.0 + 40.0 * np.log10(surface_bar), dtype=precision),
-        rtol=1e-12,
+        model.emergent_flux()[0],
+        _blackbody_flux_cgs(nu, ground_K),
+        rtol=_planck_rtol(nu, ground_K, extra_ops=8),
     )
     assert rt.pressure[-1] < surface_bar
 

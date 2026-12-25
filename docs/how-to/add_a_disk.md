@@ -57,8 +57,9 @@ one leaves the others alone.
   level by the brightness at the reference radius, as in
   [disk calibration](../explanation/disk_calibration.md).
 - `n_los_nodes`: how many Gauss-Legendre nodes the line-of-sight integral uses.
-  A disk whose e-folding height is a few AU or more needs 64 or more nodes; 31
-  under-resolve it.
+  A thin disk like this one, tilted by 60 degrees, is right to 1e-5 of its peak with 64.
+  With an e-folding height of 3 AU the worst point is off by 1 percent of the peak with
+  64 nodes, and by 0.2 percent with 128.
 
 ```{code-cell} ipython3
 disk = ParametricDisk(

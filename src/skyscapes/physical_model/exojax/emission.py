@@ -231,8 +231,8 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
     """Thermal-emission planet model over ExoJAX's ``ArtEmisPure``.
 
     It reads an :class:`Atmosphere`: gravity, gases, temperatures and ground.
-    Clouds and the bulk gas do not enter. The ground emits by one less than its
-    albedo. The spectrum is the disk-integrated flux of a uniformly emitting
+    Clouds and the bulk gas do not enter. The emissivity of the ground is one minus
+    its albedo. The spectrum is the disk-integrated flux of a uniformly emitting
     planet; see the module docstring for the omissions.
 
     Attributes:

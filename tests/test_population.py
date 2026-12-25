@@ -296,8 +296,10 @@ def test_stable_systems_that_cannot_be_drawn_are_refused(population, monkeypatch
     unknown = eqx.tree_at(
         lambda p: p.config.mutual_hill_min, population, jnp.asarray(jnp.nan)
     )
+    heavy = _stars(jnp.array([1.0, 5.0, 1.0, 1.0]), jnp.ones(4))
     for process, hosts, message in (
         (population, stars, r"Star 2 \(counted from 0\) has a mass outside 0.5 to 2"),
+        (population, heavy, r"Star 1 \(counted from 0\) has a mass outside 0.5 to 2"),
         (fewer, good, "for the rates of load_occurrence_table"),
         (closer, good, "mutual_hill_min = 6 only"),
         (unknown, good, "mutual_hill_min = 6 only"),

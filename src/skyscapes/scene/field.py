@@ -273,22 +273,9 @@ class FieldGalaxies(eqx.Module):
     those bounds gives a wrong or nonfinite profile without an error.
 
     An optic takes a galaxy from :meth:`light_on_lattice`, of any radius, a point
-    included. The rest of this is about images on a grid of pixels.
-
-    A renderer samples the profile at pixel centres. ``Scene.field_galaxy_radiance``
-    then scales each galaxy's samples so that their sum is the analytic flux
-    inside the grid's footprint, which makes the total flux independent of the
-    centre's sub-cell phase (within 1 percent for ``n`` of 1 and 4 and ``R_e``
-    of 4 and 8 pixels of the sampling grid, where the raw point samples of the
-    ``n = 4`` galaxy at 4 pixels range from 0.96 to 6.8 times the flux). The
-    shape of the core keeps a sampling error: against a rendering sampled 16
-    times finer, the peak of the rendered image differs by 0.2 percent for
-    ``n = 1`` at one source cell of ``R_e`` and 0.1 percent for ``n = 4`` at two
-    source cells with the 4 times refined sampling of ``coronagraphoto``, and
-    the error grows as ``R_e`` falls below one source cell. A galaxy whose
-    ``R_e`` is below about half a source cell is a point source for the
-    coronagraph: give it as a :class:`FieldSources` entry. No error is raised
-    for it, because the radius may be a traced value.
+    included. ``Scene.field_galaxy_radiance`` gives an image on a grid of pixels
+    instead: samples at the pixel centres, scaled so that their sum is the flux
+    inside the grid. A core narrower than a pixel has the wrong shape there.
 
     Attributes:
         east_arcsec: East offset of the centre at the scene epoch [arcsec], ``(G,)``.
@@ -501,7 +488,8 @@ class FieldGalaxies(eqx.Module):
             magnification: As in ``AbstractDisk.light_on_lattice``.
 
         Returns:
-            Photons/s/m^2/nm on each point, shape (Q, *lattice.grid.shape).
+            Photons/s/m^2/nm on each point, shape
+            ``(Q, *lattice.grid.shape)``.
         """
         size = 1.0 if magnification is None else magnification
         east, north = on_sky(*cells.coordinates(), pointing, magnification)

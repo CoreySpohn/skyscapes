@@ -168,7 +168,8 @@ class LeinertZodi(AbstractLocalZodi):
     ``zodi.specific_intensity`` with ``anchor='table19'``; there is no
     adjustable reference magnitude. At (longitude=90, latitude=0) the V-band
     brightness is approximately 22 AB mag/arcsec^2; AYO's rounded 22-mag
-    normalization differs slightly from the absolute table value.
+    normalization differs slightly from the absolute table value. The table is empty
+    within 10 to 15 degrees of the Sun, where the value returned is too dim.
 
     The brightness depends on where the Sun is, so the scene needs a date: an
     ``epoch``, or absolute Julian dates as ``time_d`` when the epoch is left at day

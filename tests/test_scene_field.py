@@ -6,6 +6,8 @@ at a fixed position, the Earth's side of the Sun at the solstices), never from
 the star's reflex is exactly zero unless a test asks for it.
 """
 
+import dataclasses
+
 import equinox as eqx
 import ineedvalidation as vv
 import jax
@@ -271,6 +273,11 @@ def test_field_sources_refuse_a_distance_diluted_spectrum():
             spectra=[FlatStar(1.0)] * 2,
             capacity=1,
         )
+    field = _field()
+    for name in ("east_arcsec", "north_arcsec", "pm_east_mas_per_yr",
+                 "pm_north_mas_per_yr", "parallax_mas"):  # fmt: skip
+        with pytest.raises(ValueError, match=f"{name} must have shape"):
+            dataclasses.replace(field, **{name: jnp.zeros(2)})
 
 
 def test_the_scene_without_field_sources_has_no_field_values():
@@ -421,6 +428,14 @@ def test_field_light_components_name_the_components_with_a_valid_slot():
     assert padded.field_light_components() == ()
     sources = _scene(field=_field(), field_galaxies=_with_valid(_galaxies(), False))
     assert sources.field_light_components() == ("field_sources",)
+    lines = Star(
+        wavelengths_nm=[500.0, 501.0, 600.0],
+        times_d=[0.0],
+        flux_density_jy=jnp.ones((3, 1)),
+        held="linear",
+    )
+    steps = _scene(field_galaxies=_galaxies(lines)).spectral_breaks_nm()
+    assert set(lines.wavelengths_nm) <= set(steps)
     both = _scene(field=_field(), field_galaxies=_galaxies())
     assert both.field_light_components() == ("field_sources", "field_galaxies")
     galaxies = _scene(field=_with_valid(_field(), False), field_galaxies=_galaxies())

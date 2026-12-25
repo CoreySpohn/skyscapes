@@ -15,9 +15,8 @@ from .base import AbstractClouds, Contribution, of_planet
 # scattering (g ~ 0.85).
 DEFAULT_CLOUD_SSA = 1.0
 DEFAULT_CLOUD_ASYMMETRY_G = 0.85
-# Cloud vertical distribution width in log10(P) [dex]. 0.3 spreads the
-# cloud over ~half a decade in pressure -- a reasonable single-deck width
-# at the default 100-layer resolution.
+# Standard deviation of the cloud in log10(P) [dex]: two thirds of it lie within
+# a factor of 2 of the deck pressure.
 DEFAULT_CLOUD_LOG_SIGMA = 0.3
 # Moments of a cloud's Henyey-Greenstein function, g^l. The series of 256 terms
 # gives the light straight back, which is hardest, to 1e-4 of itself at g = 0.93 and
@@ -55,9 +54,8 @@ class GrayCloud(AbstractClouds):
     outside the layer grid -- useful for ablation runs with
     ``log_opt_depth = -inf``).
 
-    Wavelength-grey: the cloud's cross-section is constant across the
-    spectrum. A Mie cloud with composition-dependent scattering would
-    be a separate component implementing the same contract.
+    The cloud's cross-section is constant across the spectrum. In
+    :class:`~.mie_cloud.MieCloud` the scattering changes with wavelength.
 
     Cloud pressure and optical depth are fittable PyTree leaves. Scattering
     properties and the vertical-distribution width are static configuration.
@@ -69,7 +67,7 @@ class GrayCloud(AbstractClouds):
         ssa: Single-scattering albedo, the share of that depth which scatters
             (default 1.0, pure scattering).
         g: Asymmetry parameter (default 0.85, forward-peaked).
-        log_sigma: Vertical-distribution width in log10(P) [dex].
+        log_sigma: Standard deviation of the vertical Gaussian in log10(P) [dex].
     """
 
     log_pressure_bar: Array = eqx.field(converter=as_float_leaf)
@@ -79,7 +77,7 @@ class GrayCloud(AbstractClouds):
     log_sigma: float = eqx.field(static=True, default=DEFAULT_CLOUD_LOG_SIGMA)
 
     def compute(self, k: int, pressure: Array, n_nu: int) -> Contribution:
-        """Gray cloud contribution at a single pressure level.
+        """Gray cloud contribution, spread over the layers around the deck.
 
         Args:
             k: Planet index.

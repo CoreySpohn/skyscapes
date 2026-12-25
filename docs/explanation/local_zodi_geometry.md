@@ -99,7 +99,8 @@ the call to use when a figure or a keep-out check needs the angles on their own.
 
 ```{code-cell} ipython3
 zodi = LeinertZodi()
-frame = SkyFrame(10.0, Epoch(2461000.5), ra_deg=100.0, dec_deg=-20.0)
+epoch = Epoch(2461000.5)
+frame = SkyFrame(10.0, epoch, ra_deg=100.0, dec_deg=-20.0)
 
 radiance = zodi.photon_radiance(jnp.array([500.0, 600.0]), frame, 120.0)
 ecl_lat, helio_lon = ecliptic_pointing(frame.ra_deg, frame.dec_deg, frame.epoch, 120.0)
@@ -122,7 +123,7 @@ closest_day = {}
 
 fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.2), layout="constrained")
 for name, (ra, dec) in targets.items():
-    sky = SkyFrame(10.0, ra_deg=ra, dec_deg=dec)
+    sky = SkyFrame(10.0, epoch, ra_deg=ra, dec_deg=dec)
     lat, lon = jax.vmap(lambda d: ecliptic_pointing(sky.ra_deg, sky.dec_deg, sky.epoch, d))(days)
     latitudes[name] = float(lat[0])
     closest_day[name] = float(days[jnp.argmin(jnp.abs(lon))])
@@ -145,10 +146,11 @@ target on the ecliptic brightens steeply as the Sun approaches, falls into a dip
 the day the printout gives (the closest approach in the left panel), and rises to a
 second peak on the far side, so the curve has two maxima with a notch between them.
 
-The notch has a cause. Close to the Sun the Leinert table is not defined, and the
-`zodi` library fills those cells and clamps the lookup to the filled values, so the
-radiance is flat there instead of rising without limit. Only the ecliptic target gets
-close enough to the Sun on the sky to reach those cells. At the other target the Sun
+The notch is not real. Close to the Sun the Leinert table has no values, and the
+`zodi` library fills each empty cell with the value at the nearest latitude that has
+one, up to 15 degrees off the ecliptic, where the light is weaker. So the curve falls
+within 15 degrees of the Sun, where the real light goes on rising. Only the ecliptic
+target gets close enough to the Sun on the sky to reach those cells. At the other target the Sun
 always passes to one side, at an angular distance set by the latitude, which is why
 the longitude difference alone is not the angle between the Sun and the target.
 
@@ -164,7 +166,7 @@ $\cos\epsilon = \cos\beta_\mathrm{ecl}\cos\Delta\lambda_\mathrm{ecl}$.
 ```{code-cell} ipython3
 print("RA  Dec   ecl_lat  longitude  elongation")
 for ra, dec in [(0.0, 0.0), (90.0, 23.44), (0.0, 60.0), (0.0, 80.0)]:
-    sky = SkyFrame(10.0, ra_deg=ra, dec_deg=dec)
+    sky = SkyFrame(10.0, epoch, ra_deg=ra, dec_deg=dec)
     lat, lon = (float(x) for x in ecliptic_pointing(sky.ra_deg, sky.dec_deg, sky.epoch, 120.0))
     elongation = np.degrees(np.arccos(np.cos(np.radians(lat)) * np.cos(np.radians(lon))))
     print(f"{ra:4.0f} {dec:5.1f} {lat:8.1f} {abs(lon):10.1f} {elongation:10.1f}")
@@ -184,7 +186,7 @@ targets are on the plane.
 
 ```{code-cell} ipython3
 for ra, dec in [(0.0, 0.0), (90.0, 0.0), (90.0, 23.44), (180.0, 0.0), (270.0, -23.44)]:
-    sky = SkyFrame(10.0, ra_deg=ra, dec_deg=dec)
+    sky = SkyFrame(10.0, epoch, ra_deg=ra, dec_deg=dec)
     lat, _ = ecliptic_pointing(sky.ra_deg, sky.dec_deg, sky.epoch, 0.0)
     print(f"RA {ra:5.1f}  Dec {dec:6.2f}  ecliptic latitude {float(lat):6.2f}")
 ```
@@ -194,8 +196,8 @@ degrees as the right ascension requires, so each target has zero latitude.
 
 ## Near the Sun
 
-Cells close to the Sun and pointings outside the table are clamped by the `zodi`
-library to its filled table, which gave the notch in the ecliptic curve above. So
+The cells that the `zodi` library fills close to the Sun are too dim, which gave the
+notch in the ecliptic curve above. So
 whether a target can be observed is a question for the telescope's keep-out
 geometry, not for the zodi model; the orbix
 [observatory page](https://orbix.readthedocs.io/en/latest/how-to/observatory.html)

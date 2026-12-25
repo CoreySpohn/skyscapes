@@ -179,7 +179,7 @@ class AbstractClouds(eqx.Module, strict=True):
 
 
 class AbstractSurface(eqx.Module, strict=True):
-    """The ground: its albedo. It emits by one less than that."""
+    """The ground: its albedo. Its emissivity is one minus that."""
 
     log_albedo: eqx.AbstractVar[Array]
 

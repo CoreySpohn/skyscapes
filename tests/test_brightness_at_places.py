@@ -72,3 +72,5 @@ def test_a_scene_without_dust_or_galaxies_is_dark():
         found = function(dark, RULE, 0.0, places, Pointing(0.0))
         np.testing.assert_array_equal(found, np.zeros((NODES.size, 3)))
     assert galaxy_flux(dark, RULE, 0.0, lattice_of(), Pointing(0.0)).ndim == 3
+    with pytest.raises(ValueError, match="one instant"):
+        galaxy_flux(dark, RULE, 0.0, lattice_of(), Pointing(0.0, roll_stop_deg=5.0))

@@ -3,8 +3,7 @@
 Holds a fixed ``(K, n_nu)`` plane-parallel-reflectivity array that was
 produced by running some other :class:`AbstractPhysicalModel`'s heavy
 radiative transfer once. ``contrast`` becomes a linear interpolation +
-Lambert phase + ``(Rp/d)^2`` lookup -- microseconds per call vs.
-seconds for an ExoJAX 2-stream RT.
+Lambert phase + ``(Rp/d)^2`` lookup, which takes less than a millisecond.
 
 A source model with ``directions`` has no reflectivity that serves all phases.
 Its solve (a :class:`~skyscapes.physical_model.Reflection`) is stored instead,

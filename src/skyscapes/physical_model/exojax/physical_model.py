@@ -6,12 +6,10 @@ scattering, the radiative-transfer engine and the wavenumber grid.
 
 What's currently included:
 
-  - **Species** (:class:`MolecularSpecies` tuple): variable-length set
-    of molecules, each carrying its own per-planet log mass-mixing
-    ratio + the shared static data (molar mass, opacity engine,
-    Rayleigh cross-section). The biosignature five (H2O, CO2, CH4, O2,
-    O3) is preregistered, plus CO, N2O, SO2 for richer atmospheres
-    (e.g. the Star+ "Earth through time" set).
+  - **Species** (:class:`MolecularSpecies` tuple): one record for each
+    gas of the atmosphere, with its molar mass, opacity engine and
+    Rayleigh cross-section. H2O, CO2, CH4, O2, O3, CO, N2O and SO2 are
+    registered.
   - **Bulk gas** (:class:`BulkGasResidual`): implicit residual gas
     (N2 default, H2/He available) filling 1 - sum(tracked mmrs).
     Contributes only Rayleigh scattering.
@@ -19,11 +17,12 @@ What's currently included:
     sums line-list / cross-section contributions.
   - **Scattering** (:class:`RayleighScattering` or :class:`NullScattering`):
     Rayleigh from tracked species + bulk.
-  - **Clouds** (:class:`GrayCloud` / :class:`NoCloud`): single-layer
-    gray cloud with softmax-Gaussian vertical distribution.
+  - **Clouds** (:class:`GrayCloud` / :class:`~.components.mie_cloud.MieCloud` /
+    :class:`NoCloud`): one deck, a Gaussian in log pressure.
   - **Surface** (:class:`WavelengthDependentSurface` / :class:`FlatSurface`):
     per-planet albedo scalar x wavelength-dependent reflectivity profile.
-  - **T-P profile** (:class:`PowerLawTPProfile`): ``T(P) = T_eq * P^alpha``.
+  - **T-P profile** (:class:`PowerLawTPProfile`, ``T(P) = T_eq * P^alpha``, or
+    :class:`PolynomialTPProfile`).
 
 Construction patterns:
 
@@ -78,10 +77,7 @@ from .components import (
 from .components.base import of_planet
 from .components.species import _prepare_species, _wavenumbers, _WhenNeeded
 
-# Default molecule set: the five-molecule biosignature set used in
-# most HWO reflected-light studies. Replace via ``molecules=...`` to
-# build engines for a different set (e.g. the 8-molecule Star+ "Earth
-# through time" composition).
+# Default molecule set. Replace via ``molecules=...``.
 DEFAULT_MOLECULES: tuple[str, ...] = ("H2O", "CO2", "CH4", "O2", "O3")
 
 
@@ -178,8 +174,7 @@ def build_exojax_engines(
 
     Args:
         molecules: Tuple of molecule names to include. Must all appear
-            in :data:`MOLECULE_RECIPES`. Default is the 5-molecule
-            biosignature set.
+            in :data:`MOLECULE_RECIPES`. Default is H2O, CO2, CH4, O2 and O3.
         bulk_gas: Implicit residual gas name (``"N2"``, ``"H2"``,
             ``"He"``), or ``None`` to disable the bulk-gas Rayleigh
             contribution. Default ``"N2"`` for terrestrial atmospheres.
@@ -196,13 +191,12 @@ def build_exojax_engines(
         pressure_top_bar: Pressure at the top of the model [bar].
         pressure_btm_bar: Pressure at the bottom of the model [bar].
         databases_dir: ExoJAX line-list cache.
-        crit: Line-strength cutoff [cm/(molecule.cm^-2)] passed to
-            ``MdbHitran`` (default ``0.0`` = no filtering). Set
-            ``crit=1e-26`` for ~25% speedup at HWO contrast levels.
+        crit: Line-strength cutoff [cm^-1/(molecule cm^-2)] passed to
+            ``MdbHitran`` (default ``0.0`` = no filtering).
 
     Returns:
-        Dict ready to be ``**``-unpacked into
-        :class:`ExoJaxPhysicalModel`. Keys: ``rt_engine``, ``nu_grid``,
+        Dict for :meth:`ExoJaxPhysicalModel.from_engines`.
+        Keys: ``rt_engine``, ``nu_grid``,
         ``n_nu``, ``species_prebuilt`` (dict mapping name to
         ``{molmass, opa, rayleigh_xs}``), ``bulk_prebuilt``
         (dict with ``{name, molmass, rayleigh_xs}`` or ``None``).
@@ -359,7 +353,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
     ``"column"`` computes one column in light that comes evenly from all sides
     (ExoJAX's two-stream solver), and multiplies the share that comes back by
     2/3, Lambert's phase function and ``(Rp/a)^2``. A planet then has the same
-    colors and band depths at every phase. It is a thousand times faster, for
+    colors and band depths at every phase. It is thousands of times faster, for
     searches and first fits. For an Earth under a water cloud over half the
     planet (ground albedo 0.15; synthetic absorption), ``"column"`` over the
     solve with angles is:
@@ -555,9 +549,8 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
     ) -> PrecomputedPhysicalModel:
         """Cached one-shot factory: returns a fast :class:`PrecomputedPhysicalModel`.
 
-        Hashes every input and looks up a cached spectrum on disk. On
-        cache hit, returns the cached spectrum in ~10 ms. On cache
-        miss, builds the full :class:`ExoJaxPhysicalModel` via
+        Hashes every input and looks up a cached spectrum on disk. On a
+        cache miss, builds the full :class:`ExoJaxPhysicalModel` via
         :meth:`from_default_setup`, runs the RT once, saves to disk, and
         returns the :class:`PrecomputedPhysicalModel`.
 

@@ -43,6 +43,10 @@ def test_stable_star_relative_semimajor_axis_order(snapshot):
     """Tied inner planets keep scene order and the fastest planet sorts last."""
     scene = _build(*snapshot)
     assert scene.body_index == (2, 0, 1)
+    # Truth: a = 1 / (2 - v^2) for the speeds 1.1 and 0.8 of the circular one, but for
+    # what the masses of the other planets add.
+    sizes = [float(scene.only_planet(k)[1].a_AU) for k in range(3)]
+    np.testing.assert_allclose(sizes, [1.266, 0.735, 0.735], rtol=0.01)
 
 
 def test_explicit_order_with_traced_states(snapshot):
@@ -67,6 +71,13 @@ def test_traced_states_require_order(snapshot):
     """Tracing an automatic hierarchy reports the required static order."""
     with pytest.raises(ValueError, match="order"):
         eqx.filter_jit(_build)(*snapshot)
+
+
+def test_an_order_names_each_planet_once(snapshot):
+    """Fails if two places of the hierarchy hold the same planet."""
+    for order in ((0, 0, 1), (0, 1), (0, 1, 3)):
+        with pytest.raises(ValueError, match="permutation"):
+            _build(*snapshot, order)
 
 
 def test_auto_order_rejects_unbound_state(snapshot):

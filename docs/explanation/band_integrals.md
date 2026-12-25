@@ -90,7 +90,7 @@ print("relative error with four nodes:", errors[1])
 ```
 
 The error with four nodes is large, and the right panel shows the more important
-fact: more nodes make it fall to about one percent and then stall. The spectrum has more lines than any affordable
+fact: more nodes make it fall to one to three percent and then stall. The spectrum has more lines than any affordable
 number of nodes, so the rule keeps landing on or off a line by chance. Splitting the band at every line is exact but costs a set of
 nodes per line. What is needed is a rule that keeps four nodes and reads the table
 more cleverly.
