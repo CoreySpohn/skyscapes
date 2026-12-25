@@ -122,7 +122,7 @@ def test_cia_variable_grids_temperatures_and_spectral_gaps(tmp_path):
     cia = load_cia("N2-N2", tmp_path, np.array([50, 100, 200, 300, 400, 550, 700]))
     for pair, nu, message in (
         ("O2-O2", [100, 200, 300], "header"),
-        ("N2-N2", [100, 300, 200], "data block"),
+        ("O2-N2", [100, 300, 200], "data block"),
     ):
         _write_cia(tmp_path / FILES["O2-N2"], pair, [(300, nu, [1e-44] * 3)])
         with pytest.raises(ValueError, match=message):
