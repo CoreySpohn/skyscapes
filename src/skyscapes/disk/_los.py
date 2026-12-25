@@ -33,6 +33,12 @@ TAIL_TOLERANCE = math.exp(-16.0)
 # converges geometrically toward the tangent window of a linear flare.
 _WINDOW_PASSES = 8
 
+# A ray along which ln r changes by less than this keeps nodes that are even in depth.
+_SLANTED = 0.1
+
+# Radius, over the outer one, inside which nodes are even in y and not in ln r.
+_CORE = 1e-3
+
 HeightBounds = Callable[[Array, Array, float], Array]
 
 
@@ -88,6 +94,7 @@ def los_integrate_scattered(
     outer_radius_AU,
     height_bounds: HeightBounds,
     n_nodes: int,
+    inner_radius_AU=0.0,
     split: bool = False,
 ) -> Array:
     """Integrate scattered light along each line of sight through the disk.
@@ -112,6 +119,11 @@ def los_integrate_scattered(
     face-on and edge-on. There is no radial mask: densities vanish smoothly at
     their own support ends.
 
+    Nodes. A Gauss-Legendre rule lies evenly in depth where the radius hardly changes
+    along the window. Where it does, the rule lies evenly in ``t`` with ``dt = dy / r``,
+    which stands still inside the inner radius: a ring keeps its share of the nodes
+    however far out the disk ends.
+
     Args:
         integrand: Private, pure callback ``sample -> values`` with shape
             ``lead + (n_nodes,) + sky_shape``, ``lead`` any leading
@@ -126,7 +138,9 @@ def los_integrate_scattered(
         height_bounds: Conservative height bound of the vertical law,
             ``(r_lo_AU, r_hi_AU, tail_tolerance) -> H_AU``.
         n_nodes: Number of Gauss-Legendre nodes (static).
-        split: Whether half of the nodes go to each side of the midplane, for a
+        inner_radius_AU: Inner radius of the surface density [AU]; nothing emits
+            inside it.
+        split: Whether half of the nodes lie on each side of the midplane, for a
             vertical law with a kink there.
 
     Returns:
@@ -138,6 +152,7 @@ def los_integrate_scattered(
     )
     east, north = east.astype(dtype), north.astype(dtype)
     outer = jnp.asarray(outer_radius_AU, dtype=dtype)
+    inner = jnp.asarray(inner_radius_AU, dtype=dtype)
     sin_i, cos_i = _sincos_deg(jnp.asarray(inclination_deg, dtype=dtype), jnp)
     sin_pa, cos_pa = _sincos_deg(jnp.asarray(position_angle_deg, dtype=dtype), jnp)
     x = sin_pa * east + cos_pa * north
@@ -188,18 +203,44 @@ def los_integrate_scattered(
     lo, hi = window(height)
     width = jnp.maximum(hi - lo, 0.0)
 
-    parts = [(lo, width, n_nodes)]
-    if split and n_nodes > 1:
-        half, below = n_nodes // 2, jnp.clip(slab_center, lo, lo + width) - lo
-        parts = [(lo, below, half), (lo + below, width - below, n_nodes - half)]
-    depth, weights = [], []
-    for start, length, count in parts:
-        rule = gauss_legendre_rule(0, 1, count)
-        shape = (count,) + (1,) * width.ndim
-        nodes, shares = (like(x, width).reshape(shape) for x in rule)
-        depth.append(start + nodes * length)
-        weights.append(shares * length)
-    depth, weights = jnp.concatenate(depth), jnp.concatenate(weights)
+    # Along a ray that leaves its radius the light follows ln r: a ring is a short piece
+    # of it on either side of the star, wherever the disk ends. Nodes even in t, with
+    # dt = dy / r, are even in that sense, and t stands still in the hole of the disk.
+    core = safe_sqrt(x**2 + (_CORE * outer) ** 2)
+    rim_t = jnp.arcsinh(safe_sqrt(jnp.maximum(inner**2 - x**2, 0)) / core)
+
+    def to_t(depth):
+        y = y0 * cos_i + depth * sin_i
+        side = jnp.where(y < 0, -1, 1)
+        return side * jnp.maximum(jnp.arcsinh(side * y / core) - rim_t, 0)
+
+    ends = lo, lo + width, slab_center
+    t_ends = tuple(to_t(end) for end in ends)
+    slanted = jnp.abs(t_ends[1] - t_ends[0]) > _SLANTED
+    start, end, middle = (
+        jnp.where(slanted, *pair) for pair in zip(t_ends, ends, strict=True)
+    )
+
+    # Half of the nodes on each side of the midplane, or all of them in one piece.
+    half = n_nodes // 2 if split else 0
+    rules = [gauss_legendre_rule(0, 1, n) for n in (half, n_nodes - half) if n]
+    middle = jnp.clip(middle, jnp.minimum(start, end), jnp.maximum(start, end))
+    middle = middle if half else start
+    shape = (n_nodes,) + (1,) * width.ndim
+    # Before the midplane the nodes count backwards from it.
+    back = [rules[0][0] - 1] if half else []
+    nodes = like(np.concatenate([*back, rules[-1][0]]), width).reshape(shape)
+    weights = like(np.concatenate([r[1] for r in rules]), width).reshape(shape)
+    after = (np.arange(n_nodes) >= half).reshape(shape)
+    way = jnp.where(after, end - middle, middle - start) if half else end - start
+    place, weights = middle + nodes * way, weights * way
+
+    # y = core sinh and r = core cosh of t, put back by the hole.
+    e = jnp.where(place < 0, place - rim_t, place + rim_t)
+    e = core * jnp.exp(jnp.where(slanted, e, 0))
+    rest, per_y = core**2 / e, 0.5 / safe_sin
+    depth = jnp.where(slanted, (e - rest) * per_y + chord_center, place)
+    weights = weights * jnp.where(slanted, (e + rest) * per_y, 1)
 
     y = y0 * cos_i + depth * sin_i
     z = -y0 * sin_i + depth * cos_i

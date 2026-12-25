@@ -55,7 +55,8 @@ class AbstractVerticalProfile(eqx.Module):
             Height [AU], the shape of ``r_AU``.
         """
         ratio = jnp.where(r_AU > 0, r_AU / self.height_radius_AU, 1.0)
-        return self.e_folding_height_AU * ratio**self.flaring_index
+        # Faster than a power, which a CPU takes one by one.
+        return self.e_folding_height_AU * jnp.exp(self.flaring_index * jnp.log(ratio))
 
     @abstractmethod
     def __call__(self, z_AU: Array, r_AU: Array) -> Array:
