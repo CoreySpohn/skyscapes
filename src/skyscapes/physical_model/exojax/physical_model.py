@@ -59,6 +59,7 @@ from hwoutils.provenance import stamp_tree
 from jaxtyping import Array
 
 from ... import __version__
+from ..._tables import covered_wavelength
 from .._layers import Reflection, reflect
 from ..cached import PrecomputedPhysicalModel
 from ..lambertian import project_reflected
@@ -774,11 +775,11 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         """Per-planet, per-time reflected-light contrast across wavelengths.
 
         Solves the atmosphere once per planet rather than once per wavelength
-        or phase, and reads the result linearly in wavenumber (extrapolating
-        linearly outside the grid, where values can be negative). With
-        ``directions`` the disk is integrated at each phase angle. With
-        ``"column"`` the Lambertian-sphere conversion to geometric albedo
-        (Seager 2010, eq 3.36), Lambert phase and ``(Rp/d)^2`` follow.
+        or phase, and reads the result linearly in wavenumber. A wavelength
+        beside the grid is refused. With ``directions`` the disk is integrated
+        at each phase angle. With ``"column"`` the Lambertian-sphere conversion
+        to geometric albedo (Seager 2010, eq 3.36), Lambert phase and
+        ``(Rp/d)^2`` follow.
 
         Args:
             phase_angle_rad: Star-planet-observer phase angle [rad], shape
@@ -792,6 +793,9 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
             Planet-to-star flux-ratio contrast, shape ``(W, K, T)``.
         """
         column = self.directions == "column"
+        wavelengths_nm = covered_wavelength(
+            wavelengths_nm, self.nu_grid, type(self).__name__
+        )
         return project_reflected(
             self.reflectivity() if column else self.reflection(),
             self.nu_grid.array(),

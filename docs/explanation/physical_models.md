@@ -760,9 +760,8 @@ PSG-only cross-section models do not emit this band-depth warning. Both
 the cached factory includes resolving power in its cache key.
 
 Reflected outputs, including precomputed models, use linear interpolation to
-preserve nonnegative values inside the grid. Linear extrapolation remains
-enabled outside the modeled wavelength range and can produce negative values;
-evaluate within the configured range for physical band predictions.
+preserve nonnegative values inside the grid. A wavelength outside of the modeled
+range is refused, as by every tabulated model: configure a range that covers the band.
 
 ## Choosing a physical model
 

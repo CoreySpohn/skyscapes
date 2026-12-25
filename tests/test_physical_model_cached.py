@@ -395,6 +395,11 @@ def test_a_computed_spectrum_is_points_by_either_route(directions):
             middle, (low + high) / 2, rtol=float(ulps(64, 1.0)), atol=0
         )
         assert np.all(np.abs(high - low) > 0)
+        # Beside the grid a straight line would go on to negative light.
+        beside = wavenumber_cm_to_nm(np.array([0.9 * nu[0], nu[1]]))
+        for asked in (beside, jnp.asarray(beside)):
+            with pytest.raises(eqx.EquinoxRuntimeError, match="cannot extrapolate"):
+                source.contrast_cube(phase, distance, asked, radius)
 
 
 def test_a_scalar_read_accepts_one_wavelength_only():

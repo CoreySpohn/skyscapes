@@ -165,6 +165,26 @@ def read_table(held, knots, values, wavelength_nm, at=None, at_knots=None, point
     return jnp.where(inside, rows, jnp.nan)
 
 
+def covered_wavelength(wave, nu_grid: HostGrid, source: str):
+    """Refuse wavelengths beside a spectrum on a wavenumber grid, and return the rest.
+
+    A host query stays there, where it is read exactly. A single point has no ends.
+
+    Args:
+        wave: Query wavelengths in nm.
+        nu_grid: Wavenumber grid [cm^-1] of the spectrum.
+        source: Name of the model.
+
+    Returns:
+        Query wavelengths in nm, inside the grid to rounding.
+    """
+    ends = wavenumber_cm_to_nm(nu_grid.values[[0, -1]])
+    if len(nu_grid) == 1:
+        return wave
+    inside = checked_wavelength(wave, Knots(np.sort(ends)), source)
+    return inside if isinstance(wave, jax.Array) else wave
+
+
 def checked_wavelength(wave, knots: Knots, source: str):
     """Reject a query outside the static wavelength grid, including under jit.
 
