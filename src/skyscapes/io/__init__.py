@@ -1,21 +1,20 @@
-"""Data loaders for external simulation formats."""
+"""Data loaders for external simulation formats.
+
+A loader brings astropy with it, so its module is imported at the first use.
+"""
 
 from __future__ import annotations
 
-from .castelli_kurucz import castelli_kurucz_surface_flux, from_castelli_kurucz
-from .exovista import (
-    exovista_header,
-    from_exovista,
-    get_earth_like_planet_indices,
-)
-from .phoenix import from_phoenix, phoenix_surface_flux
+from hwoutils.lazy import lazy_names
 
-__all__ = [
-    "castelli_kurucz_surface_flux",
-    "exovista_header",
-    "from_castelli_kurucz",
-    "from_exovista",
-    "from_phoenix",
-    "get_earth_like_planet_indices",
-    "phoenix_surface_flux",
-]
+_LAZY = {
+    "castelli_kurucz_surface_flux": "castelli_kurucz",
+    "exovista_header": "exovista",
+    "from_castelli_kurucz": "castelli_kurucz",
+    "from_exovista": "exovista",
+    "from_phoenix": "phoenix",
+    "get_earth_like_planet_indices": "exovista",
+    "phoenix_surface_flux": "phoenix",
+}
+__all__ = sorted(_LAZY)
+__getattr__, __dir__ = lazy_names(__name__, _LAZY)

@@ -28,6 +28,8 @@ try:
 except ImportError:
     __version__ = "unknown"
 
+from hwoutils.lazy import lazy_names
+
 from . import (
     datasets,
     disk,
@@ -38,8 +40,9 @@ from . import (
     scene,
     viz,
 )
-from .io import from_exovista
 from .scene import AbstractLocalZodi, AYOZodi, LeinertZodi, PrecomputedZodi, Scene
+
+__getattr__, __dir__ = lazy_names(__name__, {"from_exovista": "io"})
 
 __all__ = [
     "AYOZodi",
