@@ -350,6 +350,11 @@ class BlackbodyStar(AbstractStar):
     apparent_spectrum: ClassVar[bool] = False
     smooth_spectrum: ClassVar[bool] = True
 
+    def __check_init__(self):
+        """Refuse a star without a temperature or a size."""
+        for name in ("teff_K", "radius_m"):
+            require_range(name, getattr(self, name), 0.0, open_low=True)
+
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
         """Small-angle diameter, 2 R / d, in arcseconds.
 
