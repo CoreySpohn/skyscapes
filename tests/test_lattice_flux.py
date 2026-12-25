@@ -34,7 +34,7 @@ def lattice_of(count=48, turn=0.0, center=None):
     middle = (count - 1) / 2
     x, y = (middle, middle) if center is None else center
     grid = PixelGrid((count, count), x, y, ((c, -s), (s, c)), "arcsec")
-    return Lattice(grid, CUTOFF, half=8)
+    return Lattice(grid, CUTOFF)
 
 
 def waves(light, lattice):
@@ -291,7 +291,7 @@ def test_a_magnified_lattice_is_one_of_finer_points(kind):
     drawn = lattice_of()
     fine = PixelGrid((48, 48), 23.5, 23.5, ((PITCH / size, 0), (0, PITCH / size)),
                      "arcsec")  # fmt: skip
-    fine = Lattice(fine, CUTOFF * size, half=8)
+    fine = Lattice(fine, CUTOFF * size)
     got = lattice_flux(sky, RULE, 0.0, drawn, pointing, size)
     want = lattice_flux(sky, RULE, 0.0, fine, pointing)
     np.testing.assert_allclose(got, want, rtol=0, atol=1e-10 * float(want.max()))
