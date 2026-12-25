@@ -19,9 +19,10 @@ DEFAULT_CLOUD_ASYMMETRY_G = 0.85
 # cloud over ~half a decade in pressure -- a reasonable single-deck width
 # at the default 100-layer resolution.
 DEFAULT_CLOUD_LOG_SIGMA = 0.3
-# Moments of a cloud's Henyey-Greenstein function, g^l. The series of 128 terms
-# is the function itself to 3e-7 at g = 0.85 and to 4e-4 at g = 0.9.
-N_CLOUD_MOMENTS = 128
+# Moments of a cloud's Henyey-Greenstein function, g^l. The series of 256 terms
+# gives the light straight back, which is hardest, to 1e-4 of itself at g = 0.93 and
+# to 4 percent at g = 0.95.
+N_CLOUD_MOMENTS = 256
 
 
 def deck_depth(cloud, k: int, pressure: Array, n_nu: int) -> Array:

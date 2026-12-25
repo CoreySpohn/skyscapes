@@ -51,6 +51,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from exojax.rt import ArtReflectPure
+from exojax.rt.toon import params_hemispheric_mean
+from exojax.rt.twostream import solve_fluxadding_twostream
 from hwoutils.leaves import HostGrid
 from hwoutils.precision import require_float64
 from hwoutils.provenance import stamp_tree
@@ -100,9 +102,50 @@ def grid_resolving_power(nu_grid: Array) -> float:
     return len(nu_grid) / log(float(nu_grid[-1]) / float(nu_grid[0]))
 
 
+class _ReflectPure(ArtReflectPure):
+    """ExoJAX flux adding with layer coefficients regular at unit albedo."""
+
+    def run(
+        self,
+        dtau,
+        single_scattering_albedo,
+        asymmetric_parameter,
+        reflectivity_surface,
+        incoming_flux,
+    ):
+        """Sum reflected light with no thermal sources in the column."""
+        albedo, g = single_scattering_albedo, asymmetric_parameter
+        a, b, _ = params_hemispheric_mean(albedo, g)
+        # The hemispheric transfer matrix squares to (a^2 - b^2) I.
+        # Divide its exponential by cosh(x), x = depth * sqrt(a^2 - b^2).
+        # Both tanh(x)/x and sech(x) are smooth functions of x^2.
+        square = 4 * (1 - albedo) * (1 - albedo * g) * dtau**2
+        small = square < jnp.finfo(dtau.dtype).eps ** (1 / 3)
+        x = jnp.sqrt(jnp.where(small, 1.0, square))
+        t = jnp.where(small, 1 + square * (-1 / 3 + 2 * square / 15), jnp.tanh(x) / x)
+        decay = jnp.exp(-x)
+        sech = jnp.where(
+            small, 1 + square * (-0.5 + 5 * square / 24), 2 * decay / (1 + decay**2)
+        )
+        denominator = 1 + a * dtau * t
+        reflected, _ = solve_fluxadding_twostream(
+            sech / denominator,
+            b * dtau * t / denominator,
+            jnp.zeros_like(dtau),
+            reflectivity_surface,
+            jnp.zeros_like(incoming_flux),
+        )
+        return reflected * incoming_flux
+
+
 def _reflection_rt(**arguments) -> ArtReflectPure:
     """ExoJAX's two-stream solver, made by a name that a file can hold."""
-    return ArtReflectPure(**arguments)
+    # ExoJAX takes center pressures. Set the boundaries of the gas column
+    # at the two requested pressures, as in the thermal calculation.
+    top, bottom = arguments["pressure_top"], arguments["pressure_btm"]
+    half_step = (bottom / top) ** (0.5 / arguments["nlayer"])
+    arguments.update(pressure_top=top * half_step, pressure_btm=bottom / half_step)
+    return _ReflectPure(**arguments)
 
 
 def build_exojax_engines(
@@ -259,7 +302,7 @@ def _assemble_bulk(
 
 # Raise it when a setting of from_default_setup changes its meaning, so that no older
 # file is read again.
-_CACHE_KEY_VERSION = 4
+_CACHE_KEY_VERSION = 6
 
 
 def _cache_key(**settings: Any) -> str:

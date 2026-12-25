@@ -270,6 +270,9 @@ def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
 def test_default_grid_resolving_power():
     """The default 400-1000 nm grid resolves lines at R_grid = 150000."""
     engines = build_exojax_engines(molecules=(), bulk_gas=None, n_layers=2)
+    rt = engines["rt_engine"]
+    # Fails if the two end pressures are used as centers, adding gas.
+    np.testing.assert_allclose(np.sum(rt.dParr), 1.0 - 1e-5, rtol=1e-6)
     grid = engines["nu_grid"]
     expected_n = int(np.ceil(1.5e5 * np.log(1000.0 / 400.0)))
     expected_n += expected_n % 2
@@ -1190,3 +1193,25 @@ def test_a_file_holds_the_exojax_models(tmp_path, monkeypatch):
     assert difference(models, back) is None
     assert difference(_spectra(models), spectra) is None
     assert all(jnp.all(jnp.isfinite(s)) and jnp.any(s > 0) for s in spectra)
+
+
+def test_lossless_column_over_black_ground():
+    """Fails if the conservative limit divides by zero.
+
+    For unit isotropic scattering depth the net flux is constant.
+    The two hemispheric fluxes each drop by that net flux across
+    the slab, so equal shares emerge above and below. Allow 16
+    roundings per layer for the four additions.
+    """
+    rt = build_exojax_engines(molecules=(), bulk_gas=None, n_layers=4, n_wavenumbers=8)[
+        "rt_engine"
+    ]
+    air = jnp.ones((4, 8))
+
+    def reflected(tau):
+        return rt.run(air * tau / 4, air, 0 * air, jnp.zeros(8), jnp.ones(8))[0]
+
+    value, slope = jax.value_and_grad(reflected)(1.0)
+    np.testing.assert_array_max_ulp(
+        np.asarray([value, slope]), np.asarray([0.5, 0.25], dtype=value.dtype), 64
+    )

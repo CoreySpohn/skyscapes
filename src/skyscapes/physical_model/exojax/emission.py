@@ -95,7 +95,9 @@ def _escaping_flux(dtau: Array, source: Array, mus: Array, weights: Array) -> Ar
     tau = jnp.cumsum(dtau, axis=0)  # (L, n_nu)
     trans = jnp.exp(-tau[None] / mus[:, None, None])  # (M, L, n_nu)
     above = jnp.concatenate([jnp.ones_like(trans[:, :1]), trans[:, :-1]], axis=1)
-    intensity = jnp.sum(source[None] * (above - trans), axis=1)  # (M, n_nu)
+    # A thin layer can emit even when both transmissions round to one.
+    absorbed = -jnp.expm1(-dtau[None] / mus[:, None, None])
+    intensity = jnp.sum(source[None] * above * absorbed, axis=1)
     return jnp.einsum("m,m,mn->n", 2.0 * mus, weights, intensity)
 
 

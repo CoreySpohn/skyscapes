@@ -196,7 +196,7 @@ def _matrices(depth, share, moments, ground, n):
 
     # Light scattered once at the nodes, to be taken out of the matrices.
     air = 1 / stream[:, None] + 1 / stream[None, :]
-    above = jnp.cumsum(scaled) - scaled
+    above = jnp.cumulative_sum(scaled[:-1], include_initial=True)
     seen = jnp.exp(-air * above[:, None, None]) * -jnp.expm1(
         -air * scaled[:, None, None]
     )
@@ -282,7 +282,7 @@ def _once(phase, share, depth, keep, mu, mu0):
         mu0: Cosine toward the star, same shape.
     """
     air = (1 / mu + 1 / mu0)[..., None]
-    above = jnp.cumsum(depth) - depth
+    above = jnp.cumulative_sum(depth[:-1], include_initial=True)
     each = jnp.exp(-air * above) * -jnp.expm1(-air * depth)
     scattered = phase @ share / keep
     return jnp.sum(scattered * each, -1) / (4 * (mu + mu0))

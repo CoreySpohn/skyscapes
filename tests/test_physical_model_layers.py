@@ -324,3 +324,21 @@ def test_refuses_float32_session():
             reflect(np.ones((1, 1)), np.ones((1, 1, 1)), np.ones((1, 1)), [0.0], 2)
     finally:
         jax.config.update("jax_enable_x64", True)
+
+
+def test_thick_bottom_keeps_the_depth_above_it():
+    """Fails if subtracting a deep layer erases the absorbing screen above.
+
+    Both lower slabs are opaque to many roundings. Use a nonconservative
+    layer so neither has an almost singular transfer matrix. At the limb
+    and away from direction nodes the single-scattering correction matters.
+    """
+    solved = reflect(
+        jnp.array([[0.5, 0.5], [1e5, 1e16]]),
+        jnp.array([[[0.0, 0.0], [0.5, 0.5]]]),
+        jnp.ones((1, 1)),
+        jnp.zeros(2),
+        2,
+    )
+    values = solved.reflection_factor(0.1, 0.2, 0.0)[0]
+    np.testing.assert_array_max_ulp(values[0], values[1], 32)

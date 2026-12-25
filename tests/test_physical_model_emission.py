@@ -32,6 +32,7 @@ from skyscapes.physical_model.exojax import (
     build_exojax_emission_engines,
     log_gravity_cgs_from_mass_radius,
 )
+from skyscapes.physical_model.exojax.emission import _escaping_flux
 from skyscapes.scene import FlatStar
 
 # Constants typed once, independently of hwoutils (parity asserted below).
@@ -701,3 +702,15 @@ def test_empty_cia_preserves_existing_absorbing_spectrum(engines):
     baseline = _model(engines, EARTH_TWIN_COEFFS, species=_species(1e-24))
     empty = _model(explicit, EARTH_TWIN_COEFFS, species=_species(1e-24))
     np.testing.assert_array_equal(empty.emergent_flux(), baseline.emergent_flux())
+
+
+@vv.case("planet-thermal-emission", "code-verification")
+def test_transparent_layer_keeps_its_emission():
+    """Fails if subtracting nearly equal transmissions loses the source.
+
+    A unit source at depth 1e-18 sends twice its depth into a
+    hemisphere to first order. Allow four roundings at one angle.
+    """
+    depth = jnp.full((1, 1), 1e-18)
+    flux = _escaping_flux(depth, jnp.ones_like(depth), jnp.array([0.5]), jnp.ones(1))
+    np.testing.assert_array_max_ulp(flux, 2 * depth[0], 4)
