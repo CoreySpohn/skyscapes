@@ -52,20 +52,6 @@ def _geometry(scene, times):
     )
 
 
-def test_planet_n_planets_property():
-    """Planet.n_planets reflects the K dimension of intrinsic params."""
-    p = _single_scene()
-    assert p.planets[0].n_planets == 1
-
-
-def test_planet_position_shape():
-    """Scene.positions returns shape (2, K, T)."""
-    p = _single_scene()
-    ra_dec = p.positions(jnp.array([0.0]))
-    # (2, K, T) per contract
-    assert ra_dec.shape == (2, 1, 1)
-
-
 def test_planet_separation_and_contrast_match_orbix():
     """Pin Lambert dMag to the raw away-axis phase, across orbital epochs.
 

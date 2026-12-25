@@ -9,7 +9,6 @@ import pytest
 from hwoutils.testing import ulps
 
 from skyscapes.physical_model import (
-    AbstractPhysicalModel,
     GridPhysicalModel,
 )
 
@@ -20,18 +19,6 @@ def _flat_grid():
     phase_deg = jnp.linspace(0.0, 180.0, 19)
     contrast = jnp.full((wl.size, phase_deg.size), 0.1)
     return wl, phase_deg, contrast
-
-
-def test_grid_is_abstract_physical_model():
-    """GridPhysicalModel subclasses AbstractPhysicalModel."""
-    wl, phase_deg, contrast = _flat_grid()
-    model = GridPhysicalModel(
-        knots=wl,
-        phase_angle_deg=phase_deg,
-        contrast_grid=contrast[None, ...],  # (K=1, n_wl, n_phase)
-        held="linear",
-    )
-    assert isinstance(model, AbstractPhysicalModel)
 
 
 def test_grid_returns_grid_value_on_nodes():

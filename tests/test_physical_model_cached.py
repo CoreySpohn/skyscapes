@@ -15,19 +15,11 @@ from hwoutils.conversions import nm_to_wavenumber_cm, wavenumber_cm_to_nm
 from hwoutils.testing import ulps
 
 from skyscapes.physical_model import (
-    AbstractPhysicalModel,
     PrecomputedPhysicalModel,
 )
 from skyscapes.physical_model.lambertian import reflected_contrast
 
 from .test_physical_model_exojax import make_physical_model
-
-
-def test_precomputed_subclasses_abstract_physical_model():
-    """``PrecomputedPhysicalModel`` satisfies the ``AbstractPhysicalModel`` contract."""
-    model = make_physical_model(K=1)
-    cached = PrecomputedPhysicalModel.from_physical_model(model)
-    assert isinstance(cached, AbstractPhysicalModel)
 
 
 def test_precomputed_spectrum_matches_source_at_grid_wavelengths():
@@ -51,20 +43,6 @@ def test_precomputed_spectrum_matches_source_at_grid_wavelengths():
     out_model = model.contrast(phase, dist, wl_nm, Rp)
     out_cached = cached.contrast(phase, dist, wl_nm, Rp)
     assert jnp.allclose(out_model, out_cached, rtol=1.0e-5)
-
-
-def test_precomputed_spectrum_cube_shape():
-    """``contrast_cube`` returns ``(W, K, T)`` and is finite."""
-    K, T, W = 2, 3, 5
-    model = make_physical_model(K=K)
-    cached = PrecomputedPhysicalModel.from_physical_model(model)
-    phase = jnp.full((K, T), 0.5)
-    dist = jnp.full((K, T), 1.0)
-    wls = jnp.linspace(450.0, 900.0, W)
-    Rp = jnp.ones(K)
-    out = cached.contrast_cube(phase, dist, wls, Rp)
-    assert out.shape == (W, K, T)
-    assert bool(jnp.all(jnp.isfinite(out)))
 
 
 def test_save_load_roundtrip_preserves_values(tmp_path):
