@@ -202,18 +202,21 @@ def test_spot(turn, center):
 
 
 @vv.case("disk-brightness", "code-verification")
-@pytest.mark.medium(reason="the exact integral on 18,000 cells")
-def test_sharp_edge():
+@pytest.mark.medium(reason="the exact integral on 18,000 and 70,000 cells")
+@pytest.mark.parametrize("count, inner_radius_AU", [(32, 0.0825), (64, 0.5)])
+def test_sharp_edge(count, inner_radius_AU):
     """Fails if a sharp edge counts as one sample in each cell.
 
     The truth is the same exact integral over cells a quarter as wide. The lattice's
-    cells are 1/8 of the shortest wave, and the hole has a radius of 3.3 of them.
+    cells are 1/8 of the shortest wave, and the hole has a radius of 3.3 of them, or
+    of 20, more than the cells beside the star that are always integrated.
     """
-    sky = scene(AYOExozodi(3.0, inner_radius_AU=0.0825))
-    lattice = lattice_of(count=32)
+    sky = scene(AYOExozodi(3.0, inner_radius_AU=inner_radius_AU))
+    lattice = lattice_of(count=count)
     flux = lattice_flux(sky, RULE, 0.0, lattice, Pointing(17.0))
-    # The room is 17 points wide, 34 cells of the lattice.
-    fine = PixelGrid.regular((136, 136), 2 * lattice.room_arcsec / 136, "arcsec")
+    # The room is 17 points wide, 34 cells of the lattice, or 33 and 66.
+    n = 4 * (count + 2)
+    fine = PixelGrid.regular((n, n), 2 * lattice.room_arcsec / n, "arcsec")
     wide = cells_of(sky, fine.padded(1), Pointing(17.0))
     here = wide[:, 1:-1, 1:-1]
     beside = wide[:, 1:-1, 2:] + wide[:, 1:-1, :-2] + wide[:, 2:, 1:-1]
