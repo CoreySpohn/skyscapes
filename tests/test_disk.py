@@ -473,7 +473,8 @@ def test_system_point_radiance_matches_grid(kind):
     """Fails if a disk point uses a different sky frame or wavelength sampling.
 
     Two rotations, a spectral cubic, bilinear sampling or a density and
-    phase evaluation, a positive LOS sum and flux conversion allow 48
+    phase evaluation at depths laid by a logarithm and an exponential, a
+    positive LOS sum and flux conversion allow 96
     rounded operations. The rotated target lies between native pixels.
     """
     from skyscapes.disk import CompositeDisk
@@ -525,7 +526,7 @@ def test_system_point_radiance_matches_grid(kind):
     actual = eqx.filter_jit(scene.photon_radiance_at)(
         query, jnp.asarray(0.0), east, north
     )
-    np.testing.assert_allclose(actual, expected, rtol=48 * eps(actual), atol=0)
+    np.testing.assert_allclose(actual, expected, rtol=96 * eps(actual), atol=0)
     if kind == "cube":
         # The input is affine in wavelength, so interpax reproduces linear
         # interpolation. Resample the independent native radiance as before.
