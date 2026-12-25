@@ -383,6 +383,26 @@ class Scene(eqx.Module):
         """Total number of planets across all composed ``Planet`` modules."""
         return sum(p.n_planets for p in self.planets)
 
+    def only_planet(self, planet: int):
+        """Return the planets' module and the orbits, with what is one planet's alone.
+
+        Args:
+            planet: Its place among the planets of the scene, a fixed number.
+
+        Returns:
+            The module that holds it and the orbits, in which each value that goes by
+            planet is that of this one.
+        """
+        within = [(group, k) for group in self.planets for k in range(group.n_planets)]
+        group, k = within[planet]
+
+        def own(path, x):
+            return x[k] if _system_batch._per_planet(path, x, group.n_planets) else x
+
+        row = self.body_index[planet]
+        orbit = jax.tree.map(lambda x: x[row], self.dynamics.orbits)
+        return jax.tree_util.tree_map_with_path(own, group), orbit
+
     @property
     def requires_observer(self) -> bool:
         """Whether something behind the star shifts with the place of the telescope."""
