@@ -168,7 +168,9 @@ def build_exojax_emission_engines(
         pressure_top_bar: Pressure at the top of the model [bar].
         surface_pressure_bar: Surface pressure, the bottom of the model [bar].
         temperature_range_K: Range over which line opacities are tabulated;
-            must bracket the T-P profile.
+            must bracket the T-P profile. With 150 to 350 K, lines of H2O and O3 near
+            9.5 um are within 1 percent inside of it, and up to 17 percent too strong
+            at 100 K and 7 percent at 600 K.
         databases_dir: HITRAN line-list cache (never downloaded here unless
             the cache is empty).
         crit: Line-strength cutoff passed to ``MdbHitran``.
