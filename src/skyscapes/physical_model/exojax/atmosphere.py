@@ -15,7 +15,7 @@ import jax
 import jax.numpy as jnp
 from hwoutils import constants as const
 from hwoutils.constants import G_si, Mearth2kg, Msun2kg, Rearth2m
-from hwoutils.leaves import HostGrid, as_float_leaf, optional
+from hwoutils.leaves import HostGrid, as_float_leaf, optional, require_increasing
 from jaxtyping import Array
 from optixstuff.spectral import Knots
 
@@ -216,7 +216,8 @@ class AbstractExoJaxModel(AbstractPhysicalModel):
     _knot_method: ClassVar[str] = "linear-in-wavenumber"
 
     def __check_init__(self):
-        """Refuse an atmosphere that the engines cannot read."""
+        """Refuse an atmosphere that the engines cannot read, and a falling grid."""
+        require_increasing("nu_grid", self.nu_grid.values)
         if self.atmosphere is not None:
             self._check_atmosphere(self.atmosphere)
 
