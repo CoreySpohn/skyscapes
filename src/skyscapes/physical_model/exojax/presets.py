@@ -38,7 +38,7 @@ Example::
 
 from __future__ import annotations
 
-from math import exp, log, log10, pi, sqrt
+from math import erfc, exp, log, log10, pi, sqrt
 
 import jax.numpy as jnp
 from hwoutils.leaves import require_range
@@ -196,7 +196,11 @@ _O3_PEAK_SIGMA_DECADES = 0.5
 # Mean over a column down to 1 bar of a Gaussian in log pressure with a peak of one.
 _ln_width = log(10.0) * _O3_PEAK_SIGMA_DECADES
 _O3_MEAN_OVER_PEAK = (
-    _O3_PEAK_PRESSURE_BAR * _ln_width * sqrt(2 * pi) * exp(_ln_width**2 / 2)
+    _O3_PEAK_PRESSURE_BAR
+    * _ln_width
+    * sqrt(pi / 2)
+    * exp(_ln_width**2 / 2)
+    * erfc((log(_O3_PEAK_PRESSURE_BAR) + _ln_width**2) / (_ln_width * sqrt(2)))
 )
 
 
