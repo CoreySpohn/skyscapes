@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import arcsec2rad
-from hwoutils.leaves import as_float_leaf, is_traced
+from hwoutils.leaves import as_float_leaf, is_traced, require_range
 from hwoutils.quadrature import gauss_legendre_rule
 from jaxtyping import Array
 
@@ -30,7 +30,12 @@ def _in_slots(spectra, capacity, columns, pads=None):
         raise ValueError(f"capacity {size} is below the {n} sources given")
     fields = {"valid": jnp.arange(size) < n}
     for name, values in columns.items():
-        given = jnp.broadcast_to(jnp.asarray(0.0 if values is None else values), (n,))
+        given = jnp.asarray(0.0 if values is None else values)
+        if given.shape not in ((), (n,)):
+            raise ValueError(
+                f"{name} needs one number for each of {n} spectra, or one for all, got "
+                f"shape {given.shape}"
+            )
         fields[name] = jnp.full(size, (pads or {}).get(name, 0.0)).at[:n].set(given)
     padded = spectra + (spectra[0],) * (size - n)
     fields["spectrum"] = jax.tree.map(
@@ -58,6 +63,7 @@ def _check_stack(owner, names, valid, spectrum, builder):
             raise ValueError(
                 f"{name} must have shape {shape}, got {jnp.shape(getattr(owner, name))}"
             )
+        require_range(name, getattr(owner, name))
     if jnp.shape(spectrum.flux_scale) != shape:
         raise ValueError(
             f"spectrum.flux_scale must have shape {shape}: stack the spectra "

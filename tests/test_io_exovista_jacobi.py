@@ -95,6 +95,7 @@ def jacobi_file(tmp_path_factory):
         "MASS": _STAR_MSUN,
         "DIST": DIST_PC,
         "RSTAR": 2.0,
+        "LSTAR": 1.0,
         "ANGDIAM": 1.86,
         "SPECUNIT": "Jy",
         "I": 30.0,

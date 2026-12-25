@@ -127,6 +127,7 @@ def _write_fits(path, m_planet_earth):
             "MASS": 1.0,
             "DIST": DIST_PC,
             "RSTAR": 1.0,
+            "LSTAR": 1.0,
             "ANGDIAM": 0.93,
             "SPECUNIT": "Jy",
             "I": 54.0,

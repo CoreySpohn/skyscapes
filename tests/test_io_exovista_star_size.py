@@ -35,7 +35,8 @@ def _write_scene(path, star_header):
     star = np.zeros((1, 19))
     star[:, 16:] = 1.0
     star_hdu = fits.ImageHDU(star)
-    for key, value in {"MASS": 1.0, "SPECUNIT": "Jy", **star_header}.items():
+    known = {"MASS": 1.0, "LSTAR": 1.0, "I": 60.0, "PA": 0.0, "SPECUNIT": "Jy"}
+    for key, value in {**known, **star_header}.items():
         star_hdu.header[key] = value
     planet = np.zeros((1, 19))
     planet[:, 9] = 1.0

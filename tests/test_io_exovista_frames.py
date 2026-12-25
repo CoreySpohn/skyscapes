@@ -64,6 +64,7 @@ def known_orbit_file(tmp_path, request):
                     "MASS": 1.0,
                     "DIST": 10.0,
                     "RSTAR": 1.0,
+                    "LSTAR": 1.0,
                     "ANGDIAM": 0.93,
                     "SPECUNIT": "Jy",
                     "I": 54.0,

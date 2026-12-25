@@ -83,6 +83,20 @@ def _finite_header_number(header, key):
     return float(value)
 
 
+def _need(header, key, what) -> float:
+    """Return a number that ExoVista always writes, and refuse a file without it.
+
+    For a value that it does not know ExoVista writes the text ``NaN``.
+    """
+    value = _finite_header_number(header, key)
+    if value is None:
+        raise ValueError(
+            f"The ExoVista header of {what} needs a finite number {key}, got "
+            f"{header.get(key)!r}."
+        )
+    return value
+
+
 def _phoenix_surface_to_observer_jy(stored, wavelengths_um, header) -> np.ndarray:
     """Convert a v2.5/v2.6 stellar spectrum to observer flux density in Jy.
 
@@ -199,12 +213,18 @@ def _star_extension(hdul: fits.HDUList) -> int:
 
 
 def _body_extensions(hdul: fits.HDUList, star_ext: int) -> list[int]:
-    """Identify planets after the stellar extension by their physical headers."""
-    return [
-        i
-        for i in range(star_ext + 1, len(hdul))
-        if all(key in hdul[i].header for key in ("A", "E", "M", "R"))
-    ]
+    """Identify planets after the stellar extension by their physical headers.
+
+    An extension with some of their keys is a planet that lacks the others, and is
+    refused. Without that it would be missing in the sky.
+    """
+    keys, planets = ("A", "E", "M", "R"), []
+    for i in range(star_ext + 1, len(hdul)):
+        if any(key in hdul[i].header for key in keys):
+            for key in keys:
+                _need(hdul[i].header, key, f"the planet in extension {i}")
+            planets.append(i)
+    return planets
 
 
 def _load_spots(hdul: fits.HDUList, star_ext: int, times_d) -> StarSpots | None:
@@ -276,7 +296,7 @@ def _load_star(hdul: fits.HDUList, fits_ext: int = 4) -> Star:
     flux_density_jy = jnp.asarray(np.asarray(spectra).T.astype(np.float32))
 
     fixed_diameter_arcsec = _angular_diameter_arcsec(obj_header)
-    luminosity_Lsun = obj_header.get("LSTAR", 1.0)
+    luminosity_Lsun = _need(obj_header, "LSTAR", "the star")
 
     return Star(
         fixed_diameter_arcsec=fixed_diameter_arcsec,
@@ -474,11 +494,12 @@ def _earth_like_planet_indices_from_hdul(hdul: fits.HDUList) -> list[int]:
     """Earth-filter logic operating on an already-open HDUList."""
     star_ext = _star_extension(hdul)
     planet_extensions = _body_extensions(hdul, star_ext)
-    star_luminosity_Lsun = hdul[star_ext].header.get("LSTAR", 1.0)
+    star_luminosity_Lsun = _need(hdul[star_ext].header, "LSTAR", "the star")
 
     headers = [hdul[ext].header for ext in planet_extensions]
-    a_AU = np.array([h.get("A", 1.0) for h in headers], dtype=float)
-    radius_Rearth = np.array([h.get("R", 1.0) for h in headers], dtype=float)
+    a_AU, radius_Rearth = (
+        np.array([h[key] for h in headers], dtype=float) for key in ("A", "R")
+    )
     mask = _earth_like(a_AU, radius_Rearth, star_luminosity_Lsun, xp=np)
     return [int(i) for i in np.flatnonzero(mask)]
 
@@ -580,7 +601,9 @@ def from_exovista(
     Raises:
         ValueError: The FITS layout or spot records
             are invalid, the stellar header lacks a finite ``RSTAR >= 0`` or
-            a finite positive ``DIST``, a planet selection or spectra mode is
+            a finite positive ``DIST``, a header lacks the number of another value
+            that is read (``MASS``, ``LSTAR``, ``I`` and ``PA`` of the star, ``A``,
+            ``E``, ``M`` and ``R`` of a planet), a planet selection or spectra mode is
             invalid, or a selected planet and the star have different first epochs.
     """
     disk_ext = 2
@@ -613,7 +636,7 @@ def from_exovista(
         wavelengths_nm = np.asarray(wavelengths_um, dtype=np.float64) * um2nm
         star_header = hdul[star_ext].header
         midplane_inc_deg, midplane_position_angle_deg = _midplane_to_east_north(
-            float(star_header.get("I", 0.0)), float(star_header.get("PA", 0.0))
+            *(_need(star_header, key, "the star") for key in ("I", "PA"))
         )
 
         first_row = hdul[star_ext].data[0]
@@ -630,8 +653,8 @@ def from_exovista(
             epoch = first_epoch
         first_d = first_epoch.days_between(epoch)
         star = _load_star(hdul, fits_ext=star_ext)
-        star_mass_Msun = float(star_header["MASS"])
-        dist_pc = float(star_header["DIST"])
+        star_mass_Msun = _need(star_header, "MASS", "the star")
+        dist_pc = _need(star_header, "DIST", "the star")
         loaded = tuple(
             _load_single_planet(
                 hdul,

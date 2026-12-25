@@ -30,10 +30,10 @@ from jaxtyping import Array
 
 
 def check_log_shares(model: eqx.Module, *names: str) -> None:
-    """Refuse the log of a share above one, where the share itself was given."""
+    """Refuse NaN and the log of a share above one, as of a share given itself."""
     for name in names:
         value = getattr(model, name)
-        if is_concrete(value) and np.any(np.asarray(value) > 0):
+        if is_concrete(value) and not np.all(np.asarray(value) <= 0):
             raise ValueError(
                 f"{name} is the base-10 logarithm of a share, at most 0, got {value}"
             )

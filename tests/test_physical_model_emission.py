@@ -194,8 +194,9 @@ def test_a_share_is_not_its_logarithm():
     """Fails if an albedo or a mixing ratio given itself makes a share above one."""
     for build in (FlatSurface, ConstantMmr):
         assert build(jnp.array([-jnp.inf, 0.0]))
-        with pytest.raises(ValueError, match="base-10 logarithm"):
-            build(jnp.array([0.3]))
+        for value in (0.3, jnp.nan):
+            with pytest.raises(ValueError, match="base-10 logarithm"):
+                build(jnp.array([value]))
 
 
 def test_earth_twin_profile_spans_216_to_286_kelvin(engines):
