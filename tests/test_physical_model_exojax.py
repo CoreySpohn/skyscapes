@@ -47,6 +47,7 @@ from skyscapes.physical_model.exojax.components import (
     ConstantMmr,
     FlatSurface,
     GrayCloud,
+    MieCloud,
     MolecularSpecies,
     PowerLawTPProfile,
     PrecomputedAbsorption,
@@ -702,10 +703,19 @@ def test_clouds_change_the_spectrum():
     the albedo's share of it scatters.
     """
     K = 1
-    deck = GrayCloud(jnp.array([-1.0]), jnp.array([0.3]), ssa=0.6)
-    layers = deck.compute(0, jnp.logspace(-5.0, 0.0, 20), 1)
+    place = jnp.array([-1.0]), jnp.array([0.3])
+    pressure = jnp.logspace(-5.0, 0.0, 20)
+    layers = GrayCloud(*place, ssa=0.6).compute(0, pressure, 1)
     np.testing.assert_allclose(layers.dtau_total.sum(), 10**0.3, rtol=1e-12)
     np.testing.assert_allclose(layers.dtau_scatter.sum(), 0.6 * 10**0.3, rtol=1e-12)
+    # A cloud of drops is at each wavenumber the gray cloud of its two numbers there.
+    numbers = [0.2, 0.6, 1.0], [0.1, 0.5, 0.9]
+    drops = MieCloud(*place, *numbers).compute(0, pressure, 3)
+    for i, (ssa, g) in enumerate(zip(*numbers, strict=True)):
+        gray = GrayCloud(*place, ssa=ssa, g=g).compute(0, pressure, 1)
+        scattered = drops.dtau_scatter[:, i], gray.dtau_scatter[:, 0]
+        np.testing.assert_allclose(*scattered, rtol=1e-12)
+        np.testing.assert_allclose(drops.moments[:, i], gray.moments, rtol=1e-12)
     model_no_cloud = make_physical_model(K=K)  # cloud tau effectively zero
     model_with_cloud = eqx.tree_at(
         lambda m: (
