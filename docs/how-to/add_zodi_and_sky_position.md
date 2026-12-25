@@ -44,7 +44,8 @@ These five keywords of `Scene.from_classical` place the system on the sky and in
 - `ra_deg`, `dec_deg`: the host's right ascension and declination in ICRS degrees.
 - `pm_east_mas_per_yr`, `pm_north_mas_per_yr`: the host's proper motion in
   milliarcseconds per year. Pass zeros for a host with no proper motion.
-- `epoch`: the date from which the scene counts its days, as a Julian date.
+- `epoch`: the date from which the scene counts its days, an `Epoch` made from a Julian
+  date.
 
 Pass `local_zodi=LeinertZodi()` in the same call.
 

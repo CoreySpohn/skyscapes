@@ -5,8 +5,8 @@ along each line of sight: a surface density, a unit-integral vertical law, a
 relative spectrum and a phase function anchored at 90 degrees, under a typed
 amplitude. Units: Phi is dimensionless with ``Phi(90 deg) = 1`` and ``s`` is one
 at its reference wavelength, so ``level Sigma s`` is the differential
-scattering optical depth at 90 degrees per steradian [sr^-1] (Sigma in the
-AU^-2 units of the unit profile, Z in AU^-1). The 1 / (4 pi) that a
+scattering optical depth at 90 degrees per steradian [sr^-1]: the level carries
+the sr^-1, Sigma is dimensionless and Z is in AU^-1. The 1 / (4 pi) that a
 sphere-normalized phase carries sits in the level: a conversion to dust mass
 must not drop it.
 
@@ -89,7 +89,7 @@ class ParametricDisk(AbstractDisk):
     behind the profile id ``"parametric-disk"``: Phi is dimensionless with
     ``Phi(90 deg) = 1`` (the sr^-1 a sphere-normalized phase carries is in the
     level, so a dust-mass conversion must keep its 4 pi), ``s`` is one at its
-    reference wavelength, Sigma is in the AU^-2 units of the unit profile and
+    reference wavelength, Sigma is dimensionless and
     Z carries AU^-1. A ``DensityDust`` level is that multiplier directly. A
     ``SurfaceBrightnessDust`` level is calibrated on the face-on azimuthal mean
     of the disk at the reference radius (eight azimuths, exact for azimuthal

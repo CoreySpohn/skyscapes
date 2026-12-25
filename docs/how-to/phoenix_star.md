@@ -9,7 +9,7 @@ absorption of M dwarfs makes a blackbody wrong in shape as well as amplitude.
 
 ## Grid and cache
 
-Each Teff node, 2000 K to 12000 K, is one 11.5 MB file holding every
+Each Teff node, 2000 K to 12000 K, is one file of 9 to 12 MB holding every
 tabulated `logg`. All 76 nodes are registered with their SHA-256 hashes in
 {mod}`skyscapes.datasets`. A node is downloaded from archive.stsci.edu the
 first time a model needs it, checked against its hash, and cached in the
@@ -30,7 +30,7 @@ normalization as `BlackbodyStar`. Only solar metallicity is registered, so
 `mh` must be 0.
 
 ```python notest
-# downloads two 11.5 MB files from archive.stsci.edu on first use
+# downloads two files of 12 MB from archive.stsci.edu on first use
 import jax.numpy as jnp
 from hwoutils.constants import Rsun2m
 
@@ -65,8 +65,8 @@ caller.
 
 Between nodes the loader interpolates log flux linearly in Teff and in `logg`,
 and a parameter that sits on a node returns that node unchanged. Linear
-interpolation in flux itself would lift the midpoint of a temperature step by a few
-percent in the ultraviolet and far less in the infrared, because the
+interpolation in flux itself would lift the midpoint between 3500 and 3600 K by 7
+percent at 200 nm and 0.1 percent at 1000 nm, because the
 ultraviolet flux changes exponentially with temperature. A `logg` outside the
 range tabulated for the node file (the range is narrower for hot and for cool
 nodes) raises `ValueError`.

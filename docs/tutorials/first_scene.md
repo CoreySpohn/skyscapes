@@ -106,10 +106,10 @@ rule needs two geometric inputs, the planet's distance from the star and the pha
 angle $\beta$. The phase angle is defined and drawn on the
 [orbix conventions page](https://orbix.readthedocs.io/en/latest/explanation/conventions.html).
 
-Start with one instance. At full phase, when the planet is behind the star and fully
-lit, a Lambert sphere reflects a fraction $A_g$ of the starlight that falls on it, and
-the planet intercepts a fraction $(R/a)^2$ of the star's light, so the contrast is
-$A_g (R/a)^2$. For an Earth-like planet at 1 AU:
+Start with one instance. Full phase is when the planet is behind the star and fully
+lit. A flat white disk of the planet's size would then be $(R/a)^2$ times as bright as
+the star, and the geometric albedo $A_g$ is the planet's brightness over that of this
+disk. So the contrast is $A_g (R/a)^2$. For an Earth-like planet at 1 AU:
 
 ```{code-cell} ipython3
 full_phase = 0.3 * (Rearth2m / AU2m) ** 2
@@ -124,9 +124,9 @@ C(\beta) = A_g \left(\frac{R}{a}\right)^2 \Phi(\beta),
 \Phi(\beta) = \frac{\sin\beta + (\pi - \beta)\cos\beta}{\pi},
 $$
 
-where $\Phi$ is the Lambert phase function, one at $\beta = 0$ and zero at 180 degrees.
-It multiplies the full-phase contrast by the fraction of the lit face the observer
-sees. Now ask the library for the whole curve, for two albedos. A physical model's
+where $\Phi$ is the Lambert phase function, one at $\beta = 0$ and zero at 180 degrees:
+the brightness at a phase angle over that at full phase. Now ask the library for the
+whole curve, for two albedos. A physical model's
 `contrast` method is the phase-only question: a phase angle, a distance and a
 wavelength in, a contrast out. The scene asks the time-aware `contrast_at_time`, which
 the [physical models](../explanation/physical_models.md) page covers.

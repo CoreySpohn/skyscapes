@@ -271,7 +271,7 @@ class OrbitLaw(AbstractOrbitLaw):
 
     Attributes:
         eccentricity: Scalar law on the eccentricity, supported on ``[0, 1)``. A wider
-            one is not refused, and draws orbits that are not closed: 4.6 percent of
+            one is not refused, and draws orbits that are not closed: 4.4 percent of
             them for ``priorities.Rayleigh(0.4)``. ``rayleigh_eccentricity`` cuts it.
         a_AU: Scalar law on the semi-major axis in AU, or ``None``.
         period_d: Scalar law on the period in days, or ``None``.

@@ -56,7 +56,7 @@ class DiskFrameSample(eqx.Module):
 
     Every array has shape ``(n_nodes,) + sky_shape``: the node axis first, then
     the broadcast sky axes of the query offsets. The frame is centred on the
-    disk, which phase A places on the star.
+    star.
 
     Attributes:
         x_AU: In-plane coordinate along the line of nodes [AU], positive along

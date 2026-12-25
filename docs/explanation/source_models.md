@@ -450,12 +450,13 @@ calibration](disk_calibration.md).
 `scene.disk` is the scene's only exozodi, and an analytic exozodi is a disk too.
 `AYOExozodi(level_zodis=3.0)` is the analytic exozodi of AYO (Altruistic Yield Optimization),
 an exoplanet yield code. Its level is in zodis, multiples of the Solar System's
-zodiacal dust. Its radiance scales with the host star's flux at 10 pc and follows the star's colour, as in AYO, and
-otherwise depends only on the projected physical separation from the star. It ignores the midplane angles
-and diverges at zero separation.
+zodiacal dust. Its radiance scales with the host star's flux at 10 pc and follows the star's colour, and
+otherwise depends only on the projected physical separation from the star. It ignores the midplane angles.
+It rises as the inverse square of the separation down to the limb of the star, or to
+`inner_radius_AU`, and is zero inside.
 
 The exozodi's radiance along a line through the star, for two levels, shows its
-dependence on separation and its divergence toward zero.
+dependence on separation.
 
 ```{code-cell} ipython3
 from skyscapes.disk import AYOExozodi
@@ -548,9 +549,9 @@ passed as `local_zodi=` to `Scene.from_classical`.
 flattened scene order. It sorts the Jacobi chain (each planet placed relative to the barycentre of the star and the planets inside it) by `a_AU` on the host by default;
 supply an explicit `order` permutation when building from traced elements. The scene
 keeps the original planet order for observables. `epoch_d`, `time_d` and stored
-`times_d` are days from the scene epoch, and the read-only `system.epoch` returns
+`times_d` are days from the scene epoch, and the read-only `scene.epoch` returns
 `dynamics.frame.epoch`. Convert absolute dates once on the host with
-`time_d = system.epoch.days(jd=absolute_dates)`; pass only offsets to JAX.
+`time_d = scene.epoch.days(jd=absolute_dates)`; pass only offsets to JAX.
 
 `Scene.planet_flux_densities` delegates to each physical model's photon-flux method,
 supplying geometry and observer distance. `SumPhysicalModel` combines reflected and
@@ -586,8 +587,8 @@ The quantity is the flux density in Jy for `Star`, the contrast for a planet and
 the photon radiance for the local zodi. A star turns a mean in Jy into photons at
 the middle of its bin, so the curve it holds has that mean over wavelength in Jy.
 For a spectrum that goes as `wavelength**n` this differs in photons by about
-`n (width / wavelength)**2 / 12`: 2e-5 for `n = 4` at a resolving power of 140,
-and 10 percent for one bin from 500 to 1000 nm.
+`(n - 1) (width / wavelength)**2 / 12`. For `n = 4` that is 1.3e-5 at a resolving
+power of 140, and 9 percent for one bin from 500 to 1000 nm.
 
 Three bins of one width that hold 1, 0.4 and 1 show the difference. A channel on
 the middle bin reads 0.4. The same three numbers taken as points at the middles
