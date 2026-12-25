@@ -51,13 +51,17 @@ def test_the_brightness_is_that_of_the_light_on_a_lattice(size):
 
 
 def test_an_even_sky_fills_the_room_and_no_more():
-    """Fails if the even sky ends elsewhere than the light of a disk does."""
-    lattice = lattice_of(48, turn=0.3)
+    """Fails if the even sky ends elsewhere than the light of a disk does.
+
+    Its end has waves finer than the cutoff. They ring on the 26 points next to it, and
+    no optic passes them.
+    """
+    lattice = lattice_of(64, turn=0.3)
     light = np.asarray(even_flux(lattice))
     area = (2 * lattice.room_arcsec * arcsec2rad) ** 2
     np.testing.assert_allclose(light.sum(), area, rtol=lattice.error)
     each = lattice.grid.pixel_area * arcsec2rad**2
-    np.testing.assert_allclose(light[22:26, 22:26], each, rtol=2e-3)
+    np.testing.assert_allclose(light[30:34, 30:34], each, rtol=1e-5)
 
 
 def test_a_scene_without_dust_or_galaxies_is_dark():
