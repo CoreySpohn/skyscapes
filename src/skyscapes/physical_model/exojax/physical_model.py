@@ -351,7 +351,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
     ``"column"`` computes one column in light that comes evenly from all sides
     (ExoJAX's two-stream solver), and multiplies the share that comes back by
     2/3, Lambert's phase function and ``(Rp/a)^2``. A planet then has the same
-    colors and band depths at every phase. It is a thousand times faster, for
+    colors and band depths at every phase. It is thousands of times faster, for
     searches and first fits. For an Earth under a water cloud over half the
     planet (ground albedo 0.15; synthetic absorption), ``"column"`` over the
     solve with angles is:

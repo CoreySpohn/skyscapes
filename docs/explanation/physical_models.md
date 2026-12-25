@@ -542,7 +542,7 @@ every phase:
 | Depth of oxygen in 5.4 nm (0.700) | 0.657 | 0.675 | 0.689 | 0.706 | 0.728 | 0.756 | 0.794 |
 | Depth of water at 940 nm (0.534) | 0.622 | 0.601 | 0.578 | 0.545 | 0.501 | 0.447 | 0.389 |
 
-Use `"column"` for searches and first fits, where it is about a thousand times
+Use `"column"` for searches and first fits, where it is thousands of times
 faster, and a number where colors, band depths or two phases of one planet
 matter. `directions=6` differs from 16 directions by at most 1.3 percent for
 that Earth at phases 30 to 135 degrees; 8 by 0.2 percent. The solve needs
