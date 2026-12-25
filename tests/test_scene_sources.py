@@ -694,6 +694,9 @@ def test_sources_are_one_program_with_table_gradients(rule):
         np.testing.assert_allclose(picked, (plus - minus) / (2 * step), rtol=1e-6)
     fd = (rate(scene, time + 0.5) - rate(scene, time - 0.5)) / 1.0
     np.testing.assert_allclose(jax.grad(rate, argnums=1)(scene, time), fd, rtol=1e-6)
+    # The table says nothing about the day after its last one.
+    after = star.node_flux_density(rule, resolution, [20.0, 21.0], dist_pc=10.0)
+    np.testing.assert_array_equal(np.isnan(after).all((0, 1)), [False, True])
 
     single = _scene(base, (_table_planet(ALBEDO_NM, ALBEDO * 1e-9),))
     pair = stack_scenes([single, eqx.tree_at(lambda s: s.star.flux_scale, single, 2.0)])
@@ -905,6 +908,9 @@ def test_a_composite_derives_its_knots_from_its_components():
     )
     combined = SumPhysicalModel((other, second))
     np.testing.assert_array_equal(combined.knots.nm, [500.0, 600.0, 610.0, 660.0])
+    # A smooth part between knots needs the points of a cubic.
+    smooth = SumPhysicalModel((other, LambertianPhysicalModel(jnp.array([0.3]))))
+    assert (combined.spectral_degree, smooth.spectral_degree) == (1, 3)
     with pytest.raises(ValueError, match="leaves the table"):
         _scene(FlatStar(1.0), (combined,)).resolution(
             Quadrature.build([Band(650.0, 700.0)])

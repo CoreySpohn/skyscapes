@@ -153,12 +153,16 @@ def test_the_waves_are_the_turning_of_a_spot():
         slope = -np.sin(tilt) * np.cos(latitude) * np.sin(angle)
         slope = slope * 2 * np.pi / (ROTATION_D * 86400)
         light = np.maximum(cosine, 0) * (0.8 - 0.9 * (1 - cosine))
-        velocity = light * RADIUS_M * slope + 3000 * np.maximum(cosine, 0) ** 2
+        turning = light * RADIUS_M * slope
         mine = slice(11 * belt, 11 * (belt + 1))
         waves = TILTED.light(dates)[:, mine] @ strengths
         np.testing.assert_allclose(waves, light, atol=0.05 * np.abs(light).max())
-        waves = TILTED.velocity_m_per_s(dates, RADIUS_M)[:, mine] @ strengths
-        np.testing.assert_allclose(waves, velocity, atol=0.1 * np.abs(velocity).max())
+        for rising in (3000.0, 0.0):
+            law = replace(TILTED, convection_m_per_s=rising)
+            velocity = turning + rising * np.maximum(cosine, 0) ** 2
+            waves = law.velocity_m_per_s(dates, RADIUS_M)[:, mine] @ strengths
+            atol = 0.1 * np.abs(velocity).max()
+            np.testing.assert_allclose(waves, velocity, atol=atol)
 
 
 def test_the_law_has_a_slope_where_a_spot_starts_to_be_always_seen():
@@ -212,3 +216,5 @@ def test_a_star_has_its_spots_and_its_radius():
         Star(times_d=[0.0, 1.0], flux_density_jy=jnp.ones((2, 2)), **table)
     with pytest.raises(ValueError, match="rotation_d of a law"):
         SpotLaw(1e-3, 0.0, 40.0, darkness=1.0, convection_m_per_s=0.0)
+    with pytest.raises(ValueError, match="latitude_deg of a law"):
+        replace(TILTED, latitude_deg=(15.0, 200.0))

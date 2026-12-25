@@ -188,6 +188,11 @@ def test_ayo_exozodi_projected_separation_law():
     np.testing.assert_allclose(
         jax.jit(jax.vmap(read))(distances, separations), expected, rtol=rtol, atol=0
     )
+    # A hole of 0.5 mas around a star of 1 mas: the star itself is the edge.
+    star, places = FlatStar(1e9, 0.002), jnp.array([0.0008, 0.0012])
+    hole = AYOExozodi(3.0, inner_radius_AU=0.005)
+    inside, outside = _read(hole, star, 550.0, places, 0.0, 10.0)
+    assert inside == 0 and outside == _read(disk, star, 550.0, places[1], 0.0, 10.0)
 
 
 def test_ayo_exozodi_disk_on_a_grid_and_in_a_scene():

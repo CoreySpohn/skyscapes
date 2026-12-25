@@ -124,6 +124,8 @@ def test_window():
             ends = positions[:, [0, -1]].T
             error = abs(result.ends_arcsec[1] - ends).max()
             assert error < 3e-5 * AXIS / 10
+    with pytest.raises(RuntimeError, match="Reversed"):
+        sources(sky, RULE, 1.0, 0.0)
 
 
 @vv.case("planet-phase", "code-verification")

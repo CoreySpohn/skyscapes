@@ -22,7 +22,7 @@ import pytest
 from hwoutils.constants import G, Mearth2kg, Msun2kg
 from hwoutils.numerics import eps
 from hwoutils.testing import ulps
-from optixstuff.grids import PixelGrid, SkyOrientation
+from optixstuff.grids import Image, Measure, PixelGrid, SkyOrientation
 from zodi import DensityDust
 
 import skyscapes.viz as viz
@@ -378,6 +378,24 @@ def test_disk_image_pixels_land_at_their_sky_coordinates():
     spot = result.ax.transData.transform((x, y))
     assert spot[0] < center[0], "positive RA offset must be drawn to the left"
     assert spot[1] > center[1]
+
+
+def test_a_rolled_picture_keeps_its_places():
+    """Fails if a picture off the middle of its grid is moved when it is turned."""
+    middle = PixelGrid.regular((41, 41), 0.1, "arcsec")
+    grid = replace(middle, center_y=12.0, orientation=SkyOrientation(30.0))
+    east, north = grid.orientation.detector_to_sky(*grid.coordinates())
+    blob = jnp.exp(-((east - 0.7) ** 2 + (north - 0.4) ** 2) / (2 * 0.2**2))
+    picture = Image(blob, grid, (), Measure.density("sr"), "ph s^-1 m^-2 nm^-1")
+    shown = viz.plot_disk_radiance(picture).artists["image"]
+    data = np.asarray(shown.get_array())
+    left, right, bottom, top = shown.get_extent()
+    row, column = np.unravel_index(np.argmax(data), data.shape)
+    place = (
+        left + (column + 0.5) * (right - left) / data.shape[1],
+        bottom + (row + 0.5) * (top - bottom) / data.shape[0],
+    )
+    np.testing.assert_allclose(place, (0.7, 0.4), atol=0.1)
 
 
 def test_disk_image_outline_matches_the_rendered_image():

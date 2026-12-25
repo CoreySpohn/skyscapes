@@ -47,12 +47,14 @@ def test_radiance_contract(kind):
     if kind is AYOZodi:
         model = kind()
         expected = fixed_v * zodi.color_correction(wave, 550.0, photon_units=True)
-        np.testing.assert_allclose(
-            model.photon_radiance(jnp.array(550.0), FRAME, TIME_D),
-            fixed_v,
-            rtol=3e-14,
-            atol=0,
-        )
+        for nm in (550.0, 800.0):
+            # The magnitude holds at the wavelength that it is stated for.
+            np.testing.assert_allclose(
+                kind(reference_wavelength_nm=nm).photon_radiance(nm, FRAME, TIME_D),
+                fixed_v * 550.0 / nm,
+                rtol=3e-14,
+                atol=0,
+            )
     elif kind is LeinertZodi:
         model = kind()
         latitude_deg, longitude_deg = _pointing()
@@ -178,8 +180,9 @@ def test_leinert_refuses_a_scene_without_a_date():
     undated = SkyFrame(10.0, ra_deg=100.0, dec_deg=-20.0)
     model = LeinertZodi()
     for read in (model.photon_radiance, eqx.filter_jit(model.photon_radiance)):
-        with pytest.raises(RuntimeError, match="no date"):
-            read(wave, undated, jnp.asarray(TIME_D))
+        for time_d in (TIME_D, [TIME_D, 2461000.5]):
+            with pytest.raises(RuntimeError, match="no date"):
+                read(wave[0], undated, jnp.asarray(time_d))
         dated = read(wave, FRAME, jnp.asarray(TIME_D))
         julian = read(wave, undated, jnp.asarray(2461000.5 + TIME_D))
         np.testing.assert_allclose(julian, dated, rtol=2e-3, atol=0)

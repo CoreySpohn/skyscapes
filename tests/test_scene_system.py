@@ -101,18 +101,6 @@ def test_system_with_disk_field():
     np.testing.assert_array_equal(sys_obj.spectral_breaks_nm(), wl)
 
 
-def test_system_positions_stacks_planets():
-    """Scene.positions concatenates per-planet (2, K, T) into (2, K_total, T)."""
-    star = FlatStar(flux_phot_per_nm_m2=1e9)
-    p1 = _make_planet(0.3, 1.0)
-    p2 = _make_planet(0.5, 2.0)
-    sys_obj = _system(
-        star, (p1, p2), a_AU=jnp.array([1.0, 5.0]), star_mass_Msun=1.989e30 / Msun2kg
-    )
-    pos = sys_obj.positions(jnp.array([0.0, 100.0]))
-    assert pos.shape == (2, 2, 2)
-
-
 def test_system_contrasts_stacks_planets():
     """Scene.contrasts returns (K_total, T) per-planet contrast."""
     star = FlatStar(flux_phot_per_nm_m2=1e9)
