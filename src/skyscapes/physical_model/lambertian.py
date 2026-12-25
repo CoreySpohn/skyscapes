@@ -213,15 +213,14 @@ class LambertianPhysicalModel(AbstractPhysicalModel):
     """Lambertian reflector.
 
     Attributes:
-        Ag: Geometric albedo, a share and not percent, shape ``(K,)``.
+        Ag: Geometric albedo, a share and not percent, shape ``(K,)``, or one number for
+            all planets.
     """
 
     Ag: Array = eqx.field(converter=as_float_leaf)
 
     def __check_init__(self):
-        """Require one albedo per planet, and one that a planet can have."""
-        if self.Ag.ndim == 0:
-            raise ValueError("Ag holds one albedo per planet: write [0.3] for one")
+        """Require an albedo that a planet can have."""
         # The brightest body known is Enceladus with 1.4. More is likely in percent.
         require_range("Ag, a share and not percent,", self.Ag, 0.0, _BRIGHTEST)
 
@@ -251,7 +250,7 @@ class LambertianPhysicalModel(AbstractPhysicalModel):
         return reflected_contrast(
             phase_angle_rad,
             star_planet_distance_AU,
-            self.Ag[:, None],
+            jnp.atleast_1d(self.Ag)[:, None],
             Rp_Rearth[:, None],
         )
 
