@@ -594,6 +594,10 @@ def test_unmarked_spectrum_consistent_with_its_vmag_converts_silently(scene_file
         wavelength_nm, scene.star._times_d, dist_pc=scene.dist_pc
     )
     np.testing.assert_allclose(got, expected, rtol=1e-5, atol=0)
+    # Two magnitudes are more than spots and models can be off by.
+    fits.setval(path, "VMAG", value=vmag + 2, ext=5)
+    with pytest.raises(ValueError, match="VMAG"):
+        from_exovista(path, load_disk=False)
 
 
 @pytest.mark.parametrize(

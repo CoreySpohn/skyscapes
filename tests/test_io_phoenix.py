@@ -23,6 +23,7 @@ from hwoutils.constants import c as c_si
 from hwoutils.testing import ulps
 from optixstuff.spectral import Band, Knots, Quadrature
 
+from skyscapes._tables import midpoint_edges, read_table
 from skyscapes.datasets import fetch_castelli_kurucz, fetch_phoenix
 from skyscapes.io import (
     castelli_kurucz_surface_flux,
@@ -83,6 +84,15 @@ def co_band_depth(teff_K, logg):
 
 def fixture_fetch(teff_K):
     return fixture_path(teff_K)
+
+
+def test_a_grid_of_a_model_is_the_middle_of_its_bins():
+    """Fails if an end bin is half as wide, or an edge belongs to the bin before."""
+    edges = midpoint_edges([500.0, 510.0, 530.0])
+    np.testing.assert_array_equal(edges, [495.0, 505.0, 520.0, 540.0])
+    values = jnp.array([1.0, 2.0, 3.0])
+    read = read_table("bins", jnp.asarray(edges), values, jnp.asarray(edges))
+    np.testing.assert_array_equal(read, [1.0, 2.0, 3.0, 3.0])
 
 
 def test_sigma_parity():
