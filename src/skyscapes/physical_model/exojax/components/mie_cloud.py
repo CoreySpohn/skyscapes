@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import equinox as eqx
 import jax.numpy as jnp
+from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 
 from .base import AbstractClouds, Contribution
@@ -52,10 +53,10 @@ class MieCloud(AbstractClouds):
             log10(pressure) [dex].
     """
 
-    log_pressure_bar: Array
-    log_opt_depth: Array
-    ssa_grid: Array
-    g_grid: Array
+    log_pressure_bar: Array = eqx.field(converter=as_float_leaf)
+    log_opt_depth: Array = eqx.field(converter=as_float_leaf)
+    ssa_grid: Array = eqx.field(converter=as_float_leaf)
+    g_grid: Array = eqx.field(converter=as_float_leaf)
     condensate: str = eqx.field(static=True, default="H2O")
     rg_um: float = eqx.field(static=True, default=10.0)
     sigmag: float = eqx.field(static=True, default=2.0)

@@ -120,10 +120,10 @@ class TroposphericMmr(AbstractMmrProfile):
             in log10-pressure, ``(K,)``. Smaller = sharper step.
     """
 
-    log_mmr_below: Array
-    log_mmr_above: Array
-    log_pressure_step_bar: Array
-    log_transition_width_decades: Array
+    log_mmr_below: Array = eqx.field(converter=as_float_leaf)
+    log_mmr_above: Array = eqx.field(converter=as_float_leaf)
+    log_pressure_step_bar: Array = eqx.field(converter=as_float_leaf)
+    log_transition_width_decades: Array = eqx.field(converter=as_float_leaf)
 
     def evaluate(self, pressure: Array) -> Array:
         """Sigmoid step in log-pressure.
