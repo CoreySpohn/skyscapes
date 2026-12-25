@@ -69,13 +69,16 @@ class AbstractSurfaceDensity(eqx.Module):
     ``x`` runs along the line of nodes and ``y`` perpendicular to it, positive
     toward the near half for inclinations below 90 degrees (the disk frame of
     the line-of-sight integrator). Sigma is zero at and beyond
-    ``outer_radius_AU`` and in a neighbourhood of the origin.
+    ``outer_radius_AU`` and at and inside ``inner_radius_AU``.
 
     Attributes:
+        inner_radius_AU: Radius inside which the density is zero [AU]; the
+            line-of-sight integrator puts no nodes there.
         outer_radius_AU: Radius beyond which the density is zero [AU]; the
             line-of-sight integrator covers the cylinder of this radius.
     """
 
+    inner_radius_AU: eqx.AbstractVar[Array | float]
     outer_radius_AU: eqx.AbstractVar[Array | float]
 
     @abstractmethod
@@ -144,6 +147,11 @@ class SplineRadialProfile(AbstractSurfaceDensity):
                 f"weights must have shape ({knots.size - 4},), "
                 f"four fewer than the {knots.size} breakpoints"
             )
+
+    @property
+    def inner_radius_AU(self) -> float:
+        """The inner breakpoint [AU]."""
+        return float(self.knots_AU.values[0])
 
     @property
     def outer_radius_AU(self) -> float:
@@ -416,6 +424,11 @@ class MajorAxisDipole(AbstractSurfaceDensity):
     profile: AbstractSurfaceDensity
 
     @property
+    def inner_radius_AU(self):
+        """The wrapped profile's inner radius [AU]."""
+        return self.profile.inner_radius_AU
+
+    @property
     def outer_radius_AU(self):
         """The wrapped profile's outer radius [AU]."""
         return self.profile.outer_radius_AU
@@ -459,6 +472,11 @@ class SumSurfaceDensity(AbstractSurfaceDensity):
         """Require at least one term."""
         if not self.terms:
             raise ValueError("SumSurfaceDensity needs at least one term")
+
+    @property
+    def inner_radius_AU(self):
+        """The smallest inner radius of the terms [AU]."""
+        return functools.reduce(jnp.minimum, (t.inner_radius_AU for t in self.terms))
 
     @property
     def outer_radius_AU(self):

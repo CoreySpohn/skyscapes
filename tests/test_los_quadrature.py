@@ -19,6 +19,7 @@ from skyscapes.disk import (
     AnchoredHenyeyGreensteinPhase,
     GaussianVerticalProfile,
     ParametricDisk,
+    PowerExponentialVerticalProfile,
     TwoPowerLawRadialProfile,
     from_augereau,
     from_exovista,
@@ -227,6 +228,55 @@ def _thick_disk(n_los_nodes: int) -> ParametricDisk:
         amplitude=_UNIT,
         n_los_nodes=n_los_nodes,
     )
+
+
+@pytest.mark.parametrize(
+    "vertical",
+    [
+        GaussianVerticalProfile(0.02, 1.0, 0.5),
+        PowerExponentialVerticalProfile(0.02, 1.0, 0.5, 1.0),
+    ],
+    ids=["gaussian", "exponential"],
+)
+@pytest.mark.parametrize("incl", [0.0, 60.0, 80.0, 85.0, 88.0, 90.0])
+def test_a_flat_ring_at_every_tilt(incl, vertical):
+    """Fails if the nodes miss a ring that is short beside the line of sight.
+
+    A ring at 0.5 AU, 0.02 AU high, in a disk that ends at 5 AU: seen at 80 degrees or
+    more its light lies on two short pieces of the way through the disk. The truth is
+    a sum over 16,000 even steps in depth, with its own geometry. Even nodes in depth,
+    64 of them, are wrong by up to 0.6 of the brightest point there.
+    """
+    radius, height, outer = 0.5, 0.02, 5.0
+    disk = ParametricDisk(
+        surface_density=TwoPowerLawRadialProfile(radius, 6.0, -2.0, 0.3, outer, 0.1),
+        vertical=vertical,
+        phase=AnchoredHenyeyGreensteinPhase(g=jnp.array([0.4])),
+        amplitude=_UNIT,
+        n_los_nodes=64,
+    )
+    cos_i, sin_i = np.cos(np.radians(incl)), np.sin(np.radians(incl))
+    x, across = np.meshgrid([0.0, 0.05, 0.2, 0.35, 0.9, 1.02], [0.02, 0.5, 0.75, 1.0])
+    x, across = radius * x.ravel(), (radius * cos_i + height) * across.ravel()
+
+    # From edge to edge of the disk, or through its layer where it is seen from above.
+    if incl > 45:
+        half, center = np.sqrt(outer**2 - x**2) / sin_i, -across * cos_i / sin_i
+    else:
+        half, center = np.full(x.shape, 1.0), across * sin_i / cos_i
+    steps = (np.arange(16000) + 0.5) / 8000 - 1
+    depth = jnp.asarray(center + half * steps[:, None])
+    y, z = across * cos_i + depth * sin_i, -across * sin_i + depth * cos_i
+    distance = jnp.sqrt(x**2 + y**2 + z**2)
+    light = disk.surface_density(x, y) * disk.vertical(z, jnp.hypot(x, y))
+    light = light * disk.phase(depth / distance, None, jnp.array(500.0)) / distance**2
+    truth = np.asarray(light.sum(0) * half / 8000)
+
+    image = disk._gray_integral(
+        jnp.array(500.0), -across, x, jnp.array(incl), jnp.array(0.0)
+    )
+    most = 5e-3 if incl else 1e-4
+    np.testing.assert_allclose(image, truth, rtol=0, atol=most * truth.max())
 
 
 def test_a_thick_disk_needs_more_than_31_line_of_sight_nodes():

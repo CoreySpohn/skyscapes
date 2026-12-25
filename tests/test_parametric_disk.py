@@ -106,7 +106,7 @@ LEGACY_EXOVISTA = dict(
 LEGACY_CASES = {
     "grater_i60": ("grater", 60.0, 96, 0.015, ("sma_AU", "alpha_out")),
     "grater_i90": ("grater", 90.0, 257, 0.015, ("sma_AU", "alpha_out")),
-    "exovista_i60": ("exovista", 60.0, 257, 0.3, ("g0", "eta")),
+    "exovista_i60": ("exovista", 60.0, 1025, 0.3, ("g0", "eta")),
 }
 LEGACY_POSITION_ANGLE_DEG = 60.0
 LEGACY_WAVELENGTH_NM = 550.0
@@ -465,13 +465,12 @@ def test_narrow_edge_on_ring_converges_at_the_documented_node_counts():
 
     An ExoVista-like ring (``dror = 0.05``, C0 slope breaks, outer radius
     3 AU) at 88.5 deg, read along the midplane from ansa to ansa and 0.03 AU
-    off it, against 1024 nodes. A single Gauss-Legendre rule spans the whole
-    chord, so its nodes must resolve the 0.1 AU ring on a chord of up to 6 AU:
-    convergence is algebraic, not spectral. Tolerance basis: spike, the
-    measured peak-relative errors with a margin of about 1.5: 0.67 at 32
-    nodes, 0.16 at 64, 0.077 at 128 and 7.1e-4 at 512 (the reference itself
-    is 2.2e-4 from 2048 nodes). ``ParametricDisk`` documents 512 nodes for
-    1e-3 on such a ring.
+    off it, against 1024 nodes. The nodes lie evenly in the logarithm of the
+    radius, and must resolve the 0.1 AU ring between 0.1 and 3 AU: convergence is
+    algebraic, because of the breaks. Tolerance basis: the measured
+    peak-relative errors with a margin of about 1.5: 0.029 at 32 nodes, 2.3e-3
+    at 64, 1.1e-3 at 128 and 7.5e-5 at 512 (the reference itself is 1e-5 from
+    4096 nodes). ``ParametricDisk`` documents 0.003 at 64 nodes for such a ring.
     """
     east = np.linspace(-1.3, 1.3, 53)
     east = np.concatenate([east, east])
@@ -485,7 +484,7 @@ def test_narrow_edge_on_ring_converges_at_the_documented_node_counts():
         / peak
         for n in (32, 64, 128, 512)
     }
-    bounds = {32: 1.0, 64: 0.25, 128: 0.12, 512: 1.1e-3}
+    bounds = {32: 0.045, 64: 3e-3, 128: 1.7e-3, 512: 1.2e-4}
     assert all(errors[n] <= bounds[n] for n in bounds), errors
     assert errors[32] > errors[64] > errors[128] > errors[512], errors
 
