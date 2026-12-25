@@ -41,7 +41,6 @@ def test_lambertian_phase_pi_is_dark():
 
     Exact-algebra basis: Phi(0)=1 and Phi(pi)=0. Float32 pi makes the sine
     slightly negative, so the public phase function must clip that endpoint.
-    The float64 contrast permits the sine's absolute roundoff at pi.
     """
     endpoints = lambert_phase(jnp.array([0.0, jnp.pi], dtype=jnp.float32))
     assert bool(jnp.all(endpoints == jnp.array([1.0, 0.0])))
@@ -52,7 +51,7 @@ def test_lambertian_phase_pi_is_dark():
         wavelength_nm=jnp.array([500.0]),
         Rp_Rearth=jnp.array([1.0]),
     )
-    assert jnp.allclose(contrast, 0.0, atol=1e-10)
+    assert contrast == 0.0
 
 
 def test_lambertian_inverse_square():
