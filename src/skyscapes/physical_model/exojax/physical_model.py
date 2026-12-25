@@ -59,7 +59,7 @@ from hwoutils.provenance import stamp_tree
 from jaxtyping import Array
 
 from ... import __version__
-from .._layers import Reflection, reflect
+from .._layers import Reflection, reflect_spectrum
 from ..cached import PrecomputedPhysicalModel
 from ..lambertian import project_reflected
 from .atmosphere import AbstractExoJaxModel, Atmosphere, _opacities
@@ -677,7 +677,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
                 )
                 for m in column
             ]
-            return reflect(
+            return reflect_spectrum(
                 total, share, jnp.stack(padded, axis=1), ground, self.directions
             )
 

@@ -548,10 +548,17 @@ matter. `directions=6` differs from 16 directions by at most 1.3 percent for
 that Earth at phases 30 to 135 degrees; 8 by 0.2 percent. The solve needs
 float64.
 
-The cost of the solve grows with the number of points of the model's
-wavenumber grid, the number of layers and the cube of `directions`. A grid that
-resolves molecular lines has over a hundred thousand points, where the solve
-takes minutes; build no wider and no finer a grid than the question needs.
+A grid that resolves molecular lines has over a hundred thousand points, and
+their columns of air differ in little but the depth of the gas. So 192 columns
+are solved in each section of at most 8,192 points, and the matrices of all
+others are mixed from them. Light scattered once is exact at every point. On
+lines of water and oxygen, clear or with a cloud, the rest is wrong by at most
+0.001 of the brightest light nearby at a point, and by 0.0001 of the mean over
+a section: ten times less than what `directions=6` leaves out. In the core of a
+line that is black but for that light it can be a good part of what is left.
+Ground and clouds may change along the spectrum, but a cloud whose depth jumps
+from one point to the next is not followed. Up to 384 points are solved one by
+one. The cost grows with the number of layers and the cube of `directions`.
 
 Neither choice treats polarization (for deep clear gas the geometric albedo is
 6 percent higher with it), the round shape of the air near the limb (do not
