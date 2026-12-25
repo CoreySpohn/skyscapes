@@ -500,7 +500,7 @@ def test_precomputed_absorption_matches_stock():
     pre = PrecomputedAbsorption(xsmatrix_per_species=xsm)
     a = Absorption().compute(species_one, Tarr, pressure, gravity, m.rt_engine)
     b = pre.compute(species_one, Tarr, pressure, gravity, m.rt_engine)
-    assert jnp.allclose(a.dtau_total, b.dtau_total)
+    assert jnp.allclose(a.dtau_total, b.dtau_total, atol=0)
     # A gas without its table would be left out.
     with pytest.raises(ValueError, match="shorter"):
         PrecomputedAbsorption(xsm[:-1]).compute(
@@ -596,7 +596,7 @@ def test_for_retrieval_abundance_is_live_and_differentiable():
     g_ret = eqx.filter_grad(loss)(m_ret).atmosphere.species[0].profile.log_mmr
     g_full = eqx.filter_grad(loss)(m).atmosphere.species[0].profile.log_mmr
     assert bool(jnp.all(jnp.isfinite(g_ret)))
-    assert jnp.allclose(g_ret, g_full, rtol=1e-5, atol=1e-8)
+    assert jnp.allclose(g_ret, g_full, rtol=1e-5, atol=0)
 
 
 def test_for_retrieval_is_inert_in_temperature():
@@ -615,7 +615,7 @@ def test_for_retrieval_is_inert_in_temperature():
         m.atmosphere.tp_profile.T_eq_K + 50.0,
     )
     # Inert for the precomputed model, live for the full recompute.
-    assert jnp.allclose(_render_cube(m_ret), _render_cube(warmer_ret))
+    assert jnp.allclose(_render_cube(m_ret), _render_cube(warmer_ret), atol=0)
     assert _spectra_differ(_render_cube(m), _render_cube(warmer_full))
 
 
@@ -639,7 +639,7 @@ def test_contrast_cube_matches_vmap():
     )
 
     assert cube_via_method.shape == cube_via_vmap.shape == (4, K, T)
-    assert jnp.allclose(cube_via_method, cube_via_vmap, rtol=1e-5)
+    assert jnp.allclose(cube_via_method, cube_via_vmap, rtol=1e-5, atol=0)
 
 
 @pytest.mark.filterwarnings("ignore:No .* found for molecule:UserWarning")

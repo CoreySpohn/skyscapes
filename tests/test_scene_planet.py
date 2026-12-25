@@ -117,7 +117,7 @@ def test_planet_contrast_wavelength_agnostic_for_lambertian():
     time_d = jnp.array([0.0])
     c_blue = p.contrasts(jnp.array(400.0), time_d)
     c_red = p.contrasts(jnp.array(800.0), time_d)
-    assert jnp.allclose(c_blue, c_red, rtol=1e-6)
+    assert jnp.allclose(c_blue, c_red, rtol=1e-6, atol=0)
 
 
 def test_planet_photon_flux_density_formula_phase_and_jax():

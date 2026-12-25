@@ -33,7 +33,7 @@ def test_lambertian_phase_zero_angle():
     )
     # contrast = Ag * phase(0) * (Rp/r)^2 = 0.3 * 1 * (Rearth2AU)^2
     expected = 0.3 * 1.0 * Rearth2AU**2
-    assert jnp.allclose(contrast, expected, rtol=1e-6)
+    assert jnp.allclose(contrast, expected, rtol=1e-6, atol=0)
 
 
 def test_lambertian_phase_pi_is_dark():
@@ -88,7 +88,7 @@ def test_lambertian_wavelength_independent():
         wavelength_nm=jnp.array([800.0]),
         Rp_Rearth=jnp.array([1.0]),
     )
-    assert jnp.allclose(c_blue, c_red, rtol=1e-6)
+    assert jnp.allclose(c_blue, c_red, rtol=1e-6, atol=0)
 
 
 def test_lambertian_matches_closed_form_dmag():

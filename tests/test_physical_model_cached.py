@@ -43,7 +43,7 @@ def test_precomputed_spectrum_matches_source_at_grid_wavelengths():
     Rp = jnp.ones(K)
     out_model = model.contrast(phase, dist, wl_nm, Rp)
     out_cached = cached.contrast(phase, dist, wl_nm, Rp)
-    assert jnp.allclose(out_model, out_cached, rtol=1.0e-5)
+    assert jnp.allclose(out_model, out_cached, rtol=1.0e-5, atol=0)
 
 
 def test_save_load_roundtrip_preserves_values(tmp_path):
@@ -61,7 +61,7 @@ def test_save_load_roundtrip_preserves_values(tmp_path):
     Rp = jnp.ones(K)
     out_orig = cached.contrast(phase, dist, wl, Rp)
     out_loaded = loaded.contrast(phase, dist, wl, Rp)
-    assert jnp.allclose(out_orig, out_loaded, rtol=1.0e-7)
+    assert jnp.allclose(out_orig, out_loaded, rtol=1.0e-7, atol=0)
 
 
 @pytest.mark.parametrize("version", [1, 9999])
@@ -93,7 +93,7 @@ def test_precomputed_jit_stable():
     f = jax.jit(lambda a: a.contrast(phase, dist, wl, Rp))
     eager = cached.contrast(phase, dist, wl, Rp)
     jitted = f(cached)
-    assert jnp.allclose(eager, jitted, rtol=1.0e-6)
+    assert jnp.allclose(eager, jitted, rtol=1.0e-6, atol=0)
 
 
 def test_repr_mentions_precomputed_nature():
@@ -249,6 +249,7 @@ def test_cached_setup_roundtrip_using_fake_engines(tmp_path, monkeypatch):
     assert jnp.allclose(
         cached_a.contrast(phase, dist, wl, Rp),
         cached_b.contrast(phase, dist, wl, Rp),
+        atol=0,
     )
 
 
@@ -267,7 +268,9 @@ def test_cached_and_live_models_agree_on_contrast_cube():
     wls = jnp.linspace(450.0, 900.0, 5)
     Rp = jnp.array([1.0, 1.4])
     live = model.contrast_cube(phase, dist, wls, Rp)
-    assert jnp.allclose(live, cached.contrast_cube(phase, dist, wls, Rp), rtol=1.0e-6)
+    assert jnp.allclose(
+        live, cached.contrast_cube(phase, dist, wls, Rp), rtol=1.0e-6, atol=0
+    )
 
 
 def test_a_spectrum_in_32_bits_is_read_at_the_same_places():
@@ -300,7 +303,7 @@ def test_scalar_contrast_is_the_cube_entry(which):
     for i, wl in enumerate(wls):
         single = model.contrast(phase, dist, wl, Rp)
         assert single.shape == (K, T)
-        assert jnp.allclose(single, cube[i], rtol=1.0e-6)
+        assert jnp.allclose(single, cube[i], rtol=1.0e-6, atol=0)
 
 
 def test_project_reflected_lambert_sphere_anchor():
@@ -322,7 +325,7 @@ def test_project_reflected_lambert_sphere_anchor():
     )
     expected = (6.3781e6 / 1.495978707e11) ** 2 / jnp.pi
     assert out.shape == (1, 1, 1)
-    assert jnp.allclose(out[0, 0, 0], expected, rtol=1.0e-5)
+    assert jnp.allclose(out[0, 0, 0], expected, rtol=1.0e-5, atol=0)
 
 
 @pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
