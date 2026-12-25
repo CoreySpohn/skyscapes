@@ -260,8 +260,7 @@ def check_sources(
     A batched ``Scene`` is one owner: it is digested whole and compared with
     every batch row, so check the batched pair, not a slice against an unpacked
     scene. A stack of per-target records (``scene_digests`` of shape
-    ``(N, 3, 8)``) is checked against a sequence of N scenes, row by row, as
-    ``coronagraphoto.check_record`` does.
+    ``(N, 3, 8)``) is checked against a sequence of N scenes, row by row.
 
     A check never warns. A digest needs concrete leaves, so a traced scene or
     rule is returned as unverified rather than refused: call this on the host
