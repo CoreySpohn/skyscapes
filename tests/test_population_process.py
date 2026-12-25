@@ -896,6 +896,10 @@ def test_mark_coordinate_density_round_trip(process, mark_round_trip):
     unit scale in the log density for scalar, vector and two-axis batches.
     """
     host, scene, rebuilt = mark_round_trip
+    if scene.batch_shape:
+        orbit, mass, radius, label = process.mark_read(scene)
+        with pytest.raises(ValueError, match="share batch shape"):
+            process.mark_build(host, orbit, mass, radius, label[:1], dust_free=True)
     np.testing.assert_allclose(
         process.mark_log_density(scene, host),
         process.mark_log_density(rebuilt, host),
@@ -1054,10 +1058,13 @@ def test_a_draw_speaks_up(process):
 
     draw = eqx.filter_jit(radii)
     good = jnp.array([1.0, 2.0, 3.0])
-    unknown = eqx.tree_at(
-        lambda p: p.occurrence.rate,
-        process,
-        process.occurrence.rate.at[0, 1].set(jnp.nan),
+    rate, edges = process.occurrence.rate, process.occurrence.a_edges_AU
+    unknown, endless = (
+        eqx.tree_at(lambda p: p.occurrence.rate, process, rate.at[0, 1].set(x))
+        for x in (jnp.nan, jnp.inf)
+    )
+    nowhere = eqx.tree_at(
+        lambda p: p.occurrence.a_edges_AU, process, edges.at[0].set(0.0)
     )
     crowded = eqx.tree_at(
         lambda p: p.config, process, replace(process.config, max_planets=1)
@@ -1072,6 +1079,8 @@ def test_a_draw_speaks_up(process):
             r"Star 2 \(counted from 0\) has a mass",
         ),
         ((unknown, good, good), "rates that are negative or not a number"),
+        ((endless, good, good), "rates that are negative or not a number"),
+        ((nowhere, good, good), "cell edges that do not increase"),
         ((crowded, good, good), "more planets than max_planets = 1 slots"),
     ):
         with pytest.raises(eqx.EquinoxRuntimeError, match=message):
@@ -1093,6 +1102,8 @@ def test_stars_that_are_none_are_refused(process, worlds):
         columns = [one[:1] if i == column else one for i in range(3)]
         with pytest.raises(ValueError, match="scalar fields must have shape"):
             HostStars([4, 5], *columns, star)
+    with pytest.raises(ValueError, match="leading shape"):
+        HostStars([4, 5], one, one, one, FlatStar(one, jnp.zeros(3)))
     for bad in (jnp.array([1.0, 0.0]), jnp.array([jnp.inf, 1.0])):
         with pytest.raises(ValueError, match="mass_Msun must be finite and in"):
             HostStars([4, 5], bad, one, one, star)
