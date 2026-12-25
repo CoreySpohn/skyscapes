@@ -1,13 +1,12 @@
 """Mass-mixing-ratio profiles for atmospheric species.
 
-Each species in a :class:`MolecularSpecies` tuple carries one of these
-profile components, replacing the previous "scalar mmr per planet"
-representation. Different molecules need different altitude variations:
+Each :class:`~..atmosphere.Gas` of an atmosphere carries one of these
+profile components. Different molecules need different altitude variations:
 
   - **Well-mixed gases** (N2, O2, CO2, CH4 in our pressure range): use
     :class:`ConstantMmr` -- same mmr at every layer.
-  - **O3** is concentrated in the stratosphere with column ~10x larger
-    than a uniformly-mixed model would assume: use
+  - **O3** is concentrated in the stratosphere, where its mixing ratio
+    is more than ten times the mean over the column: use
     :class:`StratosphericPeakMmr` (Gaussian in log-pressure).
   - **H2O** has a sharp cold-trap drop at the tropopause (~0.1 bar)
     where temperatures fall below ~200 K: use :class:`TroposphericMmr`
@@ -106,11 +105,11 @@ class StratosphericPeakMmr(AbstractMmrProfile):
 
 
 class TroposphericMmr(AbstractMmrProfile):
-    """Constant below a step pressure, drops sharply above; canonical for H2O.
+    """One value under a step in altitude, another over it; canonical for H2O.
 
     Uses a sigmoid in log-pressure for smooth transition (differentiable
-    for HMC retrievals). For Earth's H2O: tropospheric ~3e-3 below
-    0.1 bar, ~3e-6 above.
+    for HMC retrievals). For Earth's H2O: ~3e-3 in the troposphere (pressures
+    over 0.1 bar), ~3e-6 at the lower pressures above it.
 
     Attributes:
         log_mmr_below: Log10 mmr at high pressure (below cold trap), ``(K,)``.
@@ -120,10 +119,10 @@ class TroposphericMmr(AbstractMmrProfile):
             in log10-pressure, ``(K,)``. Smaller = sharper step.
     """
 
-    log_mmr_below: Array
-    log_mmr_above: Array
-    log_pressure_step_bar: Array
-    log_transition_width_decades: Array
+    log_mmr_below: Array = eqx.field(converter=as_float_leaf)
+    log_mmr_above: Array = eqx.field(converter=as_float_leaf)
+    log_pressure_step_bar: Array = eqx.field(converter=as_float_leaf)
+    log_transition_width_decades: Array = eqx.field(converter=as_float_leaf)
 
     def evaluate(self, pressure: Array) -> Array:
         """Sigmoid step in log-pressure.

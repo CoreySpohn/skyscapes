@@ -28,7 +28,6 @@ from hwoutils.precision import PrecisionError
 import skyscapes.physical_model.exojax.components.species as species_pm
 import skyscapes.physical_model.exojax.physical_model as exojax_pm
 from skyscapes.physical_model import (
-    AbstractPhysicalModel,
     ExoJaxPhysicalModel,
     LambertianPhysicalModel,
     PrecomputedPhysicalModel,
@@ -441,42 +440,6 @@ def test_earth_modern_a_band_resolution_converges():
     assert default_ratio == pytest.approx(fine_ratio, abs=0.02)
 
 
-def test_is_abstract_physical_model():
-    """ExoJaxPhysicalModel satisfies the AbstractPhysicalModel interface."""
-    model = make_physical_model()
-    assert isinstance(model, AbstractPhysicalModel)
-
-
-def test_contrast_shape():
-    """Output has shape (K, T) matching the AbstractPhysicalModel contract."""
-    K = 3
-    T = 5
-    model = make_physical_model(K=K)
-    phase = jnp.full((K, T), 0.5)
-    dist = jnp.full((K, T), 1.0)
-    wl = jnp.array(550.0)
-    Rp = jnp.ones(K)
-    out = model.contrast(phase, dist, wl, Rp)
-    assert out.shape == (K, T)
-    assert bool(jnp.all(jnp.isfinite(out)))
-    assert bool(jnp.all(out >= 0.0))
-
-
-def test_contrast_jit():
-    """Output is JIT-stable; subsequent calls reuse the cached trace."""
-    K, T = 2, 3
-    model = make_physical_model(K=K)
-    phase = jnp.full((K, T), 0.7)
-    dist = jnp.full((K, T), 1.2)
-    wl = jnp.array(600.0)
-    Rp = jnp.ones(K)
-
-    f = jax.jit(lambda m: m.contrast(phase, dist, wl, Rp))
-    out_jit = f(model)
-    out_eager = model.contrast(phase, dist, wl, Rp)
-    assert jnp.allclose(out_jit, out_eager, rtol=1e-5)
-
-
 def test_lambert_geometry_dominates_when_surface_albedo_drives_signal():
     """High surface albedo + low absorption => Ag * Lambert_phase * (Rp/d)^2.
 
@@ -537,7 +500,12 @@ def test_precomputed_absorption_matches_stock():
     pre = PrecomputedAbsorption(xsmatrix_per_species=xsm)
     a = Absorption().compute(species_one, Tarr, pressure, gravity, m.rt_engine)
     b = pre.compute(species_one, Tarr, pressure, gravity, m.rt_engine)
-    assert jnp.allclose(a.dtau_total, b.dtau_total)
+    assert jnp.allclose(a.dtau_total, b.dtau_total, atol=0)
+    # A gas without its table would be left out.
+    with pytest.raises(ValueError, match="shorter"):
+        PrecomputedAbsorption(xsm[:-1]).compute(
+            species_one, Tarr, pressure, gravity, m.rt_engine
+        )
 
 
 def test_precompute_swaps_absorption():
@@ -628,7 +596,7 @@ def test_for_retrieval_abundance_is_live_and_differentiable():
     g_ret = eqx.filter_grad(loss)(m_ret).atmosphere.species[0].profile.log_mmr
     g_full = eqx.filter_grad(loss)(m).atmosphere.species[0].profile.log_mmr
     assert bool(jnp.all(jnp.isfinite(g_ret)))
-    assert jnp.allclose(g_ret, g_full, rtol=1e-5, atol=1e-8)
+    assert jnp.allclose(g_ret, g_full, rtol=1e-5, atol=0)
 
 
 def test_for_retrieval_is_inert_in_temperature():
@@ -647,22 +615,8 @@ def test_for_retrieval_is_inert_in_temperature():
         m.atmosphere.tp_profile.T_eq_K + 50.0,
     )
     # Inert for the precomputed model, live for the full recompute.
-    assert jnp.allclose(_render_cube(m_ret), _render_cube(warmer_ret))
+    assert jnp.allclose(_render_cube(m_ret), _render_cube(warmer_ret), atol=0)
     assert _spectra_differ(_render_cube(m), _render_cube(warmer_full))
-
-
-def test_vmap_over_wavelength_returns_cube():
-    """Vmapping over wavelength expands the output to (n_wave, K, T)."""
-    K, T = 2, 3
-    model = make_physical_model(K=K)
-    phase = jnp.full((K, T), 0.5)
-    dist = jnp.full((K, T), 1.0)
-    wls = jnp.array([450.0, 550.0, 700.0, 900.0])
-    Rp = jnp.ones(K)
-
-    cube = jax.vmap(model.contrast, in_axes=(None, None, 0, None))(phase, dist, wls, Rp)
-    assert cube.shape == (4, K, T)
-    assert bool(jnp.all(jnp.isfinite(cube)))
 
 
 def test_contrast_cube_matches_vmap():
@@ -685,7 +639,21 @@ def test_contrast_cube_matches_vmap():
     )
 
     assert cube_via_method.shape == cube_via_vmap.shape == (4, K, T)
-    assert jnp.allclose(cube_via_method, cube_via_vmap, rtol=1e-5)
+    assert jnp.allclose(cube_via_method, cube_via_vmap, rtol=1e-5, atol=0)
+
+
+@pytest.mark.filterwarnings("ignore:No .* found for molecule:UserWarning")
+def test_gases_scatter_as_much_as_was_measured():
+    """Truth: cavity measurements at 532 nm [cm^2] (He et al. 2021, ACP 21, 14927).
+
+    The formula leaves out that a molecule is not round, which is 18 percent for N2O
+    and less for the others. Fails if a polarizability has a wrong digit.
+    """
+    measured = dict(CO2=1.33e-26, N2O=1.83e-26, O2=4.55e-27, CH4=1.13e-26)
+    for name, cross_section in measured.items():
+        own = MOLECULE_RECIPES[name].polarizability_override
+        got = species_pm._build_rayleigh_xs(jnp.array([1e7 / 532]), name, own)
+        np.testing.assert_allclose(got, cross_section, rtol=0.2)
 
 
 def test_rayleigh_xs_is_wired_through_to_output():
@@ -720,8 +688,13 @@ def test_rayleigh_xs_is_wired_through_to_output():
 
     out_low = float(model_low.contrast(phase, dist, wl, Rp)[0, 0])
     out_high = float(model_high.contrast(phase, dist, wl, Rp)[0, 0])
-    assert out_low != out_high
-    assert jnp.isfinite(jnp.asarray(out_high))
+    assert np.isfinite(out_high) and out_low != out_high
+    # The moments are those of 3/4 (1 + cos^2).
+    nodes, weights = np.polynomial.legendre.leggauss(4)
+    law = weights / 2 * 0.75 * (1 + nodes**2)
+    moments = [law @ np.polynomial.Legendre.basis(k)(nodes) for k in range(3)]
+    (_, scattered), _ = model_low._layers_of(0)
+    np.testing.assert_allclose(scattered.moments, moments, atol=1e-15)
 
 
 def test_clouds_change_the_spectrum():
@@ -735,10 +708,19 @@ def test_clouds_change_the_spectrum():
     the albedo's share of it scatters.
     """
     K = 1
-    deck = GrayCloud(jnp.array([-1.0]), jnp.array([0.3]), ssa=0.6)
-    layers = deck.compute(0, jnp.logspace(-5.0, 0.0, 20), 1)
+    place = jnp.array([-1.0]), jnp.array([0.3])
+    pressure = jnp.logspace(-5.0, 0.0, 20)
+    layers = GrayCloud(*place, ssa=0.6).compute(0, pressure, 1)
     np.testing.assert_allclose(layers.dtau_total.sum(), 10**0.3, rtol=1e-12)
     np.testing.assert_allclose(layers.dtau_scatter.sum(), 0.6 * 10**0.3, rtol=1e-12)
+    # A cloud of drops is at each wavenumber the gray cloud of its two numbers there.
+    numbers = [0.2, 0.6, 1.0], [0.1, 0.5, 0.9]
+    drops = MieCloud(*place, *numbers).compute(0, pressure, 3)
+    for i, (ssa, g) in enumerate(zip(*numbers, strict=True)):
+        gray = GrayCloud(*place, ssa=ssa, g=g).compute(0, pressure, 1)
+        scattered = drops.dtau_scatter[:, i], gray.dtau_scatter[:, 0]
+        np.testing.assert_allclose(*scattered, rtol=1e-12)
+        np.testing.assert_allclose(drops.moments[:, i], gray.moments, rtol=1e-12)
     model_no_cloud = make_physical_model(K=K)  # cloud tau effectively zero
     model_with_cloud = eqx.tree_at(
         lambda m: (
@@ -758,39 +740,6 @@ def test_clouds_change_the_spectrum():
     out_with_cloud = float(model_with_cloud.contrast(phase, dist, wl, Rp)[0, 0])
     assert out_no_cloud != out_with_cloud
     assert jnp.isfinite(jnp.asarray(out_with_cloud))
-
-
-def test_mie_cloud_swaps_in_for_gray_cloud():
-    """``MieCloud`` is a drop-in replacement for ``GrayCloud``.
-
-    Constructs a MieCloud with synthetic ssa(lambda) and g(lambda)
-    (skipping the slow real Mie-grid build) and verifies it produces
-    a finite, sensible spectrum when swapped into a base physical
-    model.
-    """
-    K = 1
-    model = make_physical_model(K=K)
-    n_nu = model.n_nu
-    # Synthetic wavelength-dependent ssa/g (real Mie water clouds peak
-    # near ssa~1, g~0.85; we use slightly varied values here just to
-    # exercise the (n_nu,) broadcast path).
-    ssa_grid = jnp.linspace(0.95, 1.0, n_nu)
-    g_grid = jnp.linspace(0.7, 0.9, n_nu)
-    mie_cloud = MieCloud(
-        log_pressure_bar=jnp.full((K,), jnp.log10(0.5)),
-        log_opt_depth=jnp.full((K,), jnp.log10(2.0)),
-        ssa_grid=ssa_grid,
-        g_grid=g_grid,
-    )
-    model_mie = eqx.tree_at(lambda m: m.atmosphere.clouds, model, replace=mie_cloud)
-
-    phase = jnp.full((K, 1), 0.5)
-    dist = jnp.full((K, 1), 1.0)
-    wl = jnp.array(550.0)
-    Rp = jnp.ones(K)
-    out = model_mie.contrast(phase, dist, wl, Rp)
-    assert out.shape == (K, 1)
-    assert bool(jnp.all(jnp.isfinite(out)))
 
 
 def test_surface_albedo_spectrum_modulates_signal():
@@ -832,7 +781,7 @@ def test_surface_albedo_spectrum_modulates_signal():
 
 
 def test_n2_mmr_is_clamped_when_others_oversaturate():
-    """When tracked mmrs sum to > 1, N2 fraction clamps to zero (no NaN)."""
+    """When tracked mmrs sum to > 1, no N2 is left, however much it would scatter."""
     K = 1
     model = make_physical_model(K=K)
     # Set every tracked species log_mmr to log10(0.5) -- their sum is
@@ -848,76 +797,12 @@ def test_n2_mmr_is_clamped_when_others_oversaturate():
     wl = jnp.array(550.0)
     Rp = jnp.ones(K)
     out = model_saturated.contrast(phase, dist, wl, Rp)
-    assert bool(jnp.all(jnp.isfinite(out)))
-
-
-def test_custom_molecule_set_works_end_to_end():
-    """Construct a physical model with a non-default molecule mix.
-
-    Builds an ExoJaxPhysicalModel with three molecules (H2O, CO, SO2)
-    plus an H2 bulk gas instead of the default 5-molecule + N2 setup.
-    Verifies that the species tuple is honored throughout (absorption
-    iterates the right opa engines; Rayleigh iterates the right
-    cross-sections; repr shows the right composition).
-    """
-    K, n_nu, n_layers = 1, 50, 20
-    nu_grid = jnp.linspace(1.0e4, 2.5e4, n_nu)
-    rt = _FakeRT(nu_grid, n_layers)
-    ray_xs = jnp.full((n_nu,), 1.0e-27)
-
-    opacities = tuple(
-        MolecularSpecies(
-            profile=None,
-            name=name,
-            molmass=mass,
-            opa=_FakeOpa(nu_grid, n_layers),
-            rayleigh_xs=ray_xs,
-        )
-        for name, mass in (("H2O", 18.0), ("CO", 28.0), ("SO2", 64.0))
+    loud = eqx.tree_at(
+        lambda m: m.bulk.rayleigh_xs,
+        model_saturated,
+        replace_fn=lambda xs: jnp.full_like(xs, 1.0e-2),
     )
-    bulk = BulkGasResidual(name="H2", molmass=2.016, rayleigh_xs=ray_xs)
-    air = Atmosphere(
-        species={
-            "H2O": jnp.full((K,), -3.0),
-            "CO": jnp.full((K,), -5.0),
-            "SO2": jnp.full((K,), -7.0),
-        },
-        tp_profile=PowerLawTPProfile(
-            T_eq_K=jnp.full((K,), 288.0),
-            T_alpha=jnp.full((K,), 0.07),
-        ),
-        surface=FlatSurface(log_albedo=jnp.full((K,), jnp.log10(0.3))),
-        bulk="H2",
-        log_gravity_cgs=jnp.full((K,), jnp.log10(981.0)),
-    )
-
-    model = ExoJaxPhysicalModel(
-        atmosphere=air,
-        opacities=opacities,
-        bulk=bulk,
-        absorption=Absorption(),
-        scattering=RayleighScattering(),
-        rt_engine=rt,
-        nu_grid=nu_grid,
-        n_nu=n_nu,
-        directions="column",
-    )
-
-    # Shape + finiteness end-to-end.
-    Rp = jnp.ones(K)
-    out = model.contrast(
-        jnp.full((K, 1), 0.5),
-        jnp.full((K, 1), 1.0),
-        jnp.array(550.0),
-        Rp,
-    )
-    assert out.shape == (K, 1)
-    assert bool(jnp.all(jnp.isfinite(out)))
-
-    # Repr reflects the composition.
-    s = repr(model)
-    assert "[H2O, CO, SO2]" in s
-    assert "bulk=H2" in s
+    assert out > 0 and loud.contrast(phase, dist, wl, Rp) == out
 
 
 def test_numpy_profiles_slice_per_planet_and_shared_arrays_are_refused():

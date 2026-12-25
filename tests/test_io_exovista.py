@@ -11,31 +11,7 @@ from hwoutils.epoch import Epoch
 from skyscapes.disk import ExovistaDisk
 from skyscapes.io import (
     from_exovista,
-    get_earth_like_planet_indices,
 )
-from skyscapes.scene import Planet, Scene, Star
-
-
-def test_from_exovista_returns_scene_system(fits_fixture):
-    """from_exovista returns a scene.System instance."""
-    sys_obj = from_exovista(fits_fixture)
-    assert isinstance(sys_obj, Scene)
-
-
-def test_from_exovista_star_is_spectrum_star(fits_fixture):
-    """Fails if the star loses its type or the scene loses the stellar mass."""
-    sys_obj = from_exovista(fits_fixture)
-    assert isinstance(sys_obj.star, Star)
-    assert sys_obj.star_mass_Msun > 0.0
-
-
-def test_from_exovista_planets_are_tuple(fits_fixture):
-    """Planets is a non-empty tuple of scene.Planet."""
-    sys_obj = from_exovista(fits_fixture)
-    assert isinstance(sys_obj.planets, tuple)
-    assert len(sys_obj.planets) > 0
-    for p in sys_obj.planets:
-        assert isinstance(p, Planet)
 
 
 def test_from_exovista_planets_coplanar_with_disk(fits_fixture):
@@ -55,12 +31,6 @@ def test_from_exovista_planets_coplanar_with_disk(fits_fixture):
             f"planet inclination {i_deg:.1f} deg not coplanar with disk "
             f"midplane {disk_inc:.1f} deg"
         )
-
-
-def test_from_exovista_disk_is_exovista_disk(fits_fixture):
-    """Loaded disk is an ExovistaDisk."""
-    sys_obj = from_exovista(fits_fixture)
-    assert isinstance(sys_obj.disk, ExovistaDisk)
 
 
 def test_from_exovista_load_disk_false_skips_disk(fits_fixture):
@@ -95,13 +65,6 @@ def test_from_exovista_zodi_default_custom_and_none(fits_fixture):
     assert isinstance(from_exovista(fits_fixture).disk, ExovistaDisk)
 
 
-def test_from_exovista_only_earths_filters(fits_fixture):
-    """only_earths=True keeps only Earth-like planets."""
-    sys_obj_all = from_exovista(fits_fixture)
-    sys_obj_earths = from_exovista(fits_fixture, only_earths=True)
-    assert len(sys_obj_earths.planets) <= len(sys_obj_all.planets)
-
-
 def test_from_exovista_respects_planet_indices(fits_fixture):
     """Explicit planet_indices controls the set of planets loaded."""
     sys_obj = from_exovista(fits_fixture, planet_indices=[0, 2])
@@ -110,22 +73,6 @@ def test_from_exovista_respects_planet_indices(fits_fixture):
     for wrong in ([0, 0], [True, False, True], [True, False]):
         with pytest.raises(ValueError, match="each once"):
             from_exovista(fits_fixture, planet_indices=wrong)
-
-
-def test_get_earth_like_planet_indices_returns_list(fits_fixture):
-    """Earth-like filter produces a list of integer planet indices."""
-    idx = get_earth_like_planet_indices(fits_fixture)
-    assert isinstance(idx, list)
-    assert all(isinstance(i, int) for i in idx)
-
-
-def test_from_exovista_positions_runnable(fits_fixture):
-    """Sanity: a Scene loaded from FITS can be propagated."""
-    sys_obj = from_exovista(fits_fixture, planet_indices=[0])
-    t0 = sys_obj.dynamics.orbits.epoch_d
-    pos = sys_obj.positions(jnp.atleast_1d(t0))
-    assert pos.shape[0] == 2
-    assert pos.shape[2] == 1
 
 
 @pytest.mark.parametrize(

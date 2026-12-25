@@ -9,8 +9,8 @@ terrestrial atmospheres, H2 for gas giants).
 
 To mix and match molecules: change the atmosphere's gases. To add a new
 molecule supported by HITRAN, register its recipe in
-:data:`MOLECULE_RECIPES`. The 8-molecule set used by Star+ "Earth
-through time" (H2O, O2, O3, CH4, CO2, CO, N2O, SO2) is preregistered.
+:data:`MOLECULE_RECIPES`. H2O, O2, O3, CH4, CO2, CO, N2O and SO2 are
+preregistered.
 """
 
 from __future__ import annotations
@@ -280,8 +280,8 @@ def build_species_prebuilt(
     """Construct (molmass, opa, rayleigh_xs) for one molecule.
 
     Used by ``build_exojax_engines``; not typically called by users
-    directly. Returns the static parts of a :class:`MolecularSpecies`
-    (everything except ``log_mmr``).
+    directly. Returns what a :class:`MolecularSpecies` holds besides its
+    name and ``profile``.
 
     Args:
         name: Molecule name, a key of :data:`MOLECULE_RECIPES`.

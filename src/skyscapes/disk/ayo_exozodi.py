@@ -154,9 +154,9 @@ class AYOExozodi(AbstractDisk):
         """Integrate the disk over the cells beside the star, and put it on the lattice.
 
         The hole behind the star is what one sample in a cell would miss. Farther out
-        the law hardly changes across a cell. A given inner radius may cut any cell, so
-        all of them are integrated then. See :meth:`AbstractDisk.light_on_lattice` for
-        the arguments.
+        the law hardly changes across a cell. An inner radius of more than 15 cells
+        cuts others, so all of them are integrated then. See
+        :meth:`AbstractDisk.light_on_lattice` for the arguments.
         """
         radius = self._edge_arcsec(star, dist_pc)
         grown = 1.0 if magnification is None else magnification
@@ -167,9 +167,7 @@ class AYOExozodi(AbstractDisk):
             wide = self._integrate(cells.padded(1), aim, radius, grown)
             return at_the_middle(wide)
 
-        if self.inner_radius_AU is not None:
-            light = middles(cells, aim)
-        else:
+        def beside_the_star():
             x, y = cells.coordinates()
             square = (x / grown - aim[0]) ** 2 + (y / grown - aim[1]) ** 2
             seen = square >= radius**2
@@ -181,8 +179,19 @@ class AYOExozodi(AbstractDisk):
             most = np.asarray(cells.shape) - size
             first = jnp.clip(jnp.round(star_px[::-1]).astype(int) - size // 2, 0, most)
             beside = PixelGrid(tuple(map(int, size)), 0.0, 0.0, cells.basis, "arcsec")
-            aim = jnp.stack(beside.pixel_to_unit(*(star_px - first[::-1]))) / grown
-            light = jax.lax.dynamic_update_slice(light, middles(beside, aim), first)
+            place = jnp.stack(beside.pixel_to_unit(*(star_px - first[::-1]))) / grown
+            return jax.lax.dynamic_update_slice(light, middles(beside, place), first)
+
+        if self.inner_radius_AU is None:
+            light = beside_the_star()
+        else:
+            # The narrowest way across a cell. The rim must lie in the cells beside.
+            basis = np.asarray(cells.basis)
+            cell = abs(np.linalg.det(basis)) / np.hypot(*basis).max()
+            fits = radius * jnp.abs(grown) <= (_BESIDE - 1) * cell
+            # A slope would keep the numbers of both ways, and one of them is large.
+            all_cells = jax.checkpoint(lambda: middles(cells, aim))
+            light = jax.lax.cond(fits, beside_the_star, all_cells)
         spectrum = self._coefficient(wavelength_nm, time_d, star, dist_pc)
         light = lattice.deposit_cells(light, cells)
         return self.flux_scale * spectrum[:, None, None] * light

@@ -12,7 +12,8 @@ The blocks on this page need those line lists, so they are shown and not execute
 The temperature-pressure profile is the polynomial
 $T(P) = \sum_i a_i (\log_{10} P[\mathrm{bar}])^i$ of
 {class}`~skyscapes.physical_model.exojax.PolynomialTPProfile`; the
-coefficients below describe a cloud-free Earth twin (Alei et al. 2024).
+coefficients and mass-mixing ratios below describe a cloud-free Earth twin
+(Alei et al. 2024, A&A 689, A245).
 
 Line opacities need float64. The line list of a gas is downloaded from HITRAN the first
 time that it is used, to `~/.cache/skyscapes/exojax`: a few minutes and 90 MB for water.
@@ -70,7 +71,7 @@ the same record to both models. A
 `model.atmosphere`, so a fit moves one gravity, one amount of each gas and one
 temperature profile; `model.parts` gives each component with the record again.
 
-The ground emits by one less than the albedo of `surface`. Leave
+The emissivity of the ground is one minus the albedo of `surface`. Leave
 `log_gravity_cgs` as None for a planet read through a `Scene`, whose mass and
 radius give it.
 
@@ -162,10 +163,9 @@ return NaN, including under JIT.
 `ExoJaxPhysicalModel.contrast_cube` returns planet-to-star flux ratios, with
 wavelength first; how that model is lit is its `directions`
 ([reflected light](reflected_light.md)). Multiplying by the stellar flux density in Jy puts reflected
-and thermal light on one axis. Both models accept wavelengths from the
-ultraviolet to the infrared when built over that range
-(`low_nm` and `high_nm`); a single reflected model
-spans 200 to 2000 nm.
+and thermal light on one axis. Each model covers the range that it is built
+for with `low_nm` and `high_nm`: 400 to 1000 nm for reflected light and 4000 to
+18500 nm for thermal light unless you say otherwise.
 
 ## What is left out
 

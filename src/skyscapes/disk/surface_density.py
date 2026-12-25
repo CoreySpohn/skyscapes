@@ -1,7 +1,7 @@
 """Surface densities of a parametric disk: one composable field in the disk plane.
 
-A surface density is Sigma(x, y) at disk-centred in-plane coordinates [AU], in
-units of the unit profile; the vertical law carries AU^-1. Every analytic radial
+A surface density is Sigma(x, y) at disk-centred in-plane coordinates [AU],
+dimensionless; the vertical law carries AU^-1. Every analytic radial
 shape equals one at its peak (or at a stated reference radius); a spline's
 weights carry its own scale. Each term vanishes smoothly at its own support
 ends and guards its own singular operations at the origin, where it is zero.

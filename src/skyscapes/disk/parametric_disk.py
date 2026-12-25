@@ -5,8 +5,8 @@ along each line of sight: a surface density, a unit-integral vertical law, a
 relative spectrum and a phase function anchored at 90 degrees, under a typed
 amplitude. Units: Phi is dimensionless with ``Phi(90 deg) = 1`` and ``s`` is one
 at its reference wavelength, so ``level Sigma s`` is the differential
-scattering optical depth at 90 degrees per steradian [sr^-1] (Sigma in the
-AU^-2 units of the unit profile, Z in AU^-1). The 1 / (4 pi) that a
+scattering optical depth at 90 degrees per steradian [sr^-1]: the level carries
+the sr^-1, Sigma is dimensionless and Z is in AU^-1. The 1 / (4 pi) that a
 sphere-normalized phase carries sits in the level: a conversion to dust mass
 must not drop it.
 
@@ -89,7 +89,7 @@ class ParametricDisk(AbstractDisk):
     behind the profile id ``"parametric-disk"``: Phi is dimensionless with
     ``Phi(90 deg) = 1`` (the sr^-1 a sphere-normalized phase carries is in the
     level, so a dust-mass conversion must keep its 4 pi), ``s`` is one at its
-    reference wavelength, Sigma is in the AU^-2 units of the unit profile and
+    reference wavelength, Sigma is dimensionless and
     Z carries AU^-1. A ``DensityDust`` level is that multiplier directly. A
     ``SurfaceBrightnessDust`` level is calibrated on the face-on azimuthal mean
     of the disk at the reference radius (eight azimuths, exact for azimuthal
@@ -109,7 +109,8 @@ class ParametricDisk(AbstractDisk):
         spectrum: Relative scattering spectrum, one at its reference
             wavelength; ``None`` is gray.
         n_los_nodes: Static number of Gauss-Legendre nodes per line of sight.
-            One rule spans the whole window, so the nodes must resolve the
+            One rule spans the whole window (one on each side of the midplane where
+            the vertical law has a kink there), so the nodes must resolve the
             narrowest structure the chord crosses. Smooth belts converge
             spectrally (64 nodes reach 1e-8 face-on). A narrow ring seen
             nearly edge-on does not: an ExoVista-like ring of ``dror`` 0.05 at
@@ -252,6 +253,7 @@ class ParametricDisk(AbstractDisk):
             outer_radius_AU=self.surface_density.outer_radius_AU,
             height_bounds=self.vertical.height_bounds,
             n_nodes=self.n_los_nodes,
+            split=not self.vertical.smooth,
         )
         return jnp.broadcast_to(integral, wave.shape + sky_shape)
 

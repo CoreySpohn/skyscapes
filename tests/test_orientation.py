@@ -23,6 +23,7 @@ def test_distribution_contract(precision):
         rtol=float(roundoff(1, n_ops=16, dtype=precision)),
         unit_rtol=float(roundoff(1, n_ops=8, dtype=precision)),
     )
+    assert np.isnan(IsotropicInclination().icdf(jnp.array([-0.1, 1.1]))).all()
 
 
 def test_matches_classical_chart_reference_measure():

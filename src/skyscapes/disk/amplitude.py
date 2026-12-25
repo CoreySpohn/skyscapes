@@ -199,10 +199,10 @@ def _reference_response(
 def density_level(amplitude, profile, *, star, dist_pc, time_d=0.0, weight_star=None):
     """Return the multiplier of this profile's unit scattering density.
 
-    With all lengths in AU, let J(R,lambda) = Ag(lambda) integral
-    rho(R,z) p(z/sqrt(R^2+z^2),lambda)/(R^2+z^2) dz. The phase p is
-    normalized per sr, rho is a declared unit profile (extinction per AU),
-    and J has units AU^-2 sr^-1. Incident stellar illumination is
+    With all lengths in AU, let J(R,lambda) = s(lambda) integral
+    rho(R,z) Phi(z/sqrt(R^2+z^2),lambda)/(R^2+z^2) dz. The phase Phi is one
+    at 90 degrees, rho = Sigma Z is the unit profile [AU^-1], and J has units
+    AU^-2, so the level carries the sr^-1. Incident stellar illumination is
     Phi_star(lambda,d) * (d_pc*pc2AU)^2 / r_AU^2. Thus rendering gives
     L = level_density * Phi_star * (d_pc*pc2AU)^2 * J, in
     ph s^-1 m^-2 nm^-1 sr^-1, with no pixel solid angle in this expression.
@@ -243,7 +243,7 @@ def density_level(amplitude, profile, *, star, dist_pc, time_d=0.0, weight_star=
             values: the scene's own star. None weights by ``star``.
 
     Returns:
-        Dimensionless multiplier of the profile's unit scattering density.
+        Multiplier of the profile's unit scattering density [sr^-1].
     """
     check_amplitude(amplitude, profile)
     if isinstance(amplitude, DensityDust):

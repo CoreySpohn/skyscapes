@@ -99,8 +99,7 @@ class Atmosphere(eqx.Module):
         species: Tuple of :class:`Gas`. A mapping from name to a ``(K,)`` array
             of log10 mass-mixing ratios, or to a profile, is accepted.
         tp_profile: Temperature against pressure.
-        surface: The ground. Its albedo is what reflects, and one less its
-            albedo is what it emits.
+        surface: The ground. Its emissivity is one minus its albedo.
         clouds: Clouds, read by reflected light.
         other_clouds: Clouds of the rest of the disk, when ``cloud_cover`` is
             given.

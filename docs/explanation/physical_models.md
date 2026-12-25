@@ -78,7 +78,7 @@ across both.
 
 The reflected curve can be written down without the library. At full
 phase the planet presents its whole lit disk; a Lambert sphere of geometric
-albedo $A_g$ sends back a fraction $A_g (R_p/a)^2$ of the star's flux, and the
+albedo $A_g$ is then $A_g (R_p/a)^2$ times as bright as the star, and the
 Lambert phase function dims it away from full phase. The next cell computes
 that estimate and compares it with the model's contrast across phase angle.
 The phase angle $\beta$ is the one defined on orbix's
@@ -444,7 +444,7 @@ nonnegative values. Linear interpolation preserves nonnegativity
 within the table. Float32 contrast storage is retained; query
 arithmetic promotes the inputs to a common dtype. Both `times_d` and
 query `time_d` are days from the owning scene epoch. Convert absolute
-dates on the host with `system.epoch.days(jd=...)` before transfer to JAX.
+dates on the host with `scene.epoch.days(jd=...)` before transfer to JAX.
 
 With multiple epochs, queries outside the recorded time range return
 NaN. A single epoch represents a static snapshot and is valid at any
@@ -502,9 +502,9 @@ model = ExoJaxPhysicalModel.from_default_setup(
 **Use for**: research-grade physics; retrievals on real atmospheric
 composition; joint atmosphere + orbit fitting workflows.
 
-The first call with a gas downloads its lines, 90 MB for water. Building the model takes minutes for a wide band
-(see `PrecomputedPhysicalModel` below to avoid this cost in inner
-loops).
+The first call downloads the line lists from HITRAN, 90 MB for water, and every build tabulates their
+opacity, which takes minutes on a fine grid (`PrecomputedPhysicalModel` below keeps
+the result).
 
 The opacity grid must resolve molecular lines, so the model is fine-grained and slow
 to build; the [spectral grid notes](#exojax-spectral-grid-notes) at the end of this
@@ -542,16 +542,23 @@ every phase:
 | Depth of oxygen in 5.4 nm (0.700) | 0.657 | 0.675 | 0.689 | 0.706 | 0.728 | 0.756 | 0.794 |
 | Depth of water at 940 nm (0.534) | 0.622 | 0.601 | 0.578 | 0.545 | 0.501 | 0.447 | 0.389 |
 
-Use `"column"` for searches and first fits, where it is about a thousand times
+Use `"column"` for searches and first fits, where it is thousands of times
 faster, and a number where colors, band depths or two phases of one planet
 matter. `directions=6` differs from 16 directions by at most 1.3 percent for
 that Earth at phases 30 to 135 degrees; 8 by 0.2 percent. The solve needs
 float64.
 
-The cost of the solve grows with the number of points of the model's
-wavenumber grid, the number of layers and the cube of `directions`. A grid that
-resolves molecular lines has over a hundred thousand points, where the solve
-takes minutes; build no wider and no finer a grid than the question needs.
+A grid that resolves molecular lines has over a hundred thousand points, and
+their columns of air differ in little but the depth of the gas. So 192 columns
+are solved in each section of at most 8,192 points, and the matrices of all
+others are mixed from them. Light scattered once is exact at every point. On
+lines of water and oxygen, clear or with a cloud, the rest is wrong by at most
+0.001 of the brightest light nearby at a point, and by 0.0001 of the mean over
+a section: ten times less than what `directions=6` leaves out. In the core of a
+line that is black but for that light it can be a good part of what is left.
+Ground and clouds may change along the spectrum, but a cloud whose depth jumps
+from one point to the next is not followed. Up to 384 points are solved one by
+one. The cost grows with the number of layers and the cube of `directions`.
 
 Neither choice treats polarization (for deep clear gas the geometric albedo is
 6 percent higher with it), the round shape of the air near the limb (do not
@@ -586,8 +593,8 @@ model with `directions`).
 The cache can also be persisted to disk via `.save(path)` and reloaded
 via `PrecomputedPhysicalModel.load(path)`.
 
-**Use for**: any time you need the same physical model repeatedly
-(forward simulation, MCMC sampling, multi-target evaluation).
+**Use for**: any time you need the same atmosphere repeatedly
+(forward simulation, fits of the orbit, many targets).
 
 ## Cost per call
 
@@ -638,7 +645,7 @@ the requested output wavelengths then add interpolation cost.
 (exojax-spectral-grid-notes)=
 ## ExoJAX spectral grid notes
 
-This section is for readers who build `ExoJAXPhysicalModel` objects themselves.
+This section is for readers who build `ExoJaxPhysicalModel` objects themselves.
 
 The opacity grid must resolve molecular lines before the emergent spectrum is
 binned to an instrument resolution. A coarse grid misjudges the depths of

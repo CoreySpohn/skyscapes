@@ -4,19 +4,18 @@ Each component encapsulates one piece of atmospheric physics
 (temperature-pressure profile, line absorption, Rayleigh scattering,
 clouds, surface) and exposes a uniform contract:
 
-  - ``compute_*(per_planet_args, ...) -> Contribution``
+  - ``compute(...) -> Contribution``
 
-where :class:`Contribution` carries the per-layer optical-property
-arrays (``dtau_total``, ``dtau_scatter``, ``g_weighted_num``) that the
-atmosphere combines before passing to the 2-stream RT solver. Surface
-and T-P components have analogous compute methods that return their
-respective quantities.
+where :class:`Contribution` carries the per-layer optical depths
+(``dtau_total``, ``dtau_scatter``) and the Legendre ``moments`` of the phase
+function, which the model combines before it solves the transfer. Surface
+and T-P components have the analogous methods ``compute_refl`` and
+``compute_Tarr``.
 
 To swap physics: replace one component instance with another that
 implements the same contract (e.g. ``GrayCloud`` -> ``NoCloud``,
 ``RayleighScattering`` -> ``NullScattering``). Per-planet PyTree leaves
-live on the components themselves, so HMC over their parameters
-"just works" with ``eqx.filter_vmap`` or ``jax.vmap``.
+live on the components themselves.
 """
 
 from .absorption import Absorption, PrecomputedAbsorption

@@ -405,8 +405,8 @@ class Star(AbstractStar):
     constant photon density of that number at the middle of the bin, so the
     mean over wavelength of its F_nu over the bin is the number given. Its
     photon count in a bin differs from that of a spectrum with the same mean in
-    Jy by about ``n (width / wavelength)**2 / 12`` where F_nu goes as
-    ``wavelength**n``: 2e-5 for ``n = 4`` at a resolving power of 140.
+    Jy by about ``(n - 1) (width / wavelength)**2 / 12`` where F_nu goes as
+    ``wavelength**n``: 1.3e-5 for ``n = 4`` at a resolving power of 140.
 
     ``times_d`` stores days from the scene epoch on construction. Shared-epoch
     imports keep knots relative to the first sample, at ``sample_origin.days``

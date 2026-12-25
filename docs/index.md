@@ -44,7 +44,7 @@ print(contrast)
 
 The planet's contrast changes from one time to the next because it moves
 around its tilted orbit and changes phase. Two back-of-envelope numbers
-bracket it. The separation is about the semi-major axis in AU divided by the
+bound it. The separation is at most about the semi-major axis in AU divided by the
 distance in parsecs, here 0.1 arcsec. The contrast is at most about the
 geometric albedo times the squared ratio of planet radius to orbital radius,
 about five ten-billionths here. The

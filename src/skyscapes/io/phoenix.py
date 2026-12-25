@@ -3,8 +3,9 @@
 The grid is the solar-metallicity ``phoenixm00`` BT-Settl set distributed with
 the STScI reference atlases (``cdbs``). Each file holds one effective
 temperature and every tabulated surface gravity, on a common wavelength grid
-of 103000 log-spaced samples from 1.3 nm to 77.6 micron (R of order 2400 near
-4.5 micron). The file headers record the units: wavelength in ``ANGSTROM`` and
+of 103000 samples from 1.3 nm to 77.6 micron, 13700 steps in each e-fold of
+wavelength from 68 nm to 2.7 micron and 14900 beyond. The file headers record
+the units: wavelength in ``ANGSTROM`` and
 flux in ``FLAM`` (erg/cm^2/s/Angstrom), the emergent flux at the stellar
 surface. The loader converts both through the header unit strings, so a file
 in other units fails loudly instead of being misread.
@@ -19,8 +20,8 @@ Interpolation. Between Teff nodes and between ``logg`` nodes the loader
 interpolates the logarithm of the flux linearly (bilinear in Teff and
 ``logg``). The flux falls exponentially with wavelength on the Wien side and
 the band depths of molecular absorbers change smoothly in log flux with
-temperature, so a linear blend in flux over-weights the hotter model by large
-factors in the ultraviolet where the node spacing is 100 K. At a node the
+temperature, so a linear blend in flux is too bright between the nodes: between nodes
+at 3500 and 3600 K by 7 percent at 200 nm and 1.5 percent at 550 nm. At a node the
 weight is exactly zero for the neighbor, so the node spectrum is returned
 unchanged.
 """

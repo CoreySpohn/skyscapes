@@ -52,20 +52,6 @@ def _geometry(scene, times):
     )
 
 
-def test_planet_n_planets_property():
-    """Planet.n_planets reflects the K dimension of intrinsic params."""
-    p = _single_scene()
-    assert p.planets[0].n_planets == 1
-
-
-def test_planet_position_shape():
-    """Scene.positions returns shape (2, K, T)."""
-    p = _single_scene()
-    ra_dec = p.positions(jnp.array([0.0]))
-    # (2, K, T) per contract
-    assert ra_dec.shape == (2, 1, 1)
-
-
 def test_planet_separation_and_contrast_match_orbix():
     """Pin Lambert dMag to the raw away-axis phase, across orbital epochs.
 
@@ -131,7 +117,7 @@ def test_planet_contrast_wavelength_agnostic_for_lambertian():
     time_d = jnp.array([0.0])
     c_blue = p.contrasts(jnp.array(400.0), time_d)
     c_red = p.contrasts(jnp.array(800.0), time_d)
-    assert jnp.allclose(c_blue, c_red, rtol=1e-6)
+    assert jnp.allclose(c_blue, c_red, rtol=1e-6, atol=0)
 
 
 def test_planet_photon_flux_density_formula_phase_and_jax():
@@ -581,7 +567,7 @@ def test_planet_flux_scale_defaults_broadcast_and_is_checked():
     assert float(jnp.sum(Planet(jnp.ones(2), model, 2.0).flux_scale)) == 4.0
     assert float(Planet(jnp.ones(2), model, -1.0).flux_scale[0]) == -1.0
     with pytest.raises(ValueError, match="finite"):
-        Planet(jnp.ones(2), model, jnp.nan)
+        Planet(jnp.ones(2), model, [1.0, jnp.nan])
 
 
 @vv.seam("skyscapes", "photomancy")

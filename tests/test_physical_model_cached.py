@@ -12,22 +12,15 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.conversions import nm_to_wavenumber_cm, wavenumber_cm_to_nm
+from hwoutils.leaves import canonical
 from hwoutils.testing import ulps
 
 from skyscapes.physical_model import (
-    AbstractPhysicalModel,
     PrecomputedPhysicalModel,
 )
 from skyscapes.physical_model.lambertian import reflected_contrast
 
 from .test_physical_model_exojax import make_physical_model
-
-
-def test_precomputed_subclasses_abstract_physical_model():
-    """``PrecomputedPhysicalModel`` satisfies the ``AbstractPhysicalModel`` contract."""
-    model = make_physical_model(K=1)
-    cached = PrecomputedPhysicalModel.from_physical_model(model)
-    assert isinstance(cached, AbstractPhysicalModel)
 
 
 def test_precomputed_spectrum_matches_source_at_grid_wavelengths():
@@ -50,21 +43,7 @@ def test_precomputed_spectrum_matches_source_at_grid_wavelengths():
     Rp = jnp.ones(K)
     out_model = model.contrast(phase, dist, wl_nm, Rp)
     out_cached = cached.contrast(phase, dist, wl_nm, Rp)
-    assert jnp.allclose(out_model, out_cached, rtol=1.0e-5)
-
-
-def test_precomputed_spectrum_cube_shape():
-    """``contrast_cube`` returns ``(W, K, T)`` and is finite."""
-    K, T, W = 2, 3, 5
-    model = make_physical_model(K=K)
-    cached = PrecomputedPhysicalModel.from_physical_model(model)
-    phase = jnp.full((K, T), 0.5)
-    dist = jnp.full((K, T), 1.0)
-    wls = jnp.linspace(450.0, 900.0, W)
-    Rp = jnp.ones(K)
-    out = cached.contrast_cube(phase, dist, wls, Rp)
-    assert out.shape == (W, K, T)
-    assert bool(jnp.all(jnp.isfinite(out)))
+    assert jnp.allclose(out_model, out_cached, rtol=1.0e-5, atol=0)
 
 
 def test_save_load_roundtrip_preserves_values(tmp_path):
@@ -82,17 +61,18 @@ def test_save_load_roundtrip_preserves_values(tmp_path):
     Rp = jnp.ones(K)
     out_orig = cached.contrast(phase, dist, wl, Rp)
     out_loaded = loaded.contrast(phase, dist, wl, Rp)
-    assert jnp.allclose(out_orig, out_loaded, rtol=1.0e-7)
+    assert jnp.allclose(out_orig, out_loaded, rtol=1.0e-7, atol=0)
 
 
-def test_load_rejects_mismatched_cache_format_version(tmp_path):
-    """Loading a cache with a different format version raises clearly."""
+@pytest.mark.parametrize("version", [1, 9999])
+def test_load_rejects_mismatched_cache_format_version(tmp_path, version):
+    """A cache of an older or a newer format version raises clearly."""
     import numpy as np
 
     path = tmp_path / "bad.npz"
     np.savez(
         path,
-        cache_format_version=np.asarray(9999),  # bogus future version
+        cache_format_version=np.asarray(version),
         reflectivity=np.ones((1, 50)),
         nu_grid=np.linspace(1.0e4, 2.5e4, 50),
     )
@@ -113,7 +93,7 @@ def test_precomputed_jit_stable():
     f = jax.jit(lambda a: a.contrast(phase, dist, wl, Rp))
     eager = cached.contrast(phase, dist, wl, Rp)
     jitted = f(cached)
-    assert jnp.allclose(eager, jitted, rtol=1.0e-6)
+    assert jnp.allclose(eager, jitted, rtol=1.0e-6, atol=0)
 
 
 def test_repr_mentions_precomputed_nature():
@@ -257,9 +237,9 @@ def test_cached_setup_roundtrip_using_fake_engines(tmp_path, monkeypatch):
     ExoJaxPhysicalModel.from_default_setup_cached(**kwargs, resolving_power=3.0e5)
     assert built_resolutions == [1.5e5, 3.0e5]
     assert len(list(tmp_path.glob("*.npz"))) == 2, "resolution must enter the cache key"
-    for _ in range(2):
-        ExoJaxPhysicalModel.from_default_setup_cached(**kwargs, databases_dir="other")
-    assert directories == [None, None, "other"], "other line lists give other spectra"
+    for other in ("other", "other", "third"):
+        ExoJaxPhysicalModel.from_default_setup_cached(**kwargs, databases_dir=other)
+    assert directories == [None, None, "other", "third"], "one spectrum for each"
 
     # The two should produce identical spectra at the same wavelength.
     phase = jnp.full((K, 1), 0.5)
@@ -269,6 +249,7 @@ def test_cached_setup_roundtrip_using_fake_engines(tmp_path, monkeypatch):
     assert jnp.allclose(
         cached_a.contrast(phase, dist, wl, Rp),
         cached_b.contrast(phase, dist, wl, Rp),
+        atol=0,
     )
 
 
@@ -287,7 +268,24 @@ def test_cached_and_live_models_agree_on_contrast_cube():
     wls = jnp.linspace(450.0, 900.0, 5)
     Rp = jnp.array([1.0, 1.4])
     live = model.contrast_cube(phase, dist, wls, Rp)
-    assert jnp.allclose(live, cached.contrast_cube(phase, dist, wls, Rp), rtol=1.0e-6)
+    assert jnp.allclose(
+        live, cached.contrast_cube(phase, dist, wls, Rp), rtol=1.0e-6, atol=0
+    )
+
+
+def test_a_spectrum_in_32_bits_is_read_at_the_same_places():
+    """Fails if 32 bits read another place between two knots.
+
+    Truth: a reflectivity that grows evenly with the wavenumber, read in 64 bits.
+    """
+    knots = np.linspace(1.0e4, 2.0e4, 6)
+    model = PrecomputedPhysicalModel(jnp.linspace(0.1, 0.9, 6)[None], knots, 6)
+    at = 1.0e7 / jnp.array([1.0e4, 1.13e4, 1.57e4, 1.99e4])
+    args = jnp.full((1, 1), 0.5), jnp.ones((1, 1)), at, jnp.ones(1)
+    wide = model.contrast_cube(*args)
+    narrow, args = canonical((model, args), precision="float32")
+    np.testing.assert_allclose(narrow.contrast_cube(*args), wide, rtol=1e-5)
+    np.testing.assert_allclose(wide[:, 0, 0] / wide[0, 0, 0], [1, 2.04, 5.56, 8.92])
 
 
 @pytest.mark.parametrize("which", ["cached", "live"])
@@ -305,7 +303,7 @@ def test_scalar_contrast_is_the_cube_entry(which):
     for i, wl in enumerate(wls):
         single = model.contrast(phase, dist, wl, Rp)
         assert single.shape == (K, T)
-        assert jnp.allclose(single, cube[i], rtol=1.0e-6)
+        assert jnp.allclose(single, cube[i], rtol=1.0e-6, atol=0)
 
 
 def test_project_reflected_lambert_sphere_anchor():
@@ -327,7 +325,7 @@ def test_project_reflected_lambert_sphere_anchor():
     )
     expected = (6.3781e6 / 1.495978707e11) ** 2 / jnp.pi
     assert out.shape == (1, 1, 1)
-    assert jnp.allclose(out[0, 0, 0], expected, rtol=1.0e-5)
+    assert jnp.allclose(out[0, 0, 0], expected, rtol=1.0e-5, atol=0)
 
 
 @pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])

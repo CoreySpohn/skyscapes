@@ -48,6 +48,11 @@ from scipy.special import lpmv
 _PLACES = 8
 # Wavelengths solved at a time; bounds the memory of a solve and of its slope.
 _BATCH = 100
+# Wavelengths that are solved in one section of a spectrum, and the most it holds.
+_SOLVED, _SECTION = 192, 8192
+# Mean way through a layer, in depths, of the light that turns round below it.
+_SLANT = 4.0
+_RIDGE = 1e-10  # tol: algorithm, of the likeness of a column to itself
 
 
 def _associated_legendre(mu, terms, orders):
@@ -146,6 +151,14 @@ def _layer(depth, E, F):
     return plus - minus, plus + minus - identity
 
 
+def _cut(moments, n):
+    """Moments that ``n`` directions resolve, and the one after them, as the cut."""
+    padded = jnp.zeros((2 * n + 1, *moments.shape[1:]), moments.dtype)
+    count = min(2 * n + 1, moments.shape[0])
+    padded = padded.at[:count].set(moments[:count])
+    return padded[: 2 * n], padded[2 * n]
+
+
 def _matrices(depth, share, moments, ground, n):
     """Solve one wavelength.
 
@@ -170,16 +183,11 @@ def _matrices(depth, share, moments, ground, n):
     stream = jnp.asarray(mu, dtype)
     diagonal = jnp.diag(1 / stream)
 
-    padded = jnp.zeros((2 * n + 1, moments.shape[1]), dtype)
-    count = min(2 * n + 1, moments.shape[0])
-    padded = padded.at[:count].set(moments[:count])
-    cut = padded[orders]
+    resolved, cut = _cut(moments, n)
     keep = 1 - cut @ share
     scaled = keep * depth
     # Kernel coefficients (2l + 1) of the scattering that remains, per layer.
-    coefficient = (2 * jnp.arange(orders, dtype=dtype) + 1)[:, None] * (
-        padded[:orders] - cut
-    )
+    coefficient = (2 * jnp.arange(orders, dtype=dtype) + 1)[:, None] * (resolved - cut)
     coefficient = (coefficient @ share).T / keep[:, None]  # (layers, order)
 
     def operators(c, parity, basis):
@@ -423,6 +431,20 @@ class Reflection(eqx.Module):
         return curve.T.reshape((*angle.shape, -1))
 
 
+def _as_columns(dtau, share, moments, ground):
+    """Give the arguments of :func:`reflect` one precision and one order of axes."""
+    require_float64("A reflected-light solve with directions")
+    # The widest float, which the line above made float64.
+    dtype = jax.dtypes.canonicalize_dtype(float)
+    dtau, share, moments, ground = (
+        jnp.asarray(a, dtype) for a in (dtau, share, moments, ground)
+    )
+    if moments.ndim == 2:
+        moments = moments[..., None]
+    ground = jnp.broadcast_to(ground, (dtau.shape[1],))
+    return dtau, jnp.moveaxis(share, -1, 0), moments, ground  # (waves, kinds, layers)
+
+
 # A loop outside of a compiled function is a new program at every call.
 @eqx.filter_jit
 def reflect(dtau, share, moments, ground, directions: int) -> Reflection:
@@ -447,23 +469,135 @@ def reflect(dtau, share, moments, ground, directions: int) -> Reflection:
     Raises:
         hwoutils.precision.PrecisionError: If float64 is not enabled.
     """
-    require_float64("A reflected-light solve with directions")
-    # The widest float, which the line above made float64.
-    dtype = jax.dtypes.canonicalize_dtype(float)
-    dtau, share, moments, ground = (
-        jnp.asarray(a, dtype) for a in (dtau, share, moments, ground)
-    )
-    if moments.ndim == 2:
-        moments = moments[..., None]
-    waves = dtau.shape[1]
-    ground = jnp.broadcast_to(ground, (waves,))
-    share = jnp.moveaxis(share, -1, 0)  # (waves, kinds, layers)
+    dtau, share, moments, ground = _as_columns(dtau, share, moments, ground)
 
     def at_wave(i):
         k = i if moments.shape[-1] > 1 else 0
         return _matrices(dtau[:, i], share[i], moments[..., k], ground[i], directions)
 
     matrices, depth, keep = jax.lax.map(
-        jax.checkpoint(at_wave), jnp.arange(waves), batch_size=_BATCH
+        jax.checkpoint(at_wave), jnp.arange(ground.size), batch_size=_BATCH
     )
     return Reflection(matrices, depth, keep, share, moments)
+
+
+def _shares_of_solved(absorbed, turning, rest):
+    """Choose the columns of a section to solve, and mix every point from them.
+
+    With the scattering held, what a column sends back is a sum over the paths of the
+    light, each dimmed by ``exp`` of the absorption along it. So two columns are alike
+    by the mean, over paths, of what both let through together. Paths that turn round
+    in one layer and cross those above it at slants of an exponential law give
+    ``1 / (1 + slant (a + b))``. Columns are taken one by one, each time the one that
+    those before it say least about, and a mix of the solved answers is the least
+    squares estimate of all others.
+
+    Args:
+        absorbed: Absorption on the way down to each layer, (layers, points).
+        turning: Share of the light that turns round in each layer, (layers,).
+        rest: All else in which two columns differ, each of order one, (what, points).
+
+    Returns:
+        The chosen points ``(solved,)``, and the weight of each of them in every
+        point, ``(points, solved)``.
+    """
+
+    def alike(absorbed, rest, j):
+        smooth = jnp.exp(-((rest - rest[:, j, None]) ** 2).sum(0) / 8)
+        both = absorbed + absorbed[:, j, None]
+        return smooth * (turning @ (1 / (1 + _SLANT * both)))
+
+    fixed = jax.lax.stop_gradient((absorbed, rest))
+
+    def choose(state, i):
+        left, known = state
+        j = jnp.argmax(left)
+        column = alike(*fixed, j) - known[:, j] @ known
+        column = column / jnp.sqrt(jnp.maximum(left[j], _RIDGE))
+        return (jnp.maximum(left - column**2, 0.0), known.at[i].set(column)), j
+
+    start = jax.lax.stop_gradient(turning) @ (1 / (1 + 2 * _SLANT * fixed[0]))
+    known = jnp.zeros((_SOLVED, start.size), start.dtype)
+    _, chosen = jax.lax.scan(choose, (start, known), jnp.arange(_SOLVED))
+    # Compared again in the backward pass, which else would keep every layer.
+    each = jax.checkpoint(lambda j: alike(absorbed, rest, j))
+    likeness = jax.lax.map(each, chosen)  # (solved, points)
+    among = likeness[:, chosen] + _RIDGE * jnp.eye(_SOLVED, dtype=start.dtype)
+    return chosen, jax.scipy.linalg.solve(among, likeness, assume_a="pos").T
+
+
+@eqx.filter_jit
+def reflect_spectrum(dtau, share, moments, ground, directions: int) -> Reflection:
+    """Solve a spectrum: as :func:`reflect`, for wavelengths in order on a fine grid.
+
+    A grid that resolves the lines of a gas has a hundred thousand points, and their
+    columns differ in little but the depth of the gas. In each section of the spectrum
+    192 columns are solved, and all others are mixed from them. Light scattered once
+    is exact at every point, as in :func:`reflect`. Up to 384 wavelengths are all
+    solved.
+
+    Args:
+        dtau: As in :func:`reflect`, with the wavelengths in order.
+        share: As in :func:`reflect`. What scatters may change along the spectrum as
+            smoothly as the scattering of a gas or a cloud does.
+        moments: As in :func:`reflect`.
+        ground: As in :func:`reflect`.
+        directions: As in :func:`reflect`.
+
+    Returns:
+        A :class:`Reflection`.
+    """
+    waves = jnp.shape(dtau)[1]
+    if waves <= 2 * _SOLVED:
+        return reflect(dtau, share, moments, ground, directions)
+    dtau, share, moments, ground = _as_columns(dtau, share, moments, ground)
+    count = -(-waves // _SECTION)
+    size = -(-waves // count)
+    # Sections of one size. The last ones overlap by the points that are missing.
+    points = np.linspace(0, waves - size, count).round().astype(int)[:, None]
+    points = points + np.arange(size)
+    place = jnp.linspace(-1.0, 1.0, size)
+
+    straight = 1 - (
+        moments[1] if len(moments) > 1 else 0 * moments[0]
+    )  # (kinds, waves)
+    scattered = dtau * jnp.einsum(
+        "wkl,kw->lw", share, jnp.broadcast_to(straight, (share.shape[1], waves))
+    )
+    absorbed = dtau * (1 - share.sum(1)).T
+
+    def section(at):
+        turned = scattered[:, at].mean(1)
+        above = jnp.cumsum(turned)
+        # Inside a cloud the way is longer than down and up again.
+        ways = [
+            jnp.cumsum(absorbed[:, at] * w[:, None], 0)
+            for w in (1 + 0 * above, 1 + above)
+        ]
+        turned = turned / jnp.where(above[-1] > 0, above[-1], 1.0)
+        turning = jnp.append(turned, 0.05 + 0.3 * jnp.exp(-above[-1]))
+        ways = [jnp.concatenate([way, way[-1:]]) for way in ways]
+        turning = turning / turning.sum() / len(ways)
+        return _shares_of_solved(
+            jnp.concatenate(ways),
+            jnp.tile(turning, len(ways)),
+            jnp.stack([place, 2 * ground[at], jnp.log1p(scattered[:, at].sum(0))]),
+        )
+
+    chosen, weights = jax.lax.map(section, jnp.asarray(points))
+    solved = jnp.take_along_axis(jnp.asarray(points), chosen, 1).ravel()
+    exact = reflect(
+        dtau[:, solved],
+        jnp.moveaxis(share[solved], 0, -1),
+        moments[..., solved] if moments.shape[-1] > 1 else moments,
+        ground[solved],
+        directions,
+    ).matrices
+    exact = exact.reshape(count, _SOLVED, *exact.shape[1:])
+    mixed = jnp.einsum("cps,csmij->cpmij", weights, exact)
+    matrices = jnp.zeros((waves, *mixed.shape[2:])).at[points].set(mixed)
+    _, cut = _cut(moments, directions)
+    keep = 1 - jnp.einsum(
+        "kw,wkl->wl", jnp.broadcast_to(cut, (share.shape[1], waves)), share
+    )
+    return Reflection(matrices, keep * dtau.T, keep, share, moments)

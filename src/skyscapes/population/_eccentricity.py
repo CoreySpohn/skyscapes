@@ -26,8 +26,8 @@ def rayleigh_eccentricity(scale, e_max=1.0):
     """Rayleigh eccentricity distribution of mode `scale`.
 
     Args:
-        scale: Mode of the density (0.049 is the Van Eylen et al. 2019 value
-            for compact multi-planet systems).
+        scale: Mode of the density (0.049 is the value of Van Eylen and Albrecht,
+            2015, ApJ 808, 126, for small planets in multi-planet systems).
         e_max: Upper cut of the eccentricity. The law itself has no end, and orbits
             are closed below 1.
 

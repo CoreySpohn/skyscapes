@@ -274,7 +274,7 @@ absolute_dates = 2451545.0 + 365.25 * 2.0
 print("scene time of two elapsed years [d]:", epoch.days(jd=absolute_dates))
 ```
 
-The first stellar timestamp sets `system.epoch`, split
+The first stellar timestamp sets `scene.epoch`, split
 into whole and fractional days on the host. The file states no time scale;
 the default `tdb` label applies without conversion. Stored stellar, spot,
 planet-table, and orbit reference times are always days from the first
@@ -282,8 +282,8 @@ stellar timestamp.
 
 To observe several files on a common clock, pass
 `epoch=shared_epoch` to the importer. Scene reads, including stellar flux,
-time-series planet contrast and `system.dynamics.solve`, take offsets from
-the shared epoch. Pass `system.epoch.days(jd=absolute_dates)` as host float64
+time-series planet contrast and `scene.dynamics.solve`, take offsets from
+the shared epoch. Pass `scene.epoch.days(jd=absolute_dates)` as host float64
 so each scene can subtract its own first-sample offset before narrowing.
 For varying float32 time arguments inside JIT, use the default first-sample
 epoch and difference the dates on the host first. The conventions for time in

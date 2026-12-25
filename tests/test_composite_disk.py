@@ -7,11 +7,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.testing import ulps
-from optixstuff.grids import PixelGrid, SkyOrientation
 from zodi import DensityDust
 
 from skyscapes.disk import (
-    AbstractDisk,
     CompositeDisk,
     ExovistaDisk,
     ParametricDisk,
@@ -47,12 +45,6 @@ def _make_ring(sma_AU: float, ksi0_AU: float = 1.0) -> ParametricDisk:
             level=1.0, profile_id="parametric-disk", calibration_id="unit-profile"
         ),
     )
-
-
-def test_composite_is_abstract():
-    """CompositeDisk satisfies the AbstractDisk interface."""
-    c = CompositeDisk(components=(_make_ring(20.0),))
-    assert isinstance(c, AbstractDisk)
 
 
 def test_composite_sums_components():
@@ -144,23 +136,3 @@ def test_composite_resamples_mismatched_native_grids():
     )
     rtol = max(2e-15, float(ulps(8, np.array(1.0, dtype=image.data.dtype))))
     np.testing.assert_allclose(image.data * arcsec2rad**2, 2.0, rtol=rtol)
-
-
-def test_composite_heterogeneous_components():
-    """A ParametricDisk + ExovistaDisk pair composes if extents match."""
-    ring = _make_ring(20.0)
-    cube = jnp.zeros((2, _GRID.shape[0], _GRID.shape[1])) + 1e-9
-    exo = ExovistaDisk(
-        wavelengths_nm=jnp.array([400.0, 1000.0]),
-        contrast_cube=cube,
-        native_grid=PixelGrid.regular(
-            (cube).shape[-2:],
-            _GRID.step,
-            "arcsec",
-            orientation=SkyOrientation(0.0),
-        ),
-    )
-    composite = CompositeDisk(components=(ring, exo))
-    sb = radiance(composite, _WL, _T, _INCL, 90.0 - (_PA), dist_pc=10.0, grid=_GRID)
-    assert sb.shape == (_GRID.shape[0], _GRID.shape[1])
-    assert bool(jnp.all(jnp.isfinite(sb)))

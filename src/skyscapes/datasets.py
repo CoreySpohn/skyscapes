@@ -5,7 +5,7 @@ Pooch-managed fetchers for test/example FITS fixtures. Owns the canonical
 
 The PHOENIX and ATLAS9 stellar model atmospheres are exceptions to the
 "hosted in the owning repository" rule: the grid is an upstream STScI
-reference-atlas product (about 11.5 MB per Teff node, 76 nodes), so every node
+reference-atlas product (9 to 12 MB per Teff node, 76 nodes), so every node
 is registered with its SHA-256 hash and fetched lazily from the archive when
 first requested. Registry names carry a ``-v1`` suffix; the bytes at the
 upstream URL are not versioned by STScI, so a hash mismatch means upstream
@@ -249,7 +249,7 @@ def fetch_phoenix(teff_K: int) -> str:
             ``list_phoenix()``.
 
     Returns:
-        Absolute path to ``phoenixm00_<teff_K>.fits`` in the cache.
+        Absolute path to the node's FITS file in the cache.
 
     Raises:
         ValueError: If ``teff_K`` is not a registered node.

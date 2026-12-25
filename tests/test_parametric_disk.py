@@ -197,6 +197,9 @@ def test_ports_match_the_legacy_references():
             np.testing.assert_allclose(
                 np.asarray(value), reference, rtol=0, atol=bound, err_msg=key
             )
+    # The lobes of the dust may be named in any order.
+    turned = ported_disk("exovista", 8, g0=0.6, g1=0.9, w0=0.25, w1=0.7)
+    assert eqx.tree_equal(turned, ported_disk("exovista", 8))
 
 
 # ---------------------------------------------------------------------------
@@ -321,6 +324,33 @@ def test_face_on_gaussian_layer_matches_its_closed_form(flaring):
     assert np.all(np.abs(expected * radii**2 - 1) > 0.01)
     tolerance = 1e-7
     np.testing.assert_allclose(image, expected, rtol=tolerance, atol=0)
+
+
+@vv.case("disk-brightness", "code-verification")
+def test_an_exponential_layer_is_drawn_as_one():
+    """Fails if a layer with another vertical exponent is drawn as a Gaussian one.
+
+    Truth: the density ``exp(-|z| / h)`` over that of the Gaussian, each integrated
+    with ``1 / (r^2 + z^2)`` along a face-on ray, for the same density in the midplane.
+    The layer is thick, ``h / r = 0.43``, so another shape differs by 9 percent. The
+    law has a kink in the midplane: one rule across it leaves 2.5 percent at 64 nodes.
+    Tolerance: the tail beyond the window, 1e-7 of the exponential.
+    """
+    thick = dict(ksi0_AU=0.3, g_HG_grid=(0.0, 0.0, 0.0))
+    radii = np.array([0.5, 0.7, 1.4])
+    light, gaussian = (
+        _point(ported_disk("grater", 64, gamma=g, **thick), radii, 0 * radii, 0.0)
+        for g in (1.0, 2.0)
+    )
+
+    def column(r, gamma):
+        height = 0.3 * r / 0.7
+        return quad(
+            lambda z: np.exp(-((z / height) ** gamma)) / (r * r + z * z), 0, np.inf
+        )[0]
+
+    expected = [column(r, 1) / column(r, 2) for r in radii]
+    np.testing.assert_allclose(light / gaussian, expected, rtol=2e-7)
 
 
 def _chord_reference(case, inclination_deg, east_AU, north_AU, position_angle_deg):
@@ -977,30 +1007,40 @@ def test_spline_difference_matrix_annihilates_low_order_weights():
 
 
 @vv.case("disk-brightness", "code-verification")
+class _TwoSides(MajorAxisDipole):
+    """A profile that is brighter on both ends of the major axis."""
+
+    def __call__(self, x_AU, y_AU):
+        side = (x_AU**2 - y_AU**2) / (x_AU**2 + y_AU**2)
+        return self.profile(x_AU, y_AU) * side
+
+
 def test_surface_brightness_calibrates_the_azimuthal_mean():
     """Fails if the calibration reads one point, or a density level is rescaled.
 
-    A belt with a major-axis dipole of equal strength, ``SurfaceBrightnessDust`` level 3
+    A belt that is brighter on one side of the major axis and on both of its ends, by
+    the strength of the belt, ``SurfaceBrightnessDust`` level 3
     (22 mag arcsec^-2 per zodi, solar host at 10 pc, reference radius the
     EEID, 1 AU). The mean face-on radiance over twelve azimuths at 1 AU (not
     the eight the calibration uses; exact for the dipole either way) equals
     ``3 10^(-8.8)`` times the 550 nm zero point per arcsec^2, from primitives.
     Tolerance basis: floating-point, 64 roundings (measured 8e-16 in float64).
-    A one-point read on the dipole axis is twice the mean,
-    so a point calibration fails. A density
-    level passes through unchanged.
+    A read at one point is three times the mean on the axis and nil beside it,
+    so a point calibration fails. A density level passes through unchanged, and a
+    level at a radius without dust is refused.
     """
     star = solar_star()
-    disk = _disk(
-        SumSurfaceDensity((_belt(), MajorAxisDipole(_belt()))),
-        amplitude=SurfaceBrightnessDust(level=3.0),
-    )
+    belts = _belt(), MajorAxisDipole(_belt()), _TwoSides(_belt())
+    disk = _disk(SumSurfaceDensity(belts), amplitude=SurfaceBrightnessDust(level=3.0))
     reads = np.asarray(_ring_reads(disk, star, 550.0, 1.0))
     zero = jy_to_photons_per_nm_per_m2(3636.0, 550.0)
     expected = 3 * 10 ** (-0.4 * 22) * zero / arcsec2rad**2
     np.testing.assert_allclose(reads.mean(), expected, rtol=float(ulps(64, 1.0)))
     # Azimuth 90 deg is north, the +x ansa of the dipole at position angle 0.
     assert abs(reads[3] / expected - 1) > 0.25
+    nowhere = SurfaceBrightnessDust(level=3.0, reference_radius_au=5.0)
+    with pytest.raises(RuntimeError, match="must scatter"):
+        _ring_reads(_disk(amplitude=nowhere), star, 550.0, 1.0)
     density = replace(_UNIT, level=2.5)
     assert float(density_level(density, _disk(), star=star, dist_pc=_DIST_PC)) == 2.5
 
@@ -1258,7 +1298,7 @@ def test_calibration_and_construction_errors_raise():
     )
     with pytest.raises(LookupError, match="node star"):
         density_level(chromatic.amplitude, chromatic, star=node_star, dist_pc=10.0)
-    for g, weights in (([1.5], []), ([0.5, 0.2], [-3.0])):
+    for g, weights in (([1.5], []), ([0.5, 0.2], [-0.1])):
         with pytest.raises(ValueError, match="must be finite and in"):
             AnchoredHenyeyGreensteinPhase(np.array(g), np.array(weights))
     with pytest.raises(ValueError, match="g must be finite and in"):
@@ -1270,6 +1310,8 @@ def test_calibration_and_construction_errors_raise():
         PowerExponentialVerticalProfile(0.1, 1.0, 1.0, 0.0)
     with pytest.raises(ValueError, match="taper_width_AU"):
         _belt(taper_width_AU=np.nan)
+    with pytest.raises(ValueError, match="inner_radius_AU < outer_radius_AU"):
+        _belt(inner_radius_AU=3.0, outer_radius_AU=0.3)
     with pytest.raises(ValueError, match="outer_log_width must be"):
         GaussianRingRadialProfile(1.2, 0.03, 0.0, 0.3, 3.0, 0.3)
     with pytest.raises(ValueError, match="dror must be"):
@@ -1307,8 +1349,12 @@ def test_calibration_and_construction_errors_raise():
                 viewing=Viewing(inclination_deg=30.0, position_angle_deg=0.0),
             )
         )
+    with pytest.raises(ValueError, match="reference_radius_au"):
+        _disk(amplitude=SurfaceBrightnessDust(level=1.0, reference_radius_au=0.0))
     with pytest.raises(ValueError, match="outside the knots"):
         TabulatedScatteringSpectrum(np.array([500.0, 600.0]), jnp.ones(2), 700.0)
+    read = _CHROMATIC(jnp.array([470.0, 480.0, 630.0]))
+    np.testing.assert_array_equal(np.isfinite(read), [False, True, False])
     with pytest.raises(ValueError, match="straddle"):
         _belt(outer_slope=1.0)
     with pytest.raises(ValueError, match="straddle zero"):
@@ -1331,6 +1377,8 @@ def test_calibration_and_construction_errors_raise():
         )
     with pytest.raises(ValueError, match="weights must have shape"):
         SplineRadialProfile(_KNOTS_AU, jnp.ones(8))
+    with pytest.raises(ValueError, match="strictly increasing"):
+        SplineRadialProfile(_KNOTS_AU[::-1], jnp.ones(9))
     with pytest.raises(ValueError, match="evenly spaced"):
         SplineRadialProfile(np.linspace(0.25, 4.0, 13), jnp.ones(9))
     with pytest.raises(ValueError, match="n_los_nodes"):
@@ -1404,6 +1452,17 @@ def test_point_image_and_scene_readers_agree_eagerly_and_under_jit():
         for other in (jitted, image, from_scene):
             np.testing.assert_allclose(other, eager, rtol=0, atol=tolerance)
         assert float(jnp.min(eager)) > 0
+
+
+def test_a_ring_beyond_another_one_is_drawn_whole():
+    """Fails if a sum of rings ends where its smallest one does. Exact but roundoff."""
+    near, far = _belt(outer_radius_AU=1.4), _belt(peak_radius_AU=2.0)
+    both, *alone = (
+        np.asarray(_point(_disk(ring, n_los_nodes=512), [0.0, 0.3], [1.0, 2.4], 60.0))
+        for ring in (SumSurfaceDensity((near, far)), near, far)
+    )
+    np.testing.assert_allclose(both, sum(alone), rtol=1e-6)
+    assert both[1] > 0
 
 
 def test_the_jacobian_is_finite_through_the_star():

@@ -288,7 +288,8 @@ class AbstractDisk(eqx.Module):
                 is at s u on the points, and ``pointing`` stays an angle on the sky.
 
         Returns:
-            Photons/s/m^2/nm on each point, shape (Q, *lattice.grid.shape).
+            Photons/s/m^2/nm on each point, shape
+            ``(Q, *lattice.grid.shape)``.
         """
         area_sr = cells.cell_area("sr")
         if magnification is not None:
