@@ -79,9 +79,11 @@ def with_sample_origin(scene, origin):
     Returns:
         The scene with its tables on the sample clock.
     """
+    # Counted here: inside ``tree_at`` an empty tuple of planets cannot be iterated.
+    groups = range(len(scene.planets))
 
     def table_clocks(s):
-        tables = (s.star, *(p.physical_model for p in s.planets))
+        tables = (s.star, *(s.planets[g].physical_model for g in groups))
         return tuple(t.sample_origin for t in tables if hasattr(t, "sample_origin"))
 
     return eqx.tree_at(

@@ -240,6 +240,28 @@ def test_header_is_host_data_beside_a_batchable_scene(scene_file):
         np.testing.assert_array_equal(row, expected)
 
 
+def test_a_star_without_planets_is_read_on_a_shared_clock(scene_file):
+    """Fails if a file read without its planets, such as a reference star, is refused.
+
+    Sample k has k + 1 Jy in every channel. The first sample is 30 years after the
+    epoch that the scene shares with others.
+    """
+    path = scene_file()
+    years = 30.0 + np.arange(3) * 2.0**-26
+    with fits.open(path, mode="update") as hdul:
+        hdul[5].data[:, 0] = years
+    scene = from_exovista(
+        path, planet_indices=[], load_disk=False, epoch=Epoch(2451545.0)
+    )
+    dates = years * (yr2s / d2s)
+    np.testing.assert_allclose(
+        scene.star.photon_flux_density(600.0, dates, dist_pc=scene.dist_pc),
+        np.arange(1, 4) * Jy / (h * _MID_600),
+        rtol=float(roundoff(1.0, n_ops=4, dtype=np.float32)),
+        atol=0,
+    )
+
+
 def test_new_layout_keeps_time_dependent_contrast_at_equal_phase(scene_file):
     """Phase-only regridding must not erase a factor-three illumination change."""
     scene = from_exovista(scene_file(), load_disk=False)
