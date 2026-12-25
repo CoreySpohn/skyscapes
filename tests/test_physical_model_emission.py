@@ -645,7 +645,7 @@ def test_earth_twin_ozone_and_water_bands_are_cooler_than_the_window(earth_twin)
 def test_ozone_uses_line_lists_in_the_infrared(earth_twin):
     """The thermal builder gives O3 a HITRAN opacity, not the PSG table."""
     o3 = next(s for s in earth_twin.opacities if s.name == "O3")
-    assert isinstance(o3.opa, OpaPremodit)
+    assert isinstance(o3.opa.built, OpaPremodit)
 
 
 @pytest.mark.slow
