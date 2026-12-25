@@ -389,14 +389,13 @@ for name, present, (east, north) in zip(
 Galaxies are extended, so `skyscapes.light.galaxy_flux` puts them on the points of an
 optic, as `lattice_flux` does with a disk. The core of a galaxy with a large Sersic
 index is far steeper than such points can follow. It is integrated on rings around the
-center, and the image is then right to 1e-4 of its peak.
+center, and the image is then right to 1e-4 of its peak for an index of 1 to 4 and a
+half-light radius of 0.25 $\lambda/D$ or more.
 
-## What the older renderer does with them
+## Their light in `Scene.sources`
 
-The renderer treats a field source like a planet without an orbit, and a galaxy
-like a disk: its profile is sampled on the scene grid and passed through the
-coronagraph's scene operator. Both put their light in the field-source term of the image, not
-in the exozodi. `Sources.field_sources` has shape `(W, Q, F, T)` and
+`Scene.sources` reads a scene on the nodes of a rule of several bands. In what it
+returns, `Sources.field_sources` has shape `(W, Q, F, T)` and
 `Sources.field_galaxies` shape `(W, Q, G, T)`, where `W` indexes the bands, `Q` the
 quadrature nodes inside a band (see [band integrals](band_integrals.md)), and `T` the times, in photons s$^{-1}$ m$^{-2}$
 nm$^{-1}$.

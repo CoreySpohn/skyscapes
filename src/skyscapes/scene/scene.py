@@ -240,7 +240,8 @@ class Scene(eqx.Module):
         dynamics: Orbix Jacobi chain, declared inner to outer.
         valid: Boolean B + (K,) mask; defaults to all True. Batched scenes
             contain exactly one stacked Planet group and no disk. Every
-            numeric leaf, including spectral grids, carries the batch axes.
+            array leaf carries the batch axes; a wavelength grid is static and
+            shared.
         disk: Optional extended source, the only exozodi (``AbstractDisk | None``):
             an ExoVista disk, a parametric disk, or an analytic exozodi model
             such as ``skyscapes.disk.AYOExozodi``.
@@ -270,9 +271,8 @@ class Scene(eqx.Module):
             star's ``flux_scale``. Unbatched scenes only; the host sky frame
             must then carry a proper motion.
         field_galaxies: Optional resolved background galaxies with Sersic
-            profiles (:class:`~skyscapes.scene.FieldGalaxies`). They are rendered
-            through the extended-source path, their light is reported in the
-            field-source rate (not the exozodi) and the host star's
+            profiles (:class:`~skyscapes.scene.FieldGalaxies`). Their light belongs
+            to the field and not to the exozodi, and the host star's
             ``flux_scale`` does not scale it. Unbatched scenes only; the host sky
             frame must carry a proper motion.
     """

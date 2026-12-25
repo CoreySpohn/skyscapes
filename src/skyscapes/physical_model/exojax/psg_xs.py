@@ -114,15 +114,13 @@ def _load_psg_xs_table(
 class PsgCrossSectionOpacity:
     """Cross-section-backed opacity from any PSG xs file.
 
-    Quacks like ExoJAX's ``OpaPremodit``: exposes
+    Takes the place of ExoJAX's ``OpaPremodit``: exposes
     ``xsmatrix(Tarr, pressure) -> (n_layers, n_nu)`` and a ``molmass``
-    attribute, so it slots into the same ``opa_engines`` tuple as the
-    line-list-backed opacity engines.
+    attribute.
 
-    Pressure broadening is ignored. The PSG cross-section files
-    describe electronic-continuum / pre-broadened absorption; the
-    pressure-dependence at typical atmospheric pressures is below
-    the photon-noise floor for HWO contrast levels. Temperature
+    The cross sections do not depend on pressure: the PSG files give none
+    for these electronic continua, and outside the file's wavelengths they
+    are zero. Temperature
     interpolation is linear against the file's temperature axis, with
     out-of-range temperatures clamped to the nearest endpoint.
 

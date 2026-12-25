@@ -1,4 +1,4 @@
-"""Ground components: what reflects, and by one less than that what emits."""
+"""Ground components: an albedo. The emissivity is one minus the albedo."""
 
 from __future__ import annotations
 

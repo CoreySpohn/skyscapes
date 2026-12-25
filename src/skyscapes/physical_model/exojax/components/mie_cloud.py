@@ -20,13 +20,13 @@ from .clouds import DEFAULT_CLOUD_LOG_SIGMA, N_CLOUD_MOMENTS, deck_depth
 class MieCloud(AbstractClouds):
     """Single-layer cloud with Mie-scattering optical properties.
 
-    The total cloud scattering optical depth is distributed vertically
-    via a softmax-Gaussian in log-pressure (same as
-    :class:`GrayCloud`). What's different is that the
-    single-scattering albedo and asymmetry parameter come from
-    pre-computed Mie cross-sections rather than being scalar
-    constants -- they vary with wavelength according to the
-    condensate's refractive index n(lambda) + k(lambda).
+    The total extinction optical depth is distributed vertically
+    via a Gaussian in log-pressure (same as :class:`GrayCloud`) and is
+    the same at every wavelength. The single-scattering albedo and the
+    asymmetry parameter come from pre-computed Mie cross-sections and
+    vary with wavelength, as the condensate's refractive index
+    n(lambda) + i k(lambda) makes them. The phase function is the
+    Henyey-Greenstein function of that asymmetry parameter.
 
     Cloud pressure and optical depth are fittable PyTree leaves. The Mie
     grids are built at engine time and shared across planets. Condensate,
@@ -48,7 +48,7 @@ class MieCloud(AbstractClouds):
         rg_um: Geometric mean particle radius [um].
         sigmag: Geometric standard deviation of the lognormal size
             distribution.
-        log_sigma: Cloud-deck vertical Gaussian half-width in
+        log_sigma: Standard deviation of the vertical Gaussian in
             log10(pressure) [dex].
     """
 
