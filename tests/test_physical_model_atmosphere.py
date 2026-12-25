@@ -382,6 +382,8 @@ def test_a_sum_holds_one_atmosphere_once(engines):
     for other in (_air(), warmer):
         with pytest.raises(ValueError, match="one atmosphere"):
             SumPhysicalModel((reflected, _pair(engines, other)[1]))
+    with pytest.raises(ValueError, match="named once"):
+        _air(species=reflected.atmosphere.species * 2)
     with pytest.raises(ValueError, match="built for 'N2'"):
         _pair(engines, _air(bulk="H2"))
     ground = WavelengthDependentSurface([-0.5], [300.0, 800.0], [1.0, 1.0])
