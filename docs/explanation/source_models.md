@@ -495,7 +495,8 @@ ph/s/m$^2$/nm/sr (the public method applies `flux_scale` to the private
   and the frame and time are ignored.
 - `LeinertZodi`: the full Leinert et al. (1998) position-dependent model. The surface
   brightness varies with ecliptic latitude and solar longitude, which it derives from
-  the frame's position and the time. It raises when the scene has no sky position.
+  the frame's position and the time. It raises when the scene has no sky position or
+  no date.
 - `PrecomputedZodi`: wraps an externally computed photon-radiance array in
   per-steradian units (for example from EXOSIMS) for fast lookup. It takes `held`, as
   in [Bring a spectrum](#bring-a-spectrum). The frame and time
@@ -529,8 +530,9 @@ plt.show()
 ```
 
 A target near the ecliptic sits in a zodiacal light a few times brighter than one at
-the pole, which the constant model cannot show. The constant model matches the table
-only where the table is at its brightest. How the two angles are derived for a
+the pole, which the constant model cannot show. At 90 degrees from the Sun the constant
+model equals the table at a latitude of 45 degrees. On the ecliptic the table is 2.5 times
+brighter, and at the pole it is a quarter dimmer. How the two angles are derived for a
 given target is on the [local zodi geometry page](local_zodi_geometry.md).
 
 ### Which zodi to use
