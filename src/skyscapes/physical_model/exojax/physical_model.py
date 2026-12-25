@@ -75,6 +75,7 @@ from .components import (
     RayleighScattering,
     build_bulk_prebuilt,
 )
+from .components.base import of_planet
 from .components.species import _prepare_species, _wavenumbers, _WhenNeeded
 
 # Default molecule set: the five-molecule biosignature set used in
@@ -650,7 +651,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         columns = [self._column(gas, deck, ground) for deck in self._decks(k)]
         if len(columns) == 1:
             return columns[0]
-        cover = self._atmosphere().cloud_cover[k]
+        cover = of_planet(self._atmosphere().cloud_cover, k)
         return cover * columns[0] + (1 - cover) * columns[1]
 
     def _reflection_one_planet(self, k: int) -> Reflection:
@@ -689,7 +690,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         return eqx.tree_at(
             lambda r: r.cover,
             stacked,
-            self._atmosphere().cloud_cover[k],
+            of_planet(self._atmosphere().cloud_cover, k),
             is_leaf=lambda x: x is None,
         )
 

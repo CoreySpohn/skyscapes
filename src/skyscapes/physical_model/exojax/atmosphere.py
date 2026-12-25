@@ -31,6 +31,7 @@ from .components import (
     MolecularSpecies,
     NoCloud,
 )
+from .components.base import of_planet
 from .components.species import _check_species_planet_axis
 
 _DEX = 0.02  # tol: physical, a gravity that is written with three digits
@@ -262,7 +263,7 @@ class AbstractExoJaxModel(AbstractPhysicalModel):
                 "state log_gravity_cgs on the Atmosphere, or read the planet "
                 "through a Scene, which knows its mass and radius"
             )
-        return 10.0 ** log_gravity[k]
+        return 10.0 ** of_planet(log_gravity, k)
 
     def _gases_at(self, k: int) -> tuple[MolecularSpecies, ...]:
         """Each opacity with the atmosphere's mixing ratios of planet ``k``."""

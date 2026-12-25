@@ -71,6 +71,7 @@ from ..base import AbstractTimedModel
 from .atmosphere import AbstractExoJaxModel, Atmosphere, _opacities
 from .cia import TabulatedCIA, cia_path, load_cia
 from .components import Absorption, MolecularSpecies
+from .components.base import of_planet
 from .components.species import _prepare_species, _wavenumbers, _WhenNeeded
 
 # Optical depth of the opaque ground layer; exp(-tau / mu) underflows to
@@ -409,7 +410,7 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
                 jnp.asarray(self.surface_pressure_bar), k
             )
         else:
-            ground_K = air.surface_temperature_K[k]
+            ground_K = of_planet(air.surface_temperature_K, k)
         dtype = _working_dtype(temperature, gravity, ground_K, albedo)
         pressure = jnp.asarray(np.asarray(self.rt_engine.pressure), dtype=dtype)
         dtau = self.absorption.compute(

@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 
-from .base import AbstractClouds, Contribution
+from .base import AbstractClouds, Contribution, of_planet
 
 # Typical liquid-water terrestrial cloud values: pure scattering
 # (ssa = 1, no internal absorption at visible/NIR), strongly forward-
@@ -40,9 +40,9 @@ def deck_depth(cloud, k: int, pressure: Array, n_nu: int) -> Array:
     Returns:
         Optical depths, shape ``(n_layers, n_nu)``, the same at every wavenumber.
     """
-    offset = jnp.log10(pressure) - cloud.log_pressure_bar[k]
+    offset = jnp.log10(pressure) - of_planet(cloud.log_pressure_bar, k)
     weights = jax.nn.softmax(-0.5 * (offset / cloud.log_sigma) ** 2)
-    layers = 10.0 ** cloud.log_opt_depth[k] * weights
+    layers = 10.0 ** of_planet(cloud.log_opt_depth, k) * weights
     return jnp.broadcast_to(layers[:, None], (layers.size, n_nu))
 
 
