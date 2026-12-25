@@ -171,21 +171,16 @@ def test_leinert_refuses_an_unplaced_frame_and_the_others_do_not():
 def test_leinert_refuses_a_scene_without_a_date():
     """Fails if a scene without a date gets the Sun of day zero.
 
-    Neither an epoch nor an absolute time says when the target is seen. A Julian date
-    given as the time, with the epoch left at day zero, is a date: it gives the radiance
-    of the same instant counted from an epoch. In 32 bits such a date resolves a quarter
-    of a day, in which the Sun moves by a quarter of a degree.
+    The epoch says when the target is seen. A Julian date given as the time, with the
+    epoch left at day zero, is refused too: in 32 bits it resolves a quarter of a day.
     """
     wave = jnp.array([550.0])
     undated = SkyFrame(10.0, ra_deg=100.0, dec_deg=-20.0)
     model = LeinertZodi()
     for read in (model.photon_radiance, eqx.filter_jit(model.photon_radiance)):
-        for time_d in (TIME_D, [TIME_D, 2461000.5]):
-            with pytest.raises(RuntimeError, match="no date"):
+        for time_d in (TIME_D, 2461000.5):
+            with pytest.raises(ValueError, match="no date"):
                 read(wave[0], undated, jnp.asarray(time_d))
-        dated = read(wave, FRAME, jnp.asarray(TIME_D))
-        julian = read(wave, undated, jnp.asarray(2461000.5 + TIME_D))
-        np.testing.assert_allclose(julian, dated, rtol=2e-3, atol=0)
     assert np.isfinite(AYOZodi().photon_radiance(wave, undated, TIME_D)).all()
 
 

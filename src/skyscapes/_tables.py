@@ -190,6 +190,9 @@ def read_table(held, knots, values, wavelength_nm, at=None, at_knots=None, point
     return jnp.where(inside, rows, jnp.nan)
 
 
+_OUTSIDE = "{source} cannot extrapolate. Use wavelengths from {low:g} to {high:g} nm."
+
+
 def covered_wavelength(wave, nu_grid: HostGrid, source: str):
     """Refuse wavelengths beside a spectrum on a wavenumber grid, and return the rest.
 
@@ -206,8 +209,15 @@ def covered_wavelength(wave, nu_grid: HostGrid, source: str):
     ends = wavenumber_cm_to_nm(nu_grid.values[[0, -1]])
     if len(nu_grid) == 1:
         return wave
-    inside = checked_wavelength(wave, Knots(np.sort(ends)), source)
-    return inside if isinstance(wave, jax.Array) else wave
+    low, high = np.sort(ends)
+    if isinstance(wave, jax.Array):
+        return checked_wavelength(wave, Knots(np.array([low, high])), source)
+    host = np.asarray(wave, dtype=float)
+    beside = (host < low) & ~same_wavelength(host, low)
+    beside |= (host > high) & ~same_wavelength(host, high)
+    if np.any(beside):
+        raise ValueError(_OUTSIDE.format(source=source, low=low, high=high))
+    return wave
 
 
 def checked_wavelength(wave, knots: Knots, source: str):
@@ -232,7 +242,7 @@ def checked_wavelength(wave, knots: Knots, source: str):
     wave = eqx.error_if(
         wave,
         jnp.any(below | above),
-        f"{source} cannot extrapolate. Use wavelengths from {low:g} to {high:g} nm.",
+        _OUTSIDE.format(source=source, low=low, high=high),
     )
     # The move onto an end is a constant, so the table's slope there is kept.
     return wave + jax.lax.stop_gradient(

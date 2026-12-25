@@ -341,7 +341,7 @@ def test_a_read_between_close_knots_follows_the_line(repeated, jit):
     values = np.array([0.2, 0.5, 0.8])
     if repeated:
         knots = np.array([17000.0001, 17000.0001, 18000.0002])
-        wave, albedo = 600.00001, values[1]
+        wave, albedo = float(wavenumber_cm_to_nm(knots[0])), values[1]
     else:
         knots = np.array([17857.142, 17857.152, 18868.0])
         wave = float(wavenumber_cm_to_nm((knots[0] + knots[1]) / 2))
@@ -395,9 +395,20 @@ def test_a_computed_spectrum_is_points_by_either_route(directions):
         assert np.all(np.abs(high - low) > 0)
         # Beside the grid a straight line would go on to negative light.
         beside = wavenumber_cm_to_nm(np.array([0.9 * nu[0], nu[1]]))
-        for asked in (beside, jnp.asarray(beside)):
-            with pytest.raises(eqx.EquinoxRuntimeError, match="cannot extrapolate"):
-                source.contrast_cube(phase, distance, asked, radius)
+        compiled = eqx.filter_jit(
+            lambda nm, source=source: source.contrast_cube(phase, distance, nm, radius)
+        )
+        refusals = ValueError, eqx.EquinoxRuntimeError
+        for asked in (beside, jnp.asarray(beside), float(beside[0])):
+            nm = asked if np.ndim(asked) else [asked]
+            for read in (
+                compiled,
+                lambda nm: source.contrast_cube(  # noqa: B023
+                    phase, distance, nm, radius
+                ),
+            ):
+                with pytest.raises(refusals, match="cannot extrapolate"):
+                    jax.block_until_ready(read(nm))
 
 
 def test_a_scalar_read_accepts_one_wavelength_only():
