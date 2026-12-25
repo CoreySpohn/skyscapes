@@ -325,6 +325,9 @@ class FlatStar(AbstractStar):
         return f"FlatStar(flux={self.flux_phot_per_nm_m2:.3g} ph/s/m^2/nm{diameter})"
 
 
+_SMALLEST_STAR_M = 1e4  # tol: physical, a neutron star; less is likely in solar radii
+
+
 class BlackbodyStar(AbstractStar):
     """Planck blackbody spectrum diluted by the star's distance.
 
@@ -352,8 +355,9 @@ class BlackbodyStar(AbstractStar):
 
     def __check_init__(self):
         """Refuse a star without a temperature or a size."""
-        for name in ("teff_K", "radius_m"):
-            require_range(name, getattr(self, name), 0.0, open_low=True)
+        require_range("teff_K", self.teff_K, 0.0, open_low=True)
+        name = "radius_m, in meters (the Sun has 6.957e8),"
+        require_range(name, self.radius_m, _SMALLEST_STAR_M)
 
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
         """Small-angle diameter, 2 R / d, in arcseconds.
