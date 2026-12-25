@@ -635,7 +635,7 @@ class OccurrencePopulation(eqx.Module):
                 star_key = jax.random.fold_in(world_key, star.star_id)
                 return self._sample_star(star_key, star, cumulative, stable)
 
-            return jax.lax.map(one, stars)
+            return jax.vmap(one)(stars)
 
         systems, planets, too_many = jax.lax.map(world, jnp.arange(n_worlds))
         reasons = _not_positive(stars) | self._not_rates()
