@@ -115,7 +115,9 @@ def vmr_dict_to_mmr_dict(
     Computes mean molecular weight from the supplied VMRs plus the
     bulk-gas residual (mmr_bulk = 1 - sum(vmrs_tracked), in VMR
     space; then convert all to mass). The molar masses are those of the
-    opacities, so a column of gas holds the VMR that was asked for. Used internally by
+    tabulated cross sections, so a column of gas holds the VMR that was asked for. A
+    line list has the mass of the main isotope: with one, a column holds 0.16 percent
+    more SO2 and 0.03 percent more O3. Used internally by
     :func:`vmr_dict_to_log_mmr_dict`; exposed here for inspection.
 
     Args:
