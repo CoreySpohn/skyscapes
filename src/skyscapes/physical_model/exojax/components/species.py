@@ -436,11 +436,12 @@ def _check_species_planet_axis(gases, n_planets: int, rt_engine) -> None:
 
 
 def recipe_default_molmass(name: str) -> float:
-    """Fallback molar mass [g/mol] when HITRAN provides no entry.
+    """Molar mass [g/mol] that the opacity of a molecule carries.
 
-    Uses ExoJAX's ``molinfo.molmass`` lookup. Used when the species
-    has no HITRAN lines in the configured wavenumber range and we
-    therefore can't construct an MdbHitran to get the value from.
+    It is that of the recipe for tabulated cross sections, and otherwise
+    ExoJAX's ``molinfo.molmass``, the mass of the main isotope, which the
+    line list gives too. So it also serves where a molecule has no HITRAN
+    lines in the configured wavenumber range.
 
     Args:
         name: Molecule name known to ExoJAX's ``molinfo``.
@@ -448,6 +449,9 @@ def recipe_default_molmass(name: str) -> float:
     Returns:
         Molar mass [g/mol].
     """
+    recipe = MOLECULE_RECIPES.get(name)
+    if recipe is not None and recipe.psg_xs_molmass is not None:
+        return recipe.psg_xs_molmass
     return float(molinfo.molmass(name))
 
 

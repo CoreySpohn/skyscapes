@@ -50,25 +50,7 @@ from .components import (
     StratosphericPeakMmr,
     TroposphericMmr,
 )
-from .components.species import (
-    BULK_GAS_RECIPES,
-)
-
-# Approximate molar masses [g/mol]. For Rayleigh + opacity we use the
-# value ExoJAX returns from its HITRAN-isotope-1 lookup or the
-# Chappuis-O3 constant; the values below are used only for the
-# VMR <-> MMR conversion in this module.
-_MOLMASS_TABLE: dict[str, float] = {
-    "H2O": 18.015,
-    "CO2": 43.989,
-    "CH4": 16.043,
-    "O2": 31.989,
-    "O3": 47.984,
-    "CO": 27.995,
-    "N2O": 44.013,
-    "SO2": 63.962,
-}
-
+from .components.species import BULK_GAS_RECIPES, recipe_default_molmass
 
 # ---------------------------------------------------------------------------
 # Earth-epoch VMRs from an Earth-through-time table
@@ -124,15 +106,6 @@ EARTH_MODERN_VMRS: dict[str, float] = {
 # ---------------------------------------------------------------------------
 
 
-def _mol_mass(name: str) -> float:
-    if name in _MOLMASS_TABLE:
-        return _MOLMASS_TABLE[name]
-    raise KeyError(
-        f"No molmass for {name!r}. Add it to "
-        f"skyscapes.physical_model.exojax.presets._MOLMASS_TABLE."
-    )
-
-
 def vmr_dict_to_mmr_dict(
     vmrs: dict[str, float],
     bulk_gas: str = "N2",
@@ -141,7 +114,8 @@ def vmr_dict_to_mmr_dict(
 
     Computes mean molecular weight from the supplied VMRs plus the
     bulk-gas residual (mmr_bulk = 1 - sum(vmrs_tracked), in VMR
-    space; then convert all to mass). Used internally by
+    space; then convert all to mass). The molar masses are those of the
+    opacities, so a column of gas holds the VMR that was asked for. Used internally by
     :func:`vmr_dict_to_log_mmr_dict`; exposed here for inspection.
 
     Args:
@@ -170,11 +144,9 @@ def vmr_dict_to_mmr_dict(
             f"residual would be negative. Reduce tracked VMRs."
         )
 
-    m_mean = (
-        sum(vmrs[name] * _mol_mass(name) for name in vmrs) + vmr_bulk * bulk_molmass
-    )
-
-    return {name: vmr * _mol_mass(name) / m_mean for name, vmr in vmrs.items()}
+    masses = {name: vmr * recipe_default_molmass(name) for name, vmr in vmrs.items()}
+    m_mean = sum(masses.values()) + vmr_bulk * bulk_molmass
+    return {name: mass / m_mean for name, mass in masses.items()}
 
 
 def vmr_dict_to_log_mmr_dict(
