@@ -7,14 +7,12 @@ mass-mixing ratios at construction time using a bulk gas (default
 N2) to fill the residual, returning the dict shape
 ``Atmosphere`` takes as ``species``.
 
-The four Earth-epoch presets bracket the modern oxygenated atmosphere
-plus three earlier states (Archean, Early Proterozoic, Late
-Proterozoic) drawn from a published "Earth through time" biosignature
-table. Source attribution lives with whoever updates these values --
-update the table here and note the source in your commit message or
-local documentation.
-
-I got these from Natasha Latouf and she has citations... somewhere.
+The four Earth-epoch presets are the modern atmosphere and three earlier
+states. The modern H2O, O2 and O3 are the column means of Feng et al. (2018,
+AJ 155, 200). The Late Proterozoic CO2, CH4, O2 and N2O are those of
+Kaltenegger et al. (2007, ApJ 658, 598, Table 1) 2.0 Gyr ago, and the Early
+Proterozoic O2 is theirs 2.4 Gyr ago. The source of the other values is not
+recorded: check them before you rest a result on them.
 
 Example::
 
@@ -39,6 +37,8 @@ Example::
 """
 
 from __future__ import annotations
+
+from math import exp, log, log10, pi, sqrt
 
 import jax.numpy as jnp
 from hwoutils.leaves import require_range
@@ -112,16 +112,15 @@ def vmr_dict_to_mmr_dict(
 ) -> dict[str, float]:
     """Convert volume-mixing-ratio dict to mass-mixing-ratio dict.
 
-    Computes mean molecular weight from the supplied VMRs plus the
-    bulk-gas residual (mmr_bulk = 1 - sum(vmrs_tracked), in VMR
-    space; then convert all to mass). The molar masses are those of the
+    The bulk gas has the VMR that is left, ``1 - sum(vmrs)``, and
+    ``MMR = VMR * molmass / mean molmass``. The molar masses are those of the
     tabulated cross sections, so a column of gas holds the VMR that was asked for. A
     line list has the mass of the main isotope: with one, a column holds 0.16 percent
     more SO2 and 0.03 percent more O3. Used internally by
     :func:`vmr_dict_to_log_mmr_dict`; exposed here for inspection.
 
     Args:
-        vmrs: ``{name: VMR}`` for tracked molecules. Sum must be < 1
+        vmrs: ``{name: VMR}`` for tracked molecules. Their sum is at most 1
             (the residual is the bulk gas).
         bulk_gas: Name of the implicit residual gas (``"N2"`` for
             terrestrial atmospheres, ``"H2"`` for gas giants, ...).
@@ -169,7 +168,7 @@ def vmr_dict_to_log_mmr_dict(
     :func:`vmr_dict_to_earth_profile_dict` instead.
 
     Args:
-        vmrs: ``{name: VMR}`` for tracked molecules. Sum must be < 1.
+        vmrs: ``{name: VMR}`` for tracked molecules. Their sum is at most 1.
         K: Number of planets; each returned array has length ``K``.
         bulk_gas: Name of the implicit residual gas, a key of
             :data:`BULK_GAS_RECIPES`.
@@ -186,16 +185,19 @@ def vmr_dict_to_log_mmr_dict(
 # ---------------------------------------------------------------------------
 
 # Tropopause pressure [bar] where Earth's cold trap drops H2O mmr by
-# roughly three orders of magnitude. ~10 km altitude on Earth.
+# roughly three orders of magnitude. ~16 km altitude on Earth.
 _H2O_COLD_TRAP_PRESSURE_BAR = 0.1
 _H2O_COLD_TRAP_DECADES_DROP = 3.0  # mmr above is 1e-3 * mmr below
 _H2O_COLD_TRAP_WIDTH_DECADES = 0.2  # sharpness of the sigmoid
 
-# Earth's O3 column has a Gaussian-shaped concentration profile peaked
-# in the stratosphere. Peak pressure ~10 mbar ~25--30 km altitude;
-# half-decade Gaussian width.
+# Earth's O3 mixing ratio peaks in the stratosphere, at ~10 mbar (~30 km).
 _O3_PEAK_PRESSURE_BAR = 0.01
 _O3_PEAK_SIGMA_DECADES = 0.5
+# Mean over a column down to 1 bar of a Gaussian in log pressure with a peak of one.
+_ln_width = log(10.0) * _O3_PEAK_SIGMA_DECADES
+_O3_MEAN_OVER_PEAK = (
+    _O3_PEAK_PRESSURE_BAR * _ln_width * sqrt(2 * pi) * exp(_ln_width**2 / 2)
+)
 
 
 def vmr_dict_to_earth_profile_dict(
@@ -210,18 +212,14 @@ def vmr_dict_to_earth_profile_dict(
     from uniform, the function builds:
 
       - **H2O**: :class:`TroposphericMmr` with the supplied VMR below
-        the cold trap and a 3-decade drop above (parametrized at
-        ``P = 0.1 bar``).
-      - **O3**: :class:`StratosphericPeakMmr` with the supplied VMR as
-        the peak value at ``P = 10 mbar`` (Gaussian width 0.5 dex).
-
-    All values are taken from canonical Earth-atmosphere structure --
-    customize by constructing your own profile dict if you need to
-    fit per-planet profile parameters in an HMC retrieval.
+        the cold trap at ``P = 0.1 bar`` and a thousandth of it above.
+      - **O3**: :class:`StratosphericPeakMmr` around ``P = 10 mbar``
+        (standard deviation 0.5 dex). Its peak is 18 times the supplied VMR,
+        so that a column down to 1 bar holds as much O3 as with a uniform one.
 
     Args:
         vmrs: ``{name: VMR}``; H2O VMR is interpreted as the
-            tropospheric value, O3 VMR as the stratospheric peak.
+            tropospheric value, O3 VMR as the mean over the column.
         K: Number of planets (per-planet broadcasting).
         bulk_gas: Implicit residual gas name.
 
@@ -246,7 +244,7 @@ def vmr_dict_to_earth_profile_dict(
             )
         elif name == "O3":
             profiles[name] = StratosphericPeakMmr(
-                log_peak_mmr=jnp.full((K,), log_mmr_val),
+                log_peak_mmr=jnp.full((K,), log_mmr_val - log10(_O3_MEAN_OVER_PEAK)),
                 log_peak_pressure_bar=jnp.full(
                     (K,), float(jnp.log10(_O3_PEAK_PRESSURE_BAR))
                 ),

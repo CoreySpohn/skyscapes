@@ -30,6 +30,8 @@ from skyscapes.physical_model.exojax import (
     PolynomialTPProfile,
     build_exojax_emission_engines,
     build_exojax_engines,
+    vmr_dict_to_earth_profile_dict,
+    vmr_dict_to_mmr_dict,
 )
 
 # A grid of this size tests the plumbing, not spectral convergence.
@@ -348,3 +350,13 @@ def test_a_sum_holds_one_atmosphere_once(engines):
     assert len(amounts) == 1
     with pytest.raises(ValueError, match="one atmosphere"):
         SumPhysicalModel((reflected, _pair(engines, _air())[1]))
+
+
+def test_earth_profile_keeps_the_ozone_column():
+    """The peaked ozone has the mean over the column that was asked for."""
+    vmrs = {"O2": 0.21, "O3": 7e-7}
+    edges = np.geomspace(1e-7, 1.0, 2001)
+    centers = np.sqrt(edges[1:] * edges[:-1])
+    ozone = vmr_dict_to_earth_profile_dict(vmrs)["O3"].evaluate(jnp.asarray(centers))
+    mean = np.sum(np.asarray(ozone) * np.diff(edges))
+    np.testing.assert_allclose(mean, vmr_dict_to_mmr_dict(vmrs)["O3"], rtol=1e-4)
