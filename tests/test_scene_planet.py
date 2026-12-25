@@ -58,6 +58,14 @@ def test_planet_n_planets_property():
     assert p.planets[0].n_planets == 1
 
 
+def test_elements_for_another_number_of_planets_are_refused():
+    """Fails if the message does not name the element that has one entry too many."""
+    for name in ("i_rad", "M0_rad", "mass"):
+        said = "planet_mass_Msun" if name == "mass" else name
+        with pytest.raises(ValueError, match=rf"{said} has the shape .* for 1 planets"):
+            _single_scene(**{name: jnp.ones(2) if name != "mass" else jnp.ones((2, 1))})
+
+
 def test_planet_position_shape():
     """Scene.positions returns shape (2, K, T)."""
     p = _single_scene()

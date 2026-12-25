@@ -647,6 +647,21 @@ class Scene(eqx.Module):
         """
         planets = (planets,) if isinstance(planets, Planet) else tuple(planets)
         count = sum(p.n_planets for p in planets)
+        for name, value in dict(
+            planet_mass_Msun=planet_mass_Msun,
+            a_AU=a_AU,
+            e=e,
+            i_rad=i_rad,
+            W_rad=W_rad,
+            w_rad=w_rad,
+            M0_rad=M0_rad,
+            epoch_d=epoch_d,
+        ).items():
+            if np.shape(value) not in ((), (1,), (count,)):
+                raise ValueError(
+                    f"{name} has the shape {np.shape(value)} for {count} planets: give "
+                    "one number for all, or one for each"
+                )
         if order is None:
             if not is_concrete(a_AU):
                 raise ValueError(
