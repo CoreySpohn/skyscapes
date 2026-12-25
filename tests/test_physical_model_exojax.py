@@ -272,6 +272,16 @@ def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
     assert events == ["extract", "close"]
 
 
+@pytest.mark.parametrize("n_layers", [4, 100])
+def test_the_gas_ends_at_the_ground(n_layers):
+    """Fails if the two end pressures are those of layer middles, which adds gas."""
+    engines = build_exojax_engines(
+        molecules=(), bulk_gas=None, n_layers=n_layers, n_wavenumbers=8
+    )
+    gas = np.sum(engines["rt_engine"].dParr)
+    np.testing.assert_allclose(gas, 1.0 - 1e-5, rtol=1e-6)
+
+
 def test_default_grid_resolving_power():
     """The default 400-1000 nm grid resolves lines at R_grid = 150000."""
     engines = build_exojax_engines(molecules=(), bulk_gas=None, n_layers=2)

@@ -221,10 +221,13 @@ def build_exojax_engines(
             stacklevel=2,
         )
 
+    # ExoJAX takes the pressures at the middles of the first and the last layer. These
+    # are half a step inside, so that the gas ends at the two pressures asked for.
+    half_step = (pressure_btm_bar / pressure_top_bar) ** (0.5 / n_layers)
     rt_engine = ArtReflectPure(
         nu_grid=nu_grid,
-        pressure_top=pressure_top_bar,
-        pressure_btm=pressure_btm_bar,
+        pressure_top=pressure_top_bar * half_step,
+        pressure_btm=pressure_btm_bar / half_step,
         nlayer=n_layers,
     )
 
