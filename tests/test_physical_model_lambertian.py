@@ -23,6 +23,14 @@ def test_lambertian_is_abstract_physical_model():
     assert "[0.3, 0.3, 0.3, ... (N=4)]" in repr(many)
 
 
+def test_an_albedo_that_no_planet_has_is_refused():
+    """Fails if an albedo in percent, or one that is no row, passes in silence."""
+    LambertianPhysicalModel(Ag=[0.0, 1.4])
+    for wrong, words in ((0.3, r"\[0.3\]"), ([30.0], "not percent"), ([-0.3], "Ag")):
+        with pytest.raises(ValueError, match=words):
+            LambertianPhysicalModel(Ag=wrong)
+
+
 def test_lambertian_phase_zero_angle():
     """At beta=0 (full illumination), Lambert phase = 1."""
     lamb = LambertianPhysicalModel(Ag=jnp.array([0.3]))

@@ -10,7 +10,7 @@ from hwoutils.conversions import (
     spherical_to_geometric_albedo,
     wavenumber_cm_to_nm,
 )
-from hwoutils.leaves import as_float_leaf, is_concrete
+from hwoutils.leaves import as_float_leaf, is_concrete, require_range
 from hwoutils.numerics import round_up, split_host
 from jaxtyping import Array
 
@@ -206,14 +206,24 @@ def project_reflected(
     )
 
 
+_BRIGHTEST = 2.0  # tol: physical, geometric albedo that no known body reaches
+
+
 class LambertianPhysicalModel(AbstractPhysicalModel):
     """Lambertian reflector.
 
     Attributes:
-        Ag: Geometric albedo, shape ``(K,)``.
+        Ag: Geometric albedo, a share and not percent, shape ``(K,)``.
     """
 
     Ag: Array = eqx.field(converter=as_float_leaf)
+
+    def __check_init__(self):
+        """Require one albedo per planet, and one that a planet can have."""
+        if self.Ag.ndim == 0:
+            raise ValueError("Ag holds one albedo per planet: write [0.3] for one")
+        # The brightest body known is Enceladus with 1.4. More is likely in percent.
+        require_range("Ag, a share and not percent,", self.Ag, 0.0, _BRIGHTEST)
 
     def contrast(
         self,
