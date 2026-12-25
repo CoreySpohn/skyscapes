@@ -171,9 +171,8 @@ class LeinertZodi(AbstractLocalZodi):
     normalization differs slightly from the absolute table value. The table is empty
     within 10 to 15 degrees of the Sun, where the value returned is too dim.
 
-    The brightness depends on where the Sun is, so the scene needs a date: an
-    ``epoch``, or absolute Julian dates as ``time_d`` when the epoch is left at day
-    zero. A date before 1858 is refused as a missing one.
+    The brightness depends on where the Sun is, so the scene needs a date, its
+    ``epoch``. One before 1858 is refused as a missing one.
 
     Attributes:
         flux_scale: Dimensionless factor on the local zodi alone, default one.
@@ -200,12 +199,8 @@ class LeinertZodi(AbstractLocalZodi):
                 "dec_deg=) or use a sightline-independent model such as AYOZodi"
             )
         epoch = sky_frame.epoch
-        first_d = float(epoch.days(jd=MJD_ZERO_JD))
-        if first_d > 0:  # the epoch is no date, so the time has to be one
-            time_d = jnp.asarray(time_d)
-            time_d = eqx.error_if(
-                time_d,
-                jnp.any(time_d < first_d),
+        if float(epoch.days(jd=MJD_ZERO_JD)) > 0:
+            raise ValueError(
                 "LeinertZodi depends on where the Sun is, but the scene has no date; "
                 "build it with Scene.from_classical(..., epoch=Epoch(jd)) or use a "
                 "model without a date such as AYOZodi",

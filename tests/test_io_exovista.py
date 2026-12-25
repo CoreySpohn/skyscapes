@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 from hwoutils.epoch import Epoch
+from hwoutils.testing import ulps
 
 from skyscapes.disk import ExovistaDisk
 from skyscapes.io import (
@@ -215,7 +216,7 @@ def test_exovista_supplied_epoch_keeps_absolute_dates(fits_fixture):
     The same Julian dates give the same sky positions and contrasts whether
     the epoch is the file's first timestamp or one 1000.25 days earlier.
     The quarter-day offsets and their bracketing demo knots have exact binary
-    representations, so translating them preserves the reads exactly.
+    representations, so translating them preserves the reads to rounding.
     """
     kwargs = dict(planet_indices=[0, 2], load_disk=False, planet_spectra="time")
     default = from_exovista(fits_fixture, **kwargs)
@@ -226,9 +227,10 @@ def test_exovista_supplied_epoch_keeps_absolute_dates(fits_fixture):
     t_default = jnp.asarray(default.epoch.days(jd=dates))
     t_moved = jnp.asarray(moved.epoch.days(jd=dates))
     np.testing.assert_array_equal(t_moved - t_default, 1000.25)
-    np.testing.assert_array_equal(
-        moved.positions(t_moved), default.positions(t_default)
-    )
-    np.testing.assert_array_equal(
-        moved.contrasts(600.0, t_moved), default.contrasts(600.0, t_default)
-    )
+    for name, ask in (("positions", ()), ("contrasts", (600.0,))):
+        there, here = getattr(moved, name), getattr(default, name)
+        want = here(*ask, t_default)
+        # The mean anomaly moves by 1000 days of motion, tens of radians.
+        np.testing.assert_allclose(
+            there(*ask, t_moved), want, rtol=0, atol=ulps(64, np.abs(want).max())
+        )
