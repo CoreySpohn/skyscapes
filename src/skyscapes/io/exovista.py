@@ -41,6 +41,7 @@ from hwoutils.leaves import canonical, is_concrete
 from hwoutils.numerics import same
 from hwoutils.precision import float_dtype, host_build
 from optixstuff.grids import PixelGrid, SkyOrientation
+from orbix.system import FrameOrbit
 
 from .._sample_time import SampleOrigin, with_sample_origin
 from ..disk import ExovistaDisk
@@ -539,9 +540,9 @@ def from_exovista(
     assigned J2000 origin. By default the first stellar timestamp sets the
     scene epoch, split into whole and fractional days. The file states no
     time scale; the epoch's label is used without a scale conversion.
-    The tables and orbital elements use days from the first sample. With
-    a shared scene epoch, pass host float64 day offsets to the scene reads:
-    the first-sample offset is subtracted before transfer to JAX. Positions and
+    The tables count days from the first sample, and the orbital elements from the
+    scene epoch. With a shared scene epoch, pass host float64 day offsets to the scene
+    reads: what each counts from is subtracted before transfer to JAX. Positions and
     velocities are referenced to the star before casting to the working precision.
 
     Args:
@@ -679,6 +680,14 @@ def from_exovista(
                 row[np.searchsorted(times, samples)]
                 for row, samples in zip(beta, table_times, strict=True)
             ]
+        if first_d != 0.0 and loaded:
+            # Orbits count from the scene epoch, from a date that both precisions hold.
+            orbits, stated_d = scene.dynamics.orbits, float(np.float32(first_d))
+            r, v = orbits.at_each(stated_d - first_d)
+            orbits = FrameOrbit.from_cartesian(
+                r, v, mu_AU3_per_d2=orbits.mu_AU3_per_d2, epoch_d=stated_d
+            )
+            scene = eqx.tree_at(lambda s: s.dynamics.orbits, scene, orbits)
         return scene, phase_samples
 
     with jax.default_device(jax.devices("cpu")[0]):

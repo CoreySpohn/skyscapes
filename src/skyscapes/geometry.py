@@ -16,8 +16,6 @@ from orbix.system import (
     rotate,
 )
 
-from ._sample_time import SampledSystem
-
 
 class Geometry(eqx.Module):
     """Illumination and viewing geometry in scene planet order.
@@ -143,12 +141,9 @@ def _from_ephemeris(scene, time_d, eph):
     )
     dynamics = scene._masked_dynamics()
     orbit = dynamics.orbits
-    scene_zero = 0.0
-    if isinstance(dynamics, SampledSystem):
-        scene_zero = dynamics.sample_origin.relative(jnp.zeros_like(orbit.epoch_d))
     # Orbix's first axis follows mean longitude at the elements' epoch.
     # Turn it back to the scene epoch, even on circular or face-on orbits.
-    angle = orbit.n_rad_per_d * (scene_zero - orbit.epoch_d)
+    angle = -orbit.n_rad_per_d * orbit.epoch_d
     back = from_axis_angle([0.0, 0.0, 1.0], angle)
     axes = rotate(back[:, None], jnp.eye(3, dtype=distance.dtype))
     mass = scene.planet_mass_Msun

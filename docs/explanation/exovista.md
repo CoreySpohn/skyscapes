@@ -276,9 +276,9 @@ print("scene time of two elapsed years [d]:", epoch.days(jd=absolute_dates))
 
 The first stellar timestamp sets `scene.epoch`, split
 into whole and fractional days on the host. The file states no time scale;
-the default `tdb` label applies without conversion. Stored stellar, spot,
-planet-table, and orbit reference times are always days from the first
-stellar timestamp.
+the default `tdb` label applies without conversion. Stored stellar, spot
+and planet-table times are always days from the first stellar timestamp. The
+orbits count from the epoch of the scene, as those of every orbix system do.
 
 To observe several files on a common clock, pass
 `epoch=shared_epoch` to the importer. Scene reads, including stellar flux,
