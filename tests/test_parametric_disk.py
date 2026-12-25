@@ -323,6 +323,33 @@ def test_face_on_gaussian_layer_matches_its_closed_form(flaring):
     np.testing.assert_allclose(image, expected, rtol=tolerance, atol=0)
 
 
+@vv.case("disk-brightness", "code-verification")
+def test_an_exponential_layer_is_drawn_as_one():
+    """Fails if a layer with another vertical exponent is drawn as a Gaussian one.
+
+    Truth: the density ``exp(-|z| / h)`` over that of the Gaussian, each integrated
+    with ``1 / (r^2 + z^2)`` along a face-on ray, for the same density in the midplane.
+    The layer is thick, ``h / r = 0.43``, so the two shapes differ by 9 percent and
+    more. The kink in the midplane leaves 257 nodes an error of 1e-3.
+    """
+    thick = dict(ksi0_AU=0.3, g_HG_grid=(0.0, 0.0, 0.0))
+    radii = np.array([0.5, 0.7, 1.4])
+    gamma_1, gamma_2 = (
+        _point(ported_disk("grater", 257, gamma=g, **thick), radii, 0 * radii, 0.0)
+        for g in (1.0, 2.0)
+    )
+
+    def column(r, gamma):
+        return quad(
+            lambda z: np.exp(-((z / (0.3 * r / 0.7)) ** gamma)) / (r * r + z * z),
+            0,
+            np.inf,
+        )[0]
+
+    expected = [column(r, 1) / column(r, 2) for r in radii]
+    np.testing.assert_allclose(gamma_1 / gamma_2, expected, rtol=3e-3)
+
+
 def _chord_reference(case, inclination_deg, east_AU, north_AU, position_angle_deg):
     """Independent integral over the whole chord of the outer cylinder.
 
@@ -1307,6 +1334,8 @@ def test_calibration_and_construction_errors_raise():
                 viewing=Viewing(inclination_deg=30.0, position_angle_deg=0.0),
             )
         )
+    with pytest.raises(ValueError, match="reference_radius_au"):
+        _disk(amplitude=SurfaceBrightnessDust(level=1.0, reference_radius_au=0.0))
     with pytest.raises(ValueError, match="outside the knots"):
         TabulatedScatteringSpectrum(np.array([500.0, 600.0]), jnp.ones(2), 700.0)
     with pytest.raises(ValueError, match="straddle"):

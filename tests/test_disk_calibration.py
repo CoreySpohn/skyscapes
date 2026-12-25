@@ -358,6 +358,11 @@ def test_zero_point_is_the_band_mean_of_the_zero_magnitude_density():
     band = Band(550.0, 550.0 + 1e-9)
     narrow = zero_magnitude_photon_flux_density(passband, band=band)
     np.testing.assert_allclose(narrow, photons(550.0), rtol=1e-11)
+    # The number of V is that of no other band.
+    for name, center_nm in (("V", 480.0), ("g", 550.0)):
+        other = Passband(name, center_nm, "vega")
+        with pytest.raises(ValueError, match="zero_point_jy"):
+            zero_magnitude_photon_flux_density(other)
 
 
 def test_sources_calibration_is_one_traced_program():

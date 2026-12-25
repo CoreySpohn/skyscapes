@@ -327,8 +327,16 @@ def test_picture():
     with pytest.raises(ValueError, match="needs pixels of"):
         lattice_flux(both, RULE, 0.0, lattice, Pointing(0.0))
     grid, cube = picture(0.99 * 0.5 / CUTOFF)
-    fine = scene(ExovistaDisk(grid, [450.0, 650.0], cube))
-    assert lattice_flux(fine, RULE, 0.0, lattice, Pointing(0.0)).sum() > 0
+    fine = ExovistaDisk(grid, [450.0, 650.0], cube)
+    light = lattice_flux(scene(fine), RULE, 0.0, lattice, Pointing(0.0))
+    assert light.sum() > 0
+    # A telescope that magnifies sees finer detail, and needs finer pixels.
+    with pytest.raises(ValueError, match="needs pixels of"):
+        lattice_flux(scene(fine), RULE, 0.0, lattice, Pointing(0.0), 1.1)
+    twice = scene(CompositeDisk((fine,), flux_scale=2.0))
+    np.testing.assert_allclose(
+        lattice_flux(twice, RULE, 0.0, lattice, Pointing(0.0)), 2 * light, rtol=1e-12
+    )
 
 
 @vv.case("disk-brightness", "code-verification")
@@ -353,7 +361,7 @@ def test_compiled_augereau():
 
 
 @pytest.mark.medium(reason="two disks on two lattices")
-@pytest.mark.parametrize("kind", ["ayo", "picture"])
+@pytest.mark.parametrize("kind", ["ayo", "picture", "spot"])
 def test_a_magnified_lattice_is_one_of_finer_points(kind):
     """Fails if a lattice for a telescope 1/s as wide reads the sky at the wrong angle.
 
@@ -362,6 +370,8 @@ def test_a_magnified_lattice_is_one_of_finer_points(kind):
     """
     if kind == "ayo":
         disk = AYOExozodi(2.0, inner_radius_AU=0.1)
+    elif kind == "spot":
+        disk = _Spot(jnp.ones(()))
     else:
         grid, cube = picture(0.6 * 0.5 / CUTOFF)
         disk = ExovistaDisk(grid, [450.0, 650.0], cube)

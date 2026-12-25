@@ -47,12 +47,14 @@ def test_radiance_contract(kind):
     if kind is AYOZodi:
         model = kind()
         expected = fixed_v * zodi.color_correction(wave, 550.0, photon_units=True)
-        np.testing.assert_allclose(
-            model.photon_radiance(jnp.array(550.0), FRAME, TIME_D),
-            fixed_v,
-            rtol=3e-14,
-            atol=0,
-        )
+        for nm in (550.0, 800.0):
+            # The magnitude holds at the wavelength that it is stated for.
+            np.testing.assert_allclose(
+                kind(reference_wavelength_nm=nm).photon_radiance(nm, FRAME, TIME_D),
+                fixed_v * 550.0 / nm,
+                rtol=3e-14,
+                atol=0,
+            )
     elif kind is LeinertZodi:
         model = kind()
         latitude_deg, longitude_deg = _pointing()
