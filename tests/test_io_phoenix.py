@@ -145,12 +145,12 @@ def test_star_photon_flux_energy_matches_dilution():
 
 
 @vv.case("stellar-photometry", "code-verification")
-def test_interpolation_node_and_midpoint():
-    """A node returns the node; a midpoint is the geometric mean of the nodes.
+def test_interpolation_at_a_node_and_between_two():
+    """A node returns the node; between two the log fluxes have linear weights.
 
-    Basis: exact-algebra (log flux is linear in the weights; tolerance is
-    floating-point, rtol 1e-12). The logg midpoint is checked on one node
-    because the 3500 and 3600 K files both tabulate 4.5 and 5.0.
+    Basis: exact-algebra (tolerance is floating-point, rtol 1e-12), away from the
+    middle, where exchanged weights would be seen. The gravity is checked on one
+    node because the 3500 and 3600 K files both tabulate 4.5 and 5.0.
 
     Fails if a node picks up weight from its neighbor, or if the blend is
     linear in flux instead of log flux.
@@ -162,12 +162,12 @@ def test_interpolation_node_and_midpoint():
     np.testing.assert_array_equal(node, flux_nodes[list(logg_nodes).index(5.0)])
 
     _, upper = phoenix_surface_flux(3600, 5.0, fetch=fixture_fetch)
-    _, mid = phoenix_surface_flux(3550, 5.0, fetch=fixture_fetch)
-    np.testing.assert_allclose(mid, np.sqrt(node * upper), rtol=1e-12)
+    _, near = phoenix_surface_flux(3525, 5.0, fetch=fixture_fetch)
+    np.testing.assert_allclose(near, node**0.75 * upper**0.25, rtol=1e-12)
 
     _, low_g = phoenix_surface_flux(3500, 4.5, fetch=fixture_fetch)
-    _, mid_g = phoenix_surface_flux(3500, 4.75, fetch=fixture_fetch)
-    np.testing.assert_allclose(mid_g, np.sqrt(low_g * node), rtol=1e-12)
+    _, near_g = phoenix_surface_flux(3500, 4.6, fetch=fixture_fetch)
+    np.testing.assert_allclose(near_g, low_g**0.8 * node**0.2, rtol=1e-12)
     assert wl.size == node.size
 
 
@@ -273,13 +273,17 @@ def test_castelli_kurucz_synthetic_units_and_missing_gravity(
     """
     wave_angstrom = np.array([9000.0, 10000.0, 20000.0, 40000.0, 60000.0])
     paths = {}
-    for temperature, scale in ((12000, 1.0), (12250, 4.0)):
+    # The last one has wavelengths of its own.
+    for temperature, scale, moved in (
+        (12000, 1.0, 0.0),
+        (12250, 4.0, 0.0),
+        (12500, 4.0, 5.0),
+    ):
         primary = fits.PrimaryHDU()
         primary.header["TEFF"] = temperature
+        wave = wave_angstrom + moved
         columns = [
-            fits.Column(
-                name="WAVELENGTH", format="D", unit="ANGSTROM", array=wave_angstrom
-            )
+            fits.Column(name="WAVELENGTH", format="D", unit="ANGSTROM", array=wave)
         ]
         for name, value in (("g45", 4 * scale), ("g00", 0.0), ("g40", scale)):
             columns.append(
@@ -314,6 +318,8 @@ def test_castelli_kurucz_synthetic_units_and_missing_gravity(
             )
     with pytest.raises(ValueError, match="metallicity"):
         castelli_kurucz_surface_flux(12000, 4.0, mh=-0.5, fetch=paths.__getitem__)
+    with pytest.raises(ValueError, match="share a wavelength grid"):
+        castelli_kurucz_surface_flux(12300, 4.0, fetch=paths.__getitem__)
     with pytest.raises(ValueError, match="from_castelli_kurucz"):
         from_phoenix(12500, 4.0, dist_pc=10, radius_m=Rsun2m)
 

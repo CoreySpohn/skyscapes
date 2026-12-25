@@ -341,10 +341,30 @@ def test_legacy_has_no_imported_spots(scene_file):
     assert scene.star.spots is None
 
 
-def test_negative_planet_index_does_not_select_star(scene_file):
-    """Reject indices that would address a non-planet extension."""
+@pytest.mark.parametrize("indices", [[-1], [2], [0, 0]])
+def test_an_index_names_a_planet_once(scene_file, indices):
+    """Reject indices that address no planet, or one planet twice."""
     with pytest.raises(ValueError, match="planet_indices"):
-        from_exovista(scene_file(), planet_indices=[-1], load_disk=False)
+        from_exovista(scene_file(), planet_indices=indices, load_disk=False)
+
+
+@pytest.mark.parametrize(
+    ("extension", "place", "value", "message"),
+    [
+        (6, (0, 0), 1.0, "different first epochs"),
+        (4, (1, 0, 3), 0.5, "area ratios"),
+        (4, (1, 0, 2), -1.0, "nonnegative areas"),
+    ],
+)
+def test_one_wrong_number_in_a_table_is_refused(
+    scene_file, extension, place, value, message
+):
+    """A planet that starts a year after its star, and one impossible spot of six."""
+    path = scene_file()
+    with fits.open(path, mode="update") as hdul:
+        hdul[extension].data[place] = value
+    with pytest.raises(ValueError, match=message):
+        from_exovista(path, load_disk=False)
 
 
 def test_elapsed_years_use_fixed_duration_and_shared_epoch(scene_file):
