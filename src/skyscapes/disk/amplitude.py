@@ -191,7 +191,7 @@ def _reference_response(
     nodes = like(nodes_nm, wave)
     weights = like(weights_nm, wave)
     response = profile._face_on_reference_integral(nodes, radius)
-    flux = star.photon_flux_density(nodes, time_d, dist_pc=dist_pc)
+    flux = star._photon_flux_density(nodes, time_d, dist_pc=dist_pc)
     weights = weights * flux.reshape(nodes.shape)
     return jnp.sum(weights * response) / jnp.sum(weights)
 

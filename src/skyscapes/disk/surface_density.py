@@ -332,7 +332,7 @@ def exovista_radial(r, *, r0_AU, dror, rinner_AU, eta):
     # The drag law is evaluated beyond its branch too: keep the root real and
     # the denominator away from zero there, so neither value nor gradient of
     # the unselected branch is infinite.
-    drag_root = jnp.sqrt(jnp.maximum(r / (r0_AU - dr_AU), 0.0))
+    drag_root = jnp.sqrt(r / jnp.where(inner_drag, r0_AU - dr_AU, r))
     denominator = 1.0 + 4.0 * eta * (1.0 - drag_root)
     drag = math.exp(-0.5) / jnp.where(
         inner_drag, denominator, jnp.ones_like(denominator)

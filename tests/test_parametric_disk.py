@@ -1457,3 +1457,35 @@ def test_the_jacobian_is_finite_through_the_star():
 
     for block in jacobian(disk):
         assert np.all(np.isfinite(block)) and np.any(block)
+
+
+@vv.case("disk-brightness", "code-verification")
+def test_broad_ring_slope():
+    """Fails if an absent inner drag region poisons the Gaussian slope.
+
+    The point lies inside the untapered Gaussian. Allow 16 roundings
+    for its analytic width derivative.
+    """
+
+    def density(width):
+        ring = ExovistaRadialProfile(1.0, width, 0.1, 1.0, 0.1, 3.0, 0.05)
+        return ring(jnp.asarray(0.6), jnp.asarray(0.0))
+
+    np.testing.assert_allclose(
+        jax.grad(density)(1.0), 0.16 * np.exp(-0.08), rtol=float(ulps(16, 1.0))
+    )
+
+
+@vv.case("disk-brightness", "code-verification")
+def test_zero_star_scale_keeps_chromatic_calibration():
+    """Fails if a zero stellar scale removes the color used for calibration.
+
+    The density level stays identical at any stellar amplitude.
+    """
+    disk = _disk(spectrum=_CHROMATIC, amplitude=SurfaceBrightnessDust(level=1.0))
+
+    def level(scale):
+        star = FlatStar(1.0, flux_scale=scale)
+        return density_level(disk.amplitude, disk, star=star, dist_pc=_DIST_PC)
+
+    assert level(0.0) == level(1.0)

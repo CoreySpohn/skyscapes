@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.constants import arcsec2rad
+from hwoutils.constants import arcsec2rad, mas2arcsec
 from optixstuff import Pointing
 from optixstuff.grids import PixelGrid, SkyOrientation
 from optixstuff.light import BandRule, Lattice
@@ -109,9 +109,14 @@ def test_inner_edge():
 @vv.case("disk-brightness", "code-verification")
 @pytest.mark.medium(reason="mapped and forward derivatives through the exact integral")
 def test_moving_hole():
-    """The missing ring gives dF/dR = -2 pi A/R, even across cell edges."""
+    """Fails if a hole moves incorrectly or an aligned cell loses an endpoint.
+
+    The missing ring gives dF/dR = -2 pi A/R. In an outer cell the
+    pointing derivative is the integral on its left minus its right.
+    The 24-node edge rule gives this smooth integral to 1e-10 relative.
+    """
     grid = PixelGrid.regular((4, 4), 0.02, "arcsec")
-    sky = scene(AYOExozodi(3.0, inner_radius_AU=0.1))
+    sky = scene(AYOExozodi(3.0, inner_radius_AU=0.05))
     norm = sky.photon_radiance_at(NODES, 0.0, 1.0, 0.0).sum() * arcsec2rad**2
 
     def total(radius):
@@ -122,6 +127,16 @@ def test_moving_hole():
     grads = eqx.filter_jit(jax.vmap(jax.grad(total)))(radii)
     np.testing.assert_allclose(grads, -2 * np.pi * norm / radii, rtol=1e-10)
     np.testing.assert_allclose(jax.jacfwd(total)(radii[1]), grads[1], rtol=1e-11)
+
+    def outer(offset_mas):
+        aim = Pointing(0.0, jnp.array([offset_mas, 0.0]))
+        return cells_of(sky, grid, aim)[:, -1, 2].sum()
+
+    pitch = 0.02
+    expected = quad(lambda y: 1 / y**2 - 1 / (pitch**2 + y**2), pitch, 2 * pitch)[0]
+    np.testing.assert_allclose(
+        jax.grad(outer)(0.0), norm * expected * mas2arcsec, rtol=1e-10
+    )
 
 
 class _Spot(AbstractDisk):

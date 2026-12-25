@@ -35,12 +35,14 @@ def _edge(x, y, dx, dy, radius):
     points, weights = gauss_legendre_rule(0, 1, 24)
 
     def primitive(endpoint):
-        upper = jnp.arcsinh(jnp.abs(endpoint) / scale)
-        width = jnp.maximum(upper - lower, 0)
-        t = lower[..., None] + width[..., None] * jnp.asarray(points)
+        # Keep the signed primitive smooth through zero on an uncut edge.
+        upper = jnp.arcsinh(endpoint / scale)
+        start = jnp.where(endpoint < 0, -lower, lower)
+        width = jnp.where(jnp.abs(endpoint) >= crossing, upper - start, 0.0)
+        t = start[..., None] + width[..., None] * jnp.asarray(points)
         r2 = h[..., None] ** 2 + (scale[..., None] * jnp.sinh(t)) ** 2
         value = jnp.log(r2 / radius**2) * jnp.cosh(t) / r2
-        return jnp.sign(endpoint) * width * (value @ jnp.asarray(weights / 2))
+        return width * (value @ jnp.asarray(weights / 2))
 
     return h * scale * (primitive(along + length) - primitive(along))
 
