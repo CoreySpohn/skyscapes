@@ -5,6 +5,7 @@ from __future__ import annotations
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 from hwoutils.testing import ulps
 
@@ -12,6 +13,7 @@ from skyscapes.physical_model import (
     AbstractPhysicalModel,
     GridPhysicalModel,
 )
+from skyscapes.scene import Star
 
 
 def _flat_grid():
@@ -161,3 +163,15 @@ def test_grid_reads_an_integer_phase():
     read = (jnp.zeros((1, 1), dtype=jnp.int8), jnp.ones((1, 1)), 550.0, jnp.ones(1))
     for fn in (model.contrast, eqx.filter_jit(model.contrast)):
         assert fn(*read) == 1.0
+
+
+def test_table_out_of_order_is_refused():
+    """Fails if a table with dates or phases that fall is read at the wrong place."""
+    wave = [500.0, 600.0]
+    with pytest.raises(ValueError, match=r"phase_angle_deg .* increasing"):
+        GridPhysicalModel(wave, [180.0, 90.0, 0.0], np.ones((1, 2, 3)), held="linear")
+    with pytest.raises(ValueError, match=r"\(planets, wavelengths, 3\)"):
+        GridPhysicalModel(wave, [0.0, 90.0, 180.0], np.ones((2, 3)), held="linear")
+    curve = {"wavelengths_nm": wave, "flux_density_jy": np.ones((2, 3))}
+    with pytest.raises(ValueError, match=r"times_d .* increasing"):
+        Star(times_d=[20.0, 10.0, 0.0], held="linear", **curve)

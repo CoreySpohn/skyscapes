@@ -6,13 +6,13 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import as_bulk_leaf, as_float_leaf
+from hwoutils.leaves import as_bulk_leaf, as_float_leaf, require_increasing
 from hwoutils.numerics import within
 from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 
 from .._dtype import _working_dtype
-from .._tables import check_held, checked_wavelength, read_table
+from .._tables import check_contrasts, checked_wavelength, read_table
 from .base import AbstractPhysicalModel
 
 
@@ -60,12 +60,14 @@ class GridPhysicalModel(AbstractPhysicalModel):
     held: str = eqx.field(static=True, default=None, kw_only=True)
 
     def __check_init__(self):
-        """Require ``held`` and a number of rows that fits it."""
-        check_held(
+        """Require phases that increase, and a cube that fits both grids."""
+        require_increasing("phase_angle_deg", self.phase_angle_deg)
+        check_contrasts(
+            self.contrast_grid,
             self.held,
             len(self.knots),
-            self.contrast_grid.shape[-2],
-            f"{type(self).__name__} contrast_grid",
+            self.phase_angle_deg.size,
+            type(self).__name__,
         )
 
     @property

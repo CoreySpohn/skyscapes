@@ -32,7 +32,7 @@ from hwoutils.conversions import (
     jy_to_photons_per_nm_per_m2,
     photons_per_nm_per_m2_to_jy,
 )
-from hwoutils.leaves import as_float_leaf
+from hwoutils.leaves import as_float_leaf, require_increasing, require_range
 from hwoutils.precision import like
 from jaxtyping import Array
 from optixstuff.spectral import Knots, digest_knots
@@ -509,6 +509,8 @@ class Star(AbstractStar):
                 f"flux_density_jy has shape {flux_jy.shape}, and needs one column for "
                 f"each of the {np.size(times_d)} times_d"
             )
+        require_increasing("times_d", times_d)
+        require_range("flux_density_jy", flux_jy, 0.0)
         self.held = held
         # Derived under a trace too, so from the converted local.
         self._flux_density_phot = jax.vmap(

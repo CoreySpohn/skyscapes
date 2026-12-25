@@ -27,7 +27,7 @@ import jax.numpy as jnp
 import numpy as np
 from hwoutils.conversions import wavenumber_cm_to_nm
 from hwoutils.interpolation import interp_linear
-from hwoutils.leaves import HostGrid
+from hwoutils.leaves import HostGrid, require_range
 from hwoutils.precision import like
 from hwoutils.provenance import stamp_tree
 from optixstuff.spectral import (
@@ -81,6 +81,31 @@ def check_held(held, n_wavelengths: int, n_rows: int, source: str) -> None:
             f'{source} with held="{held}" takes its {n_wavelengths} wavelengths as '
             f"the {what}, so it needs {wanted} rows along wavelength, not {n_rows}"
         )
+
+
+def check_contrasts(cube, held, n_wavelengths: int, n_last: int, source: str) -> None:
+    """Refuse a cube of contrasts that does not fit its two grids.
+
+    Args:
+        cube: Contrasts, shape ``(K, W, L)``.
+        held: ``"linear"`` or ``"bins"``.
+        n_wavelengths: Number of wavelengths of the table.
+        n_last: Number of phases or times, ``L``.
+        source: Name of the tabulated model.
+
+    Raises:
+        TypeError: If ``held`` was not given.
+        ValueError: If the shape does not fit, or a contrast is negative or not
+            finite.
+    """
+    source = f"{source} contrast_grid"
+    if cube.ndim != 3 or cube.shape[2] != n_last:
+        raise ValueError(
+            f"{source} must have the shape (planets, wavelengths, {n_last}), "
+            f"not {cube.shape}"
+        )
+    check_held(held, n_wavelengths, cube.shape[1], source)
+    require_range(source, cube, 0.0)
 
 
 def bin_middles(edges_nm) -> np.ndarray:
