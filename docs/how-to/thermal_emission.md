@@ -14,8 +14,8 @@ $T(P) = \sum_i a_i (\log_{10} P[\mathrm{bar}])^i$ of
 {class}`~skyscapes.physical_model.exojax.PolynomialTPProfile`; the
 coefficients below describe a cloud-free Earth twin (Alei et al. 2024).
 
-Building HITRAN line-opacity engines requires float64 and locally configured
-line lists.
+Line opacities need float64. The line list of a gas is downloaded from HITRAN the first
+time that it is used, to `~/.cache/skyscapes/exojax`: a few minutes and 90 MB for water.
 `from_engines` accepts prebuilt opacity implementations and uses their
 `xsmatrix` methods directly. External engines retain their own precision
 requirements.

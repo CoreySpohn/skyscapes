@@ -470,8 +470,8 @@ too. The usual entry point is `ExoJaxPhysicalModel.from_default_setup`, which
 takes the record and the grid. One of its arguments, `directions`,
 has no default: it says how the atmosphere is lit (see the next section).
 
-Building HITRAN (a molecular line database) line-opacity engines requires float64 and locally configured
-line lists. A model using only tabulated cross sections supports either
+Line opacities need float64. The line list of a gas is downloaded from HITRAN, a database of molecular lines,
+the first time that it is used, to `~/.cache/skyscapes/exojax`. A model using only tabulated cross sections supports either
 precision.
 
 ```python notest
@@ -502,7 +502,7 @@ model = ExoJaxPhysicalModel.from_default_setup(
 **Use for**: research-grade physics; retrievals on real atmospheric
 composition; joint atmosphere + orbit fitting workflows.
 
-The first call triggers a HITRAN download and a 1-3 minute setup
+The first call with a gas downloads its lines, 90 MB for water. Building the model takes minutes for a wide band
 (see `PrecomputedPhysicalModel` below to avoid this cost in inner
 loops).
 

@@ -1,21 +1,109 @@
-# Reflected light at every phase
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+  display_name: Python 3
+mystnb:
+  execution_mode: force
+---
 
-{class}`~skyscapes.physical_model.ExoJaxPhysicalModel` takes `directions`, which
-says how its atmosphere is lit. What the two choices mean, and what each costs,
-is in [physical models](../explanation/physical_models.md).
+# The spectrum of an Earth at two phases
 
-## A planet with clouds over half of it
+A gas that absorbs leaves a dark band in the light that a planet reflects. How dark it is depends on how much gas
+there is, and also on where the star stands: at a crescent phase light goes through the air at a slant, and passes more of it. This page
+starts with one layer of gas that can be worked out by hand. Then it computes an Earth with water and
+clouds at two phases.
 
-One cloud deck over the whole planet is no Earth. A half clouded planet has
-one atmosphere with a `cloud_cover`: that share of the disk lies under
-`clouds` and the rest under `other_clouds`, which is clear sky unless it is
-given. Gases, temperatures, gravity and ground are the same under both. The
-block needs the line lists of its molecules, so it is shown and not executed.
+## One layer of gas over the ground
+
+{func}`~skyscapes.physical_model.reflect` solves an atmosphere from the star to the ground and back. It knows no
+gases. It takes the optical depth of each layer (top first), the share of it that each kind of scatterer
+scatters, the shape of that scattering, the albedo of the ground, and a number of directions. One solve
+serves every phase angle.
+
+Here one layer absorbs and does not scatter, over a ground that reflects 15 percent. Its optical depth is different at each of
+the four "wavelengths" of the example.
+
+```{code-cell} ipython3
+import hwostyle
+import jax
+import jax.numpy as jnp
+import matplotlib.pyplot as plt
+import numpy as np
+
+from skyscapes.physical_model import reflect
+
+jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
+
+depth = np.array([0.0, 0.1, 0.3, 1.0])
+scatters = jnp.zeros((1, 1, 4))  # (kinds, layers, wavelengths): nothing scatters
+even = np.zeros((128, 1))  # how it would scatter, as Legendre moments
+even[0] = 1.0
+ground = jnp.full(4, 0.15)
+solved = reflect(jnp.asarray(depth)[None], scatters, even, ground, 6)
+
+phases_deg = np.array([60.0, 120.0])  # 0 is a full planet, 180 a new one
+curve = np.asarray(solved.contrast_curve(jnp.radians(phases_deg)))
+print(curve.round(4))
+```
+
+Multiply these numbers by $(R_p/a)^2$, 1.8e-9 for the Earth, for the contrast of the planet.
+
+**By hand.** Light that comes in at an angle $\theta_0$ from the vertical and leaves at $\theta$ passes the layer
+twice, and $e^{-\tau (1/\mu_0 + 1/\mu)}$ of it is left, with $\mu = \cos\theta$. A matte ground of albedo $A$ sends
+$A\,\mu_0/\pi$ of the starlight into each direction. Add that up over the part of the disk that is lit and seen:
+
+$$ \frac{A}{\pi} \int \mu\,\mu_0\, e^{-\tau (1/\mu_0 + 1/\mu)}\, d\Omega . $$
+
+```{code-cell} ipython3
+def by_hand(phase_deg, tau, n=300):
+    """The sum over longitude and latitude, with the observer above longitude 0."""
+    phase = np.radians(phase_deg)
+    nodes, weights = np.polynomial.legendre.leggauss(n)
+    width = (np.pi - phase) / 2  # the lit part that is seen, from phase - 90 to 90 degrees
+    longitude = width * nodes + phase / 2
+    across = np.sqrt(1 - nodes**2)  # cosine of the latitude, for steps in its sine
+    mu = np.outer(np.cos(longitude), across)
+    mu0 = np.outer(np.cos(longitude - phase), across)
+    left = np.exp(-tau * (1 / mu + 1 / mu0))
+    return 0.15 / np.pi * np.sum(np.outer(width * weights, weights) * mu * mu0 * left)
+
+
+hand = np.array([[by_hand(phase, tau) for tau in depth] for phase in phases_deg])
+print("largest difference:", f"{abs(curve / hand - 1).max():.1%}")
+
+taus = np.linspace(0.0, 1.0, 41)
+fig, ax = plt.subplots(figsize=(4.8, 3.2), layout="constrained")
+for k, phase in enumerate(phases_deg):
+    line = np.array([by_hand(phase, tau) for tau in taus])
+    (drawn,) = ax.plot(taus, line / line[0], label=f"{phase:.0f} degrees, by hand")
+    ax.plot(depth, curve[k] / curve[k, 0], "o", color=drawn.get_color())
+ax.set_xlabel("Optical depth of the layer, straight down")
+ax.set_ylabel("Light over that without gas")
+ax.legend(frameon=False)
+plt.show()
+```
+
+The dots are `reflect` and the lines the sum. The same gas takes more light from the crescent than from the
+gibbous planet. A model that has one spectrum for all phases cannot know that.
+
+## An Earth with water
+
+{class}`~skyscapes.physical_model.ExoJaxPhysicalModel` gives `reflect` a real atmosphere. An
+{class}`~skyscapes.physical_model.exojax.Atmosphere` says what the planet is: how much of each gas, as the
+logarithm of its share of the mass, the temperatures, the ground, the clouds and the gravity. Here half of the planet lies under
+a cloud. `cloud_cover` is that half, and the rest is clear sky.
+
+Water absorbs in many thousand narrow lines, and they come from the [HITRAN](https://hitran.org) database. **The first time that you
+use a gas its list is downloaded** to `~/.cache/skyscapes/exojax`. That takes a few minutes and 90 MB for
+water, and no account. Because of it the block below is shown and not run.
 
 ```python notest
+import jax
 import jax.numpy as jnp
-from hwoutils.precision import enable_x64
-from skyscapes.physical_model import ExoJaxPhysicalModel
+import numpy as np
+from skyscapes.physical_model import ExoJaxPhysicalModel, PrecomputedPhysicalModel
 from skyscapes.physical_model.exojax import (
     Atmosphere,
     FlatSurface,
@@ -23,10 +111,10 @@ from skyscapes.physical_model.exojax import (
     PowerLawTPProfile,
 )
 
-enable_x64()
+jax.config.update("jax_enable_x64", True)
 
 air = Atmosphere(
-    species={"H2O": jnp.array([-2.5]), "O2": jnp.array([-0.64])},
+    species={"H2O": jnp.array([-2.5])},  # 0.3 percent of the mass
     tp_profile=PowerLawTPProfile(
         T_eq_K=jnp.array([288.0]), T_alpha=jnp.array([0.07])
     ),
@@ -38,40 +126,56 @@ air = Atmosphere(
     cloud_cover=jnp.array([0.5]),
     log_gravity_cgs=jnp.array([2.99]),
 )
-half = ExoJaxPhysicalModel.from_default_setup(
-    air, directions=6, low_nm=750.0, high_nm=780.0
+model = ExoJaxPhysicalModel.from_default_setup(
+    air,
+    directions=6,
+    low_nm=930.0,
+    high_nm=950.0,
+    resolving_power=1e5,
+    n_layers=25,
+    crit=1e-26,  # leave out the weakest lines
 )
+earth = PrecomputedPhysicalModel.from_physical_model(model)  # the slow part, once
+earth.save("earth_930_950.npz")
+
+phase = jnp.radians(jnp.array([[60.0, 120.0]]))  # (planets, times)
+wavelengths_nm = np.linspace(935.0, 940.0, 501)
+contrast = jax.lax.map(
+    lambda nm: earth.contrast(phase, jnp.ones((1, 2)), nm, jnp.ones(1))[0],
+    jnp.asarray(wavelengths_nm),
+)
+print(contrast.mean(axis=0))
 ```
 
-`cloud_cover` is a leaf of the atmosphere, so the cloudy share can be fitted.
+These 20 nm took 35 seconds on one core and 0.9 GB. Time and memory grow with the width of the band, so compute a wide
+band in pieces. The settings are coarser than the defaults. Twice the layers, weaker lines or a grid 1.5 times as fine changed
+the light in the middle of the band by less than 2 percent.
 
-## The solver on layers of your own
+Such pieces from 870 to 990 nm, averaged to a resolving power of 140, give this spectrum:
 
-{func}`~skyscapes.physical_model.reflect` knows no gases. It takes the optical
-depth of each layer (top first), the share of it that each kind of scatterer
-scatters, the Legendre moments of each kind's phase function, and the albedo of
-the ground. One solve then serves every phase angle.
+| Wavelength [nm] | 873 | 892 | 911 | 924 | 937 | 951 | 965 | 985 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Contrast at 60 degrees [1e-10] | 2.44 | 2.27 | 1.55 | 1.79 | 0.73 | 0.91 | 1.31 | 2.14 |
+| Contrast at 120 degrees [1e-10] | 0.83 | 0.78 | 0.57 | 0.64 | 0.33 | 0.39 | 0.51 | 0.74 |
 
-```python
-import jax.numpy as jnp
-import numpy as np
-from hwoutils.precision import enable_x64
-from skyscapes.physical_model import reflect
+In the middle of the band 0.30 of the light beside it is left at 60 degrees, and 0.40 at 120 degrees. That is the other way
+round than in the clear layer above, and the clouds do it:
 
-enable_x64()
+| Light left from 936 to 940 nm | 60 degrees | 120 degrees |
+|---|---:|---:|
+| No clouds | 0.18 | 0.12 |
+| Clouds over half of the planet | 0.31 | 0.42 |
+| Clouds everywhere | 0.36 | 0.47 |
 
-dtau = jnp.array([[0.1], [10.0]])  # (layers, wavelengths)
-share = jnp.array(  # (kinds, layers, wavelengths): gas, then cloud
-    [[[0.99], [0.001]], [[0.0], [0.998]]]
-)
-gas = np.zeros(128)
-gas[:3] = 1.0, 0.0, 0.1  # Rayleigh
-cloud = 0.85 ** np.arange(128)  # Henyey-Greenstein, g = 0.85
-solved = reflect(dtau, share, np.stack([gas, cloud], 1), jnp.array([0.15]), 6)
+Each number is the light over that of the same planet without water, and the amount of water is the same in all
+three. So a depth says how much water there is only together with the clouds and the phase.
 
-phase_angle = jnp.radians(jnp.array([30.0, 90.0, 135.0]))
-curve = solved.contrast_curve(phase_angle)  # (angles, wavelengths), Rp = a
-assert curve.shape == (3, 1) and jnp.all(curve > 0)
-```
+`"column"` in place of a number for `directions` is a thousand times faster and has one spectrum for all phases. When that is
+good enough is in [physical models](../explanation/physical_models.md).
 
-Multiply the curve by $(R_p/a)^2$ for the contrast of a planet.
+## The planet in a scene
+
+A computed planet goes where any other does, `Planet([1.0], earth)`. A `Scene` then finds the phase from the orbit, and
+a camera the light. The coronagraph adds a slope of its own. A planet stands at a fixed angle, and $\lambda/D$ grows with the wavelength, so
+its red light comes closer to the mask and loses more. Divide by what the coronagraph passes *at each
+wavelength* before you read a depth.
