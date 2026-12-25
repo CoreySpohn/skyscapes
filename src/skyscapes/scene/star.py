@@ -32,7 +32,7 @@ from hwoutils.conversions import (
     jy_to_photons_per_nm_per_m2,
     photons_per_nm_per_m2_to_jy,
 )
-from hwoutils.leaves import as_float_leaf
+from hwoutils.leaves import as_float_leaf, require_increasing, require_range
 from hwoutils.precision import like
 from jaxtyping import Array
 from optixstuff.spectral import Knots, digest_knots
@@ -325,6 +325,9 @@ class FlatStar(AbstractStar):
         return f"FlatStar(flux={self.flux_phot_per_nm_m2:.3g} ph/s/m^2/nm{diameter})"
 
 
+_SMALLEST_STAR_M = 1e4  # tol: physical, a neutron star; less is likely in solar radii
+
+
 class BlackbodyStar(AbstractStar):
     """Planck blackbody spectrum diluted by the star's distance.
 
@@ -349,6 +352,12 @@ class BlackbodyStar(AbstractStar):
     spots: SpotLaw | None = eqx.field(default=None, kw_only=True)
     apparent_spectrum: ClassVar[bool] = False
     smooth_spectrum: ClassVar[bool] = True
+
+    def __check_init__(self):
+        """Refuse a star without a temperature or a size."""
+        require_range("teff_K", self.teff_K, 0.0, open_low=True)
+        name = "radius_m, in meters (the Sun has 6.957e8),"
+        require_range(name, self.radius_m, _SMALLEST_STAR_M)
 
     def angular_diameter_arcsec(self, dist_pc: Array) -> Array:
         """Small-angle diameter, 2 R / d, in arcseconds.
@@ -509,6 +518,8 @@ class Star(AbstractStar):
                 f"flux_density_jy has shape {flux_jy.shape}, and needs one column for "
                 f"each of the {np.size(times_d)} times_d"
             )
+        require_increasing("times_d", times_d)
+        require_range("flux_density_jy", flux_jy, 0.0)
         self.held = held
         # Derived under a trace too, so from the converted local.
         self._flux_density_phot = jax.vmap(

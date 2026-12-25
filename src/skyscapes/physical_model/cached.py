@@ -36,7 +36,7 @@ from jaxtyping import Array
 from optixstuff.spectral import Knots
 
 from .._repr import indent
-from .._tables import wavenumber_knots
+from .._tables import covered_wavelength, wavenumber_knots
 from ._layers import Reflection
 from .base import AbstractPhysicalModel
 from .lambertian import project_reflected
@@ -227,9 +227,9 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
         """Per-planet, per-time geometric-albedo contrast across wavelengths.
 
         Returns shape ``(W, K, T)`` via :func:`project_reflected`: linear
-        interpolation (extrapolating linearly outside the grid, where values
-        can be negative), then the Lambertian-sphere conversion to geometric
-        albedo (Seager 2010, eq 3.36), Lambert phase and ``(Rp/d)^2``.
+        interpolation, then the Lambertian-sphere conversion to geometric
+        albedo (Seager 2010, eq 3.36), Lambert phase and ``(Rp/d)^2``. A wavelength
+        beside the grid is refused.
 
         Args:
             phase_angle_rad: Star-planet-observer phase angle [rad], shape ``(K, T)``.
@@ -240,6 +240,9 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
         Returns:
             Contrast (planet-to-star flux ratio), shape ``(W, K, T)``.
         """
+        wavelengths_nm = covered_wavelength(
+            wavelengths_nm, self.nu_grid, type(self).__name__
+        )
         return project_reflected(
             self.reflectivity,
             self.nu_grid.values,

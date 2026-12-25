@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import arcsec2rad
 from hwoutils.conversions import arcsec_to_au, au_to_arcsec
-from hwoutils.leaves import as_float_leaf, is_concrete, optional
+from hwoutils.leaves import as_float_leaf, is_concrete, optional, require_range
 from hwoutils.numerics import safe_sqrt
 from hwoutils.precision import like
 from hwoutils.quadrature import gauss_legendre_rule
@@ -110,7 +110,8 @@ class AYOExozodi(AbstractDisk):
     )
 
     def __check_init__(self):
-        """Require a physical edge when supplied."""
+        """Require dust that shines, and a physical edge when supplied."""
+        require_range("level_zodis", self.level_zodis, 0.0)
         radius = self.inner_radius_AU
         if radius is not None and is_concrete(radius):
             value = np.asarray(radius)

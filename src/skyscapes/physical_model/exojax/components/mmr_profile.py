@@ -24,8 +24,19 @@ from abc import abstractmethod
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from hwoutils.leaves import as_float_leaf
+import numpy as np
+from hwoutils.leaves import as_float_leaf, is_concrete
 from jaxtyping import Array
+
+
+def check_log_shares(model: eqx.Module, *names: str) -> None:
+    """Refuse the log of a share above one, where the share itself was given."""
+    for name in names:
+        value = getattr(model, name)
+        if is_concrete(value) and np.any(np.asarray(value) > 0):
+            raise ValueError(
+                f"{name} is the base-10 logarithm of a share, at most 0, got {value}"
+            )
 
 
 class AbstractMmrProfile(eqx.Module, strict=True):
@@ -55,6 +66,10 @@ class ConstantMmr(AbstractMmrProfile):
     """
 
     log_mmr: Array = eqx.field(converter=as_float_leaf)
+
+    def __check_init__(self):
+        """Refuse a share where its logarithm is asked for."""
+        check_log_shares(self, "log_mmr")
 
     def evaluate(self, pressure: Array) -> Array:
         """Return ``10**log_mmr`` broadcast to ``pressure.shape``.
@@ -87,6 +102,10 @@ class StratosphericPeakMmr(AbstractMmrProfile):
     log_peak_mmr: Array = eqx.field(converter=as_float_leaf)
     log_peak_pressure_bar: Array = eqx.field(converter=as_float_leaf)
     log_sigma_decades: Array = eqx.field(converter=as_float_leaf)
+
+    def __check_init__(self):
+        """Refuse a share where its logarithm is asked for."""
+        check_log_shares(self, "log_peak_mmr")
 
     def evaluate(self, pressure: Array) -> Array:
         """Gaussian peak in log-pressure.
@@ -123,6 +142,10 @@ class TroposphericMmr(AbstractMmrProfile):
     log_mmr_above: Array = eqx.field(converter=as_float_leaf)
     log_pressure_step_bar: Array = eqx.field(converter=as_float_leaf)
     log_transition_width_decades: Array = eqx.field(converter=as_float_leaf)
+
+    def __check_init__(self):
+        """Refuse a share where its logarithm is asked for."""
+        check_log_shares(self, "log_mmr_below", "log_mmr_above")
 
     def evaluate(self, pressure: Array) -> Array:
         """Sigmoid step in log-pressure.

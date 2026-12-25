@@ -15,7 +15,7 @@ import jax
 import jax.numpy as jnp
 from hwoutils import constants as const
 from hwoutils.constants import G_si, Mearth2kg, Msun2kg, Rearth2m
-from hwoutils.leaves import HostGrid, as_float_leaf, optional
+from hwoutils.leaves import HostGrid, as_float_leaf, optional, require_increasing
 from jaxtyping import Array
 from optixstuff.spectral import Knots
 
@@ -31,6 +31,7 @@ from .components import (
     MolecularSpecies,
     NoCloud,
 )
+from .components.base import of_planet
 from .components.species import _check_species_planet_axis
 
 _DEX = 0.02  # tol: physical, a gravity that is written with three digits
@@ -214,7 +215,8 @@ class AbstractExoJaxModel(AbstractPhysicalModel):
     _knot_method: ClassVar[str] = "linear-in-wavenumber"
 
     def __check_init__(self):
-        """Refuse an atmosphere that the engines cannot read."""
+        """Refuse an atmosphere that the engines cannot read, and a falling grid."""
+        require_increasing("nu_grid", self.nu_grid.values)
         if self.atmosphere is not None:
             self._check_atmosphere(self.atmosphere)
 
@@ -261,7 +263,7 @@ class AbstractExoJaxModel(AbstractPhysicalModel):
                 "state log_gravity_cgs on the Atmosphere, or read the planet "
                 "through a Scene, which knows its mass and radius"
             )
-        return 10.0 ** log_gravity[k]
+        return 10.0 ** of_planet(log_gravity, k)
 
     def _gases_at(self, k: int) -> tuple[MolecularSpecies, ...]:
         """Each opacity with the atmosphere's mixing ratios of planet ``k``."""

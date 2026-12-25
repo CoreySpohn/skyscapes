@@ -47,7 +47,11 @@ class Planet(eqx.Module):
         )
 
     def __check_init__(self):
-        """Require a finite ``flux_scale``."""
+        """Require one radius per planet and a finite ``flux_scale``."""
+        if self.Rp_Rearth.ndim == 0:
+            raise ValueError(
+                "Rp_Rearth holds one radius per planet: write [1.0] for one planet"
+            )
         check_flux_scale(self.flux_scale)
 
     def spectral_breaks_nm(self) -> np.ndarray:

@@ -47,6 +47,9 @@ def test_angular_diameter_contract(kind, precision):
         assert repr(star) == "FlatStar(flux=1e+09 ph/s/m^2/nm, diam=0.003 arcsec)"
         assert FlatStar(1e9).angular_diameter_arcsec(10.0) == 0.0
     elif kind is BlackbodyStar:
+        for wrong in ((-5772.0, radius), (5772.0, float("nan")), (5772.0, 1.0)):
+            with pytest.raises(ValueError, match=r"teff_K|radius_m"):
+                kind(*wrong)
         star = kind(5772.0, radius)
         expected = (2 * radius * u.m / (np.asarray(distance) * u.pc)).to_value(
             u.arcsec, equivalencies=u.dimensionless_angles()

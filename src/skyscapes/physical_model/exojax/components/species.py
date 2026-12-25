@@ -452,7 +452,10 @@ def recipe_default_molmass(name: str) -> float:
     recipe = MOLECULE_RECIPES.get(name)
     if recipe is not None and recipe.psg_xs_molmass is not None:
         return recipe.psg_xs_molmass
-    return float(molinfo.molmass(name))
+    try:
+        return float(molinfo.molmass(name))
+    except KeyError:
+        raise KeyError(f"{name!r} is no molecule that ExoJAX knows") from None
 
 
 def build_bulk_prebuilt(*, name: str, nu_grid: Array) -> tuple[float, Array]:

@@ -15,7 +15,7 @@ from jaxtyping import Array
 from optixstuff.spectral import Knots
 
 from .._sample_time import SampleOrigin
-from .._tables import check_held, knots_of, read_table
+from .._tables import check_contrasts, knots_of, read_table
 from .base import AbstractTimedModel
 
 
@@ -99,24 +99,13 @@ class TimeSeriesPhysicalModel(AbstractTimedModel):
         """Reject invalid table coordinates and contrasts before evaluation."""
         for name in ("wavelengths_nm", "times_d"):
             require_increasing(name, getattr(self, name))
-
-        contrast = np.asarray(self.contrast_grid)
-        if contrast.ndim != 3 or contrast.shape[2] != self.times_d.size:
-            raise ValueError(
-                "contrast_grid must have shape (K, W, T) matching the grids"
-            )
-        check_held(
+        check_contrasts(
+            self.contrast_grid,
             self.held,
             len(self.wavelengths_nm),
-            contrast.shape[1],
-            f"{type(self).__name__} contrast_grid",
+            self.times_d.size,
+            type(self).__name__,
         )
-        if (
-            np.iscomplexobj(contrast)
-            or not np.all(np.isfinite(contrast))
-            or np.any(contrast < 0)
-        ):
-            raise ValueError("contrast_grid must contain finite nonnegative values")
 
     def spectral_breaks_nm(self) -> np.ndarray:
         """Wavelength breaks of the time-dependent contrast table [nm].

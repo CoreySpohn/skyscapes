@@ -9,7 +9,7 @@ from hwoutils.precision import like
 from jaxtyping import Array
 
 from ...._dtype import _working_dtype
-from .base import AbstractTPProfile
+from .base import AbstractTPProfile, of_planet
 
 
 class PowerLawTPProfile(AbstractTPProfile):
@@ -33,7 +33,7 @@ class PowerLawTPProfile(AbstractTPProfile):
         Returns:
             Temperature [K], same shape as ``pressure_bar``.
         """
-        return self.T_eq_K[k] * pressure_bar ** self.T_alpha[k]
+        return of_planet(self.T_eq_K, k) * pressure_bar ** of_planet(self.T_alpha, k)
 
     def compute_Tarr(self, rt_engine, k: int = 0) -> Array:
         """Temperatures of planet ``k`` on the engine's layer pressures.
@@ -46,7 +46,9 @@ class PowerLawTPProfile(AbstractTPProfile):
         Returns:
             Layer temperatures [K], shape ``(n_layers,)``.
         """
-        return rt_engine.powerlaw_temperature(self.T_eq_K[k], self.T_alpha[k])
+        return rt_engine.powerlaw_temperature(
+            of_planet(self.T_eq_K, k), of_planet(self.T_alpha, k)
+        )
 
 
 class PolynomialTPProfile(AbstractTPProfile):
@@ -78,7 +80,7 @@ class PolynomialTPProfile(AbstractTPProfile):
         powers = logp[..., None] ** jnp.arange(
             self.coefficients.shape[-1], dtype=jnp.int32
         )
-        return powers @ self.coefficients[k]
+        return powers @ of_planet(self.coefficients, k)
 
     def compute_Tarr(self, rt_engine, k: int = 0) -> Array:
         """Temperatures of planet ``k`` on the engine's layer pressures.

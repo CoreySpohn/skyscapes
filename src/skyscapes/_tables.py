@@ -27,7 +27,7 @@ import jax.numpy as jnp
 import numpy as np
 from hwoutils.conversions import wavenumber_cm_to_nm
 from hwoutils.interpolation import interp_linear
-from hwoutils.leaves import HostGrid
+from hwoutils.leaves import HostGrid, require_range
 from hwoutils.precision import like
 from hwoutils.provenance import stamp_tree
 from optixstuff.spectral import (
@@ -81,6 +81,31 @@ def check_held(held, n_wavelengths: int, n_rows: int, source: str) -> None:
             f'{source} with held="{held}" takes its {n_wavelengths} wavelengths as '
             f"the {what}, so it needs {wanted} rows along wavelength, not {n_rows}"
         )
+
+
+def check_contrasts(cube, held, n_wavelengths: int, n_last: int, source: str) -> None:
+    """Refuse a cube of contrasts that does not fit its two grids.
+
+    Args:
+        cube: Contrasts, shape ``(K, W, L)``.
+        held: ``"linear"`` or ``"bins"``.
+        n_wavelengths: Number of wavelengths of the table.
+        n_last: Number of phases or times, ``L``.
+        source: Name of the tabulated model.
+
+    Raises:
+        TypeError: If ``held`` was not given.
+        ValueError: If the shape does not fit, or a contrast is negative or not
+            finite.
+    """
+    source = f"{source} contrast_grid"
+    if cube.ndim != 3 or cube.shape[2] != n_last:
+        raise ValueError(
+            f"{source} must have the shape (planets, wavelengths, {n_last}), "
+            f"not {cube.shape}"
+        )
+    check_held(held, n_wavelengths, cube.shape[1], source)
+    require_range(source, cube, 0.0)
 
 
 def bin_middles(edges_nm) -> np.ndarray:
@@ -163,6 +188,26 @@ def read_table(held, knots, values, wavelength_nm, at=None, at_knots=None, point
         )(rows.reshape(-1, rows.shape[-1]), at.reshape(-1))
         rows = flat.reshape(wave.shape)
     return jnp.where(inside, rows, jnp.nan)
+
+
+def covered_wavelength(wave, nu_grid: HostGrid, source: str):
+    """Refuse wavelengths beside a spectrum on a wavenumber grid, and return the rest.
+
+    A host query stays there, where it is read exactly. A single point has no ends.
+
+    Args:
+        wave: Query wavelengths in nm.
+        nu_grid: Wavenumber grid [cm^-1] of the spectrum.
+        source: Name of the model.
+
+    Returns:
+        Query wavelengths in nm, inside the grid to rounding.
+    """
+    ends = wavenumber_cm_to_nm(nu_grid.values[[0, -1]])
+    if len(nu_grid) == 1:
+        return wave
+    inside = checked_wavelength(wave, Knots(np.sort(ends)), source)
+    return inside if isinstance(wave, jax.Array) else wave
 
 
 def checked_wavelength(wave, knots: Knots, source: str):

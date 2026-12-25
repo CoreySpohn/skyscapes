@@ -9,7 +9,8 @@ from hwoutils.leaves import HostGrid, as_float_leaf
 from jaxtyping import Array
 from optixstuff.spectral import same_wavelength
 
-from .base import AbstractSurface
+from .base import AbstractSurface, of_planet
+from .mmr_profile import check_log_shares
 
 
 class WavelengthDependentSurface(AbstractSurface):
@@ -66,7 +67,7 @@ class WavelengthDependentSurface(AbstractSurface):
             jnp.asarray(knots, dtype=dtype),
             self.spectrum,
         )
-        return (10.0 ** self.log_albedo[k]) * shape
+        return (10.0 ** of_planet(self.log_albedo, k)) * shape
 
 
 class FlatSurface(AbstractSurface):
@@ -77,6 +78,10 @@ class FlatSurface(AbstractSurface):
     """
 
     log_albedo: Array = eqx.field(converter=as_float_leaf)
+
+    def __check_init__(self):
+        """Refuse an albedo where its logarithm is asked for."""
+        check_log_shares(self, "log_albedo")
 
     def compute_refl(self, k: int, wavelength_nm: np.ndarray) -> Array:
         """Albedo of planet ``k``'s ground.
@@ -89,4 +94,6 @@ class FlatSurface(AbstractSurface):
         Returns:
             The same albedo at each wavelength.
         """
-        return (10.0 ** self.log_albedo[k]) * jnp.ones(np.shape(wavelength_nm))
+        return (10.0 ** of_planet(self.log_albedo, k)) * jnp.ones(
+            np.shape(wavelength_nm)
+        )

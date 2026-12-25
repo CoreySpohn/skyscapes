@@ -26,6 +26,7 @@ from scipy.special import expn
 from skyscapes.physical_model import AbstractPhysicalModel, ExoJaxEmissionModel
 from skyscapes.physical_model.exojax import (
     Atmosphere,
+    ConstantMmr,
     FlatSurface,
     PolynomialTPProfile,
     WavelengthDependentSurface,
@@ -163,6 +164,7 @@ def test_polynomial_tp_evaluates_the_given_coefficients():
     Floating-point bound: one logarithm propagated into a fourth power,
     four multiplications and four additions, at the sum of absolute term
     magnitudes to account for cancellation. At 1 bar only storage rounds.
+    Fails too if a second planet takes the temperatures of the first.
     """
     profile = PolynomialTPProfile(coefficients=jnp.asarray([EARTH_TWIN_COEFFS]))
     pressure = np.array([1.0e-4, 1.0e-2, 1.0, 10**EARTH_TWIN_LOG_P0])
@@ -183,9 +185,19 @@ def test_polynomial_tp_evaluates_the_given_coefficients():
         EARTH_TWIN_COEFFS[0],
         rtol=float(ulps(1, 1.0)),
     )
+    with pytest.raises(IndexError, match="planet 1"):
+        profile.temperature(jnp.asarray(1.0), 1)
 
 
 @vv.case("planet-thermal-emission", "code-verification")
+def test_a_share_is_not_its_logarithm():
+    """Fails if an albedo or a mixing ratio given itself makes a share above one."""
+    for build in (FlatSurface, ConstantMmr):
+        assert build(jnp.array([-jnp.inf, 0.0]))
+        with pytest.raises(ValueError, match="base-10 logarithm"):
+            build(jnp.array([0.3]))
+
+
 def test_earth_twin_profile_spans_216_to_286_kelvin(engines):
     """The Earth-twin coefficients give 216-286 K over the model column.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import jax.numpy as jnp
+import pytest
 from hwoutils.constants import Rearth2AU
 
 from skyscapes.physical_model import (
@@ -20,6 +21,14 @@ def test_lambertian_is_abstract_physical_model():
     assert isinstance(lamb, AbstractPhysicalModel)
     many = LambertianPhysicalModel(Ag=jnp.full((2, 2), 0.3))
     assert "[0.3, 0.3, 0.3, ... (N=4)]" in repr(many)
+
+
+def test_an_albedo_that_no_planet_has_is_refused():
+    """Fails if an albedo in percent, or one that is no row, passes in silence."""
+    LambertianPhysicalModel(Ag=[0.0, 1.4])
+    for wrong, words in ((0.3, r"\[0.3\]"), ([30.0], "not percent"), ([-0.3], "Ag")):
+        with pytest.raises(ValueError, match=words):
+            LambertianPhysicalModel(Ag=wrong)
 
 
 def test_lambertian_phase_zero_angle():
@@ -44,6 +53,8 @@ def test_lambertian_phase_pi_is_dark():
     """
     endpoints = lambert_phase(jnp.array([0.0, jnp.pi], dtype=jnp.float32))
     assert bool(jnp.all(endpoints == jnp.array([1.0, 0.0])))
+    with pytest.raises(ValueError, match="radians"):
+        lambert_phase(60.0)
     lamb = LambertianPhysicalModel(Ag=jnp.array([0.3]))
     contrast = lamb.contrast(
         phase_angle_rad=jnp.array([[jnp.pi]]),

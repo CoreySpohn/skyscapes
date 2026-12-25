@@ -16,7 +16,7 @@ from hwoutils.conversions import (
     w_per_nm_per_m2_to_photons_per_nm_per_m2,
 )
 from hwoutils.interpolation import interp_linear
-from hwoutils.leaves import as_float_leaf
+from hwoutils.leaves import as_float_leaf, require_range
 from hwoutils.precision import like
 from jax import Array
 from optixstuff.spectral import Knots, as_knots, digest_knots
@@ -283,6 +283,7 @@ class PrecomputedZodi(AbstractLocalZodi):
             self.radiance_phot_per_s_m2_nm_sr.shape[-1],
             "PrecomputedZodi",
         )
+        require_range("the table", self.radiance_phot_per_s_m2_nm_sr, 0.0)
         self.held = held
 
     @property

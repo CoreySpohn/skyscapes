@@ -19,6 +19,19 @@ from jaxtyping import Array
 from .species import BulkGasResidual, MolecularSpecies
 
 
+def of_planet(values: Array, k: int) -> Array:
+    """Return the entry of planet ``k``.
+
+    JAX by itself reads beyond the end the values of the last planet.
+    """
+    if values.ndim == 0 or k >= values.shape[0]:
+        raise IndexError(
+            f"planet {k} of an atmosphere reads values of shape {values.shape}: "
+            "give one for each planet, so [x] for one planet"
+        )
+    return values[k]
+
+
 class Contribution(NamedTuple):
     """Per-layer optical-property contribution from one component.
 

@@ -91,6 +91,8 @@ def test_inner_edge():
     for radius in (-0.5, 0, np.inf, np.nan):
         with pytest.raises(ValueError, match="inner_radius_AU"):
             AYOExozodi(3.0, inner_radius_AU=radius)
+    with pytest.raises(ValueError, match="level_zodis"):
+        AYOExozodi(-3.0)
     np.testing.assert_array_equal(sky.photon_radiance_at(NODES, 0.0, 0.01, 0.0), 0)
     limb = eqx.tree_at(lambda s: s.star, scene(AYOExozodi(3.0)), FlatStar(1e6, 0.026))
     np.testing.assert_array_equal(limb.photon_radiance_at(NODES, 0.0, 0.0, 0.0), 0)
