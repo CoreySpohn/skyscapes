@@ -87,8 +87,13 @@ def test_draws_have_the_requested_batch_the_rate_and_the_law_support():
     assert jnp.all((period >= 300.0) & (period <= 3000.0))
     e = jnp.hypot(orbit.ex, orbit.ey)
     assert jnp.all((e >= 0.05) & (e <= 0.8))
-    wide = law.sample(KEY, mu_AU3_per_d2=mu[:1])
-    assert wide.a_AU.shape == (1,)
+    many = law.sample(KEY, mu_AU3_per_d2=jnp.full(4000, GM))
+    assert many.a_AU.shape == (4000,)
+    # Every angle is even over a turn: its two first waves are nil to 4 errors.
+    elements = many.to_classical()
+    for name in ("M0_rad", "w_rad", "W_rad"):
+        waves = np.exp(1j * np.outer([1, 2], elements[name])).mean(axis=1)
+        assert np.all(abs(waves) < 4 / np.sqrt(4000)), name
 
 
 def _a_law_spellings():

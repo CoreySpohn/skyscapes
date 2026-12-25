@@ -373,6 +373,13 @@ def test_mark_density_support(process, marks):
     )
     density = eqx.filter_jit(process.mark_log_density)
     assert np.isneginf(density(outside, host)).all()
+    assert np.isfinite(density(scene, host)).all()
+    unknown = eqx.tree_at(
+        lambda s: s.planets[0].physical_model.type_index,
+        scene,
+        replace_fn=lambda x: jnp.full_like(x, len(process.types.names)),
+    )
+    assert np.isneginf(density(unknown, host)).all()
     padded = eqx.tree_at(lambda s: s.valid, outside, jnp.zeros_like(outside.valid))
     np.testing.assert_array_equal(density(padded, host), 0.0)
     np.testing.assert_array_equal(process.log_intensity(padded, host), 0.0)
@@ -1052,7 +1059,7 @@ def test_a_draw_speaks_up(process):
         star = FlatStar(jnp.ones(n), jnp.zeros(n))
         stars = HostStars(jnp.arange(n), jnp.ones(n), luminosity, dist_pc, star)
         systems = process.sample(
-            jax.random.key(0), stars, 2, stable=False, dust_free=True
+            jax.random.key(0), stars, 32, stable=False, dust_free=True
         )
         return systems.planets[0].Rp_Rearth
 
@@ -1067,7 +1074,7 @@ def test_a_draw_speaks_up(process):
         lambda p: p.occurrence.a_edges_AU, process, edges.at[0].set(0.0)
     )
     crowded = eqx.tree_at(
-        lambda p: p.config, process, replace(process.config, max_planets=1)
+        lambda p: p.config, process, replace(process.config, max_planets=2)
     )
     for args, message in (
         (
@@ -1081,11 +1088,11 @@ def test_a_draw_speaks_up(process):
         ((unknown, good, good), "rates that are negative or not a number"),
         ((endless, good, good), "rates that are negative or not a number"),
         ((nowhere, good, good), "cell edges that do not increase"),
-        ((crowded, good, good), "more planets than max_planets = 1 slots"),
+        ((crowded, good, good), "more planets than max_planets = 2 slots"),
     ):
         with pytest.raises(eqx.EquinoxRuntimeError, match=message):
             draw(*args)
-    assert draw(process, jnp.zeros(0), jnp.zeros(0)).shape == (2, 0, 12)
+    assert draw(process, jnp.zeros(0), jnp.zeros(0)).shape == (32, 0, 12)
 
 
 def test_stars_that_are_none_are_refused(process, worlds):
@@ -1118,6 +1125,8 @@ def test_stars_that_are_none_are_refused(process, worlds):
         HostStars(np.array([4, 4472832130942575872]), one, one, one, star)
     with pytest.raises(ValueError, match=r"eccentricity must .* within \[0, 1\]"):
         PopulationConfig(eccentricity=priorities.Rayleigh(0.4))
+    with pytest.raises(ValueError, match="rate must be finite and in"):
+        OccurrenceTable([[0.8, -0.1]], [0.5, 2.0], [0.5, 2.0, 8.0])
     with pytest.raises(ValueError, match=r"the edges make \(1, 2\) cells"):
         OccurrenceTable([[0.8], [0.4]], [0.5, 2.0], [0.5, 2.0, 8.0])
 

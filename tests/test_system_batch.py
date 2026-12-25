@@ -11,8 +11,10 @@ from hwoutils.constants import GM_SUN_AU3_PER_D2, Msun2kg, Rearth2AU, pc2AU, rad
 from hwoutils.numerics import roundoff
 from optixstuff.spectral import Band, Quadrature, Resolution
 
+from skyscapes import AYOZodi
+from skyscapes.disk import AYOExozodi
 from skyscapes.physical_model import LambertianPhysicalModel
-from skyscapes.scene import FlatStar, Planet, Scene
+from skyscapes.scene import FieldGalaxies, FieldSources, FlatStar, Planet, Scene
 
 from .conftest import stack_scenes, two_body_reference
 
@@ -150,6 +152,26 @@ def test_masked_gradients():
         lambda s: s.dynamics.planets.mass_Msun, batch, jnp.array([[0.001, 20.0, 30.0]])
     )
     _equal(_read_jit(mutated, times), _read_jit(batch, times))
+
+
+def test_a_batch_holds_stars_and_planets_only():
+    """Fails if a batch takes light that has no place for its axes."""
+    batch = stack_scenes([_scene(k, 3) for k in (1, 3)])
+    source = dict(east_arcsec=[0.5], north_arcsec=[0.2], spectra=[FlatStar(1.0)])
+    shape = dict(
+        half_light_radius_arcsec=0.1,
+        sersic_index=1.0,
+        axis_ratio=1.0,
+        position_angle_deg=0.0,
+    )
+    for part in (
+        dict(disk=AYOExozodi(3.0)),
+        dict(local_zodi=AYOZodi()),
+        dict(field_sources=FieldSources.from_sources(**source)),
+        dict(field_galaxies=FieldGalaxies.from_galaxies(**source, **shape)),
+    ):
+        with pytest.raises(ValueError, match="Batched scenes require"):
+            Scene(batch.star, batch.planets, batch.dynamics, valid=batch.valid, **part)
 
 
 def test_vmap_over_a_batch_axis():
