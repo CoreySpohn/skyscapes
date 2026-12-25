@@ -377,7 +377,7 @@ def test_a_sum_holds_one_atmosphere_once(engines):
     ]
     assert len(amounts) == 1
     warmer = eqx.tree_at(
-        LEAVES["temperature"], reflected.atmosphere, replace_fn=jnp.exp
+        LEAVES["temperature"], reflected.atmosphere, replace_fn=lambda x: x + 1.0
     )
     for other in (_air(), warmer):
         with pytest.raises(ValueError, match="one atmosphere"):
