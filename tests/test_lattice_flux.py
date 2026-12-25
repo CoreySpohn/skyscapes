@@ -1,5 +1,7 @@
 """Disk light on the points of a lattice: integrals, orientation and derivatives."""
 
+from dataclasses import replace
+
 import equinox as eqx
 import ineedvalidation as vv
 import jax
@@ -14,7 +16,8 @@ from optixstuff.spectral import Band
 from scipy.integrate import quad
 
 from skyscapes.disk import AbstractDisk, AYOExozodi, CompositeDisk, ExovistaDisk
-from skyscapes.light import lattice_flux, sources
+from skyscapes.disk.base import at_the_middle
+from skyscapes.light import _cells_in_room, lattice_flux, sources
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import FlatStar, Planet, Scene
 from tests.test_parametric_disk import ported_disk
@@ -46,8 +49,11 @@ def waves(light, lattice):
 
 def cells_of(sky, grid, pointing):
     """The exact light of an inverse-square disk in each cell."""
-    disk = sky.disk
-    return disk._integrate(NODES, 0.0, grid, pointing, sky.star, sky.dist_pc)
+    disk, aim = sky.disk, pointing.offset_xy_arcsec
+    radius = disk._edge_arcsec(sky.star, sky.dist_pc)
+    light = disk._integrate(grid, np.zeros(2) if aim is None else aim, radius)
+    spectrum = disk._coefficient(NODES, 0.0, sky.star, sky.dist_pc)
+    return disk.flux_scale * spectrum[:, None, None] * light
 
 
 def scene(disk):
@@ -215,6 +221,64 @@ def test_sharp_edge():
     truth = waves(lattice.deposit_cells(truth, fine), lattice)
     atol = 1e-3 * np.abs(truth).max()
     np.testing.assert_allclose(waves(flux, lattice), truth, rtol=0, atol=atol)
+
+
+@vv.case("disk-brightness", "code-verification")
+@pytest.mark.medium(reason="compile the exact integral and its slope")
+@pytest.mark.parametrize(
+    "place_mas, inner_radius_AU",
+    [((0.0, 0.0), None), ((3.4, -1.1), None), ((0.0, 0.0), 0.47)],
+)
+def test_slope_in_the_place_of_the_star(place_mas, inner_radius_AU):
+    """Fails if a star on a corner of a cell loses the slope of the dust around it.
+
+    That is where a star on the axis stands. The slopes are those of differences, whose
+    own error is 3e-6 of the largest one for steps of 0.01 mas.
+    """
+    star = FlatStar(1e6, 0.004)
+    disk = AYOExozodi(3.0, inner_radius_AU=inner_radius_AU)
+    sky = eqx.tree_at(lambda s: s.star, scene(disk), star)
+
+    @eqx.filter_jit
+    def light(place_mas):
+        return lattice_flux(sky, RULE, 0.0, lattice_of(44), Pointing(17.0, place_mas))
+
+    slopes = eqx.filter_jit(jax.jacfwd(light))(jnp.array(place_mas))
+    for i, step in enumerate(0.01 * np.eye(2)):
+        due = (light(place_mas + step) - light(place_mas - step)) / 0.02
+        atol = 3e-5 * float(jnp.abs(due).max())
+        np.testing.assert_allclose(slopes[..., i], due, rtol=0, atol=atol)
+
+
+@vv.case("disk-brightness", "code-verification")
+@pytest.mark.medium(reason="the exact integral over all cells of a lattice")
+@pytest.mark.parametrize("magnification", [None, 1.3])
+@pytest.mark.parametrize("turn", [0.0, 0.5])
+def test_dust_away_from_the_star(turn, magnification):
+    """Fails if dust is wrong where the integral ends, or the star is off the axis.
+
+    The law is integrated in 16 cells on each side of the star, and the room has 58. The
+    truth is the exact integral over each of them. Beyond the 16 the two differ by the
+    fourth derivative of the law: 1e-5 of the light there, and up to 8e-8 of the light
+    at the star. The second star stands so near to the rim that the 16 cells end there.
+    """
+    star = FlatStar(1e6, 0.004)
+    sky = eqx.tree_at(lambda s: s.star, scene(AYOExozodi(3.0)), star)
+    lattice, size = lattice_of(44, turn), magnification or 1.0
+    cells = _cells_in_room(lattice)
+    assert cells.shape == (58, 58)
+
+    def truth(pointing):
+        basis = tuple(tuple(b / size for b in row) for row in cells.basis)
+        on_sky = replace(cells, basis=basis)
+        light = at_the_middle(cells_of(sky, on_sky.padded(1), pointing))
+        return lattice.deposit_cells(light, cells)
+
+    for place_mas in ([0.0, 0.0], [44.1, -31.7]):
+        pointing = Pointing(17.0, jnp.array(place_mas))
+        got = lattice_flux(sky, RULE, 0.0, lattice, pointing, magnification)
+        due = truth(pointing)
+        np.testing.assert_allclose(got, due, rtol=0, atol=2e-7 * float(due.max()))
 
 
 def picture(step_arcsec):

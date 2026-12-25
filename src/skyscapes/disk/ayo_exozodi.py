@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import arcsec2rad
@@ -12,10 +13,15 @@ from hwoutils.numerics import safe_sqrt
 from hwoutils.precision import like
 from hwoutils.quadrature import gauss_legendre_rule
 from jaxtyping import Array
+from optixstuff.grids import PixelGrid
 from zodi.exozodi import MAG_1ZODI_V_ARCSEC2, exozodi_flux_ratio_v
 
 from .._dtype import _working_dtype
 from .base import AbstractDisk, at_the_middle
+
+_BESIDE = 16
+"""Cells on each side of the star over which the law is integrated. At their rim the
+value in the middle of a cell and the one from its mean differ by 1e-5 of themselves."""
 
 
 def _edge(x, y, dx, dy, radius):
@@ -35,11 +41,12 @@ def _edge(x, y, dx, dy, radius):
     points, weights = gauss_legendre_rule(0, 1, 24)
 
     def primitive(endpoint):
-        # Keep the signed primitive smooth through zero on an uncut edge.
+        # Signs belong to the limits. As factors they would lose the slope at zero,
+        # where the corner of a cell lies straight beside the star.
         upper = jnp.arcsinh(endpoint / scale)
-        start = jnp.where(endpoint < 0, -lower, lower)
-        width = jnp.where(jnp.abs(endpoint) >= crossing, upper - start, 0.0)
-        t = start[..., None] + width[..., None] * jnp.asarray(points)
+        first = jnp.where(upper < 0, -lower, lower)
+        width = upper - jnp.where(jnp.abs(upper) < lower, upper, first)
+        t = first[..., None] + width[..., None] * jnp.asarray(points)
         r2 = h[..., None] ** 2 + (scale[..., None] * jnp.sinh(t)) ** 2
         value = jnp.log(r2 / radius**2) * jnp.cosh(t) / r2
         return width * (value @ jnp.asarray(weights / 2))
@@ -144,31 +151,53 @@ class AYOExozodi(AbstractDisk):
         position_angle_deg,
         magnification=None,
     ) -> Array:
-        """Integrate the disk over each cell exactly, and put it on the lattice.
+        """Integrate the disk over the cells beside the star, and put it on the lattice.
 
-        The sharp edge is what one sample in a cell would miss. See
-        :meth:`AbstractDisk.light_on_lattice` for the arguments.
-        """
-        wide = self._integrate(
-            wavelength_nm,
-            time_d,
-            cells.padded(1),
-            pointing,
-            star,
-            dist_pc,
-            magnification,
-        )
-        return lattice.deposit_cells(at_the_middle(wide), cells)
-
-    def _integrate(
-        self, wavelength_nm, time_d, cells, pointing, star, dist_pc, magnification=None
-    ):
-        """Return the light of each cell in photons/s/m^2/nm, shape (Q, ny, nx).
-
-        The cells are in the detector frame, from the optical axis, and share their
-        boundaries, so each is integrated once.
+        The hole behind the star is what one sample in a cell would miss. Farther out
+        the law hardly changes across a cell. A given inner radius may cut any cell, so
+        all of them are integrated then. See :meth:`AbstractDisk.light_on_lattice` for
+        the arguments.
         """
         radius = self._edge_arcsec(star, dist_pc)
+        grown = 1.0 if magnification is None else magnification
+        aim = pointing.offset_xy_arcsec
+        aim = jnp.zeros(2) if aim is None else aim
+
+        def middles(cells, aim):
+            wide = self._integrate(cells.padded(1), aim, radius, grown)
+            return at_the_middle(wide)
+
+        if self.inner_radius_AU is not None:
+            light = middles(cells, aim)
+        else:
+            x, y = cells.coordinates()
+            square = (x / grown - aim[0]) ** 2 + (y / grown - aim[1]) ** 2
+            seen = square >= radius**2
+            light = cells.cell_area("sr") / grown**2 / jnp.where(seen, square, 1.0)
+            light = jnp.where(seen, light, 0.0)
+            # The cells about the star, from the one that lies nearest to it.
+            star_px = jnp.stack(cells.unit_to_pixel(*(aim * grown)))
+            size = np.minimum(2 * _BESIDE + 1, cells.shape)
+            most = np.asarray(cells.shape) - size
+            first = jnp.clip(jnp.round(star_px[::-1]).astype(int) - size // 2, 0, most)
+            beside = PixelGrid(tuple(map(int, size)), 0.0, 0.0, cells.basis, "arcsec")
+            aim = jnp.stack(beside.pixel_to_unit(*(star_px - first[::-1]))) / grown
+            light = jax.lax.dynamic_update_slice(light, middles(beside, aim), first)
+        spectrum = self._coefficient(wavelength_nm, time_d, star, dist_pc)
+        light = lattice.deposit_cells(light, cells)
+        return self.flux_scale * spectrum[:, None, None] * light
+
+    def _integrate(self, cells, aim_arcsec, radius, magnification=1.0) -> Array:
+        """Return the integral of 1 / r^2 over the solid angle of each cell, (ny, nx).
+
+        The cells share their boundaries, so each is integrated once.
+
+        Args:
+            cells: Cells in the detector frame, from the optical axis.
+            aim_arcsec: Place (x, y) of the star on the sky, from the same axis.
+            radius: Radius of the hole [arcsec].
+            magnification: As for :meth:`light_on_lattice`.
+        """
         radius = eqx.error_if(
             radius,
             ~jnp.isfinite(radius) | (radius <= 0),
@@ -177,20 +206,13 @@ class AYOExozodi(AbstractDisk):
         ny, nx = cells.shape
         row, col = jnp.indices((ny + 1, nx + 1))
         x, y = cells.pixel_to_unit(col - 0.5, row - 0.5)
-        (a, b), (c, d) = cells.basis
-        if magnification is not None:
-            # The corners and sides of the cells as angles on the sky.
-            x, y = x / magnification, y / magnification
-            a, b, c, d = (side / magnification for side in (a, b, c, d))
-        aim = pointing.offset_xy_arcsec
-        if aim is not None:
-            x, y = x - aim[0], y - aim[1]
+        # The corners and sides of the cells as angles on the sky, from the star.
+        x, y = x / magnification - aim_arcsec[0], y / magnification - aim_arcsec[1]
+        (a, b), (c, d) = np.asarray(cells.basis) / magnification
         horizontal = _edge(x[:, :-1], y[:, :-1], a, c, radius)
         vertical = _edge(x[:-1], y[:-1], b, d, radius)
         total = jnp.diff(vertical, axis=1) - jnp.diff(horizontal, axis=0)
-        area = jnp.sign(a * d - b * c) * total * arcsec2rad**2
-        spectrum = self._coefficient(wavelength_nm, time_d, star, dist_pc)
-        return self.flux_scale * spectrum[:, None, None] * area
+        return jnp.sign(a * d - b * c) * total * arcsec2rad**2
 
     def spectral_breaks_nm(self) -> np.ndarray:
         """The analytic law has no wavelength breaks of its own.
