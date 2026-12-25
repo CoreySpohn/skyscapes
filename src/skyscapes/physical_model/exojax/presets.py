@@ -36,6 +36,8 @@ Example::
 
 from __future__ import annotations
 
+import math
+
 import jax.numpy as jnp
 from jaxtyping import Array
 
@@ -211,11 +213,20 @@ _H2O_COLD_TRAP_PRESSURE_BAR = 0.1
 _H2O_COLD_TRAP_DECADES_DROP = 3.0  # mmr above is 1e-3 * mmr below
 _H2O_COLD_TRAP_WIDTH_DECADES = 0.2  # sharpness of the sigmoid
 
-# Earth's O3 column has a Gaussian-shaped concentration profile peaked
-# in the stratosphere. Peak pressure ~10 mbar ~25--30 km altitude;
-# half-decade Gaussian width.
+# Earth's O3 mixing ratio peaks in the stratosphere, at ~10 mbar (~30 km).
 _O3_PEAK_PRESSURE_BAR = 0.01
 _O3_PEAK_SIGMA_DECADES = 0.5
+# Mean over a column down to 1 bar of a Gaussian in log pressure with a peak of one.
+_ln_width = math.log(10.0) * _O3_PEAK_SIGMA_DECADES
+_O3_MEAN_OVER_PEAK = (
+    _O3_PEAK_PRESSURE_BAR
+    * _ln_width
+    * math.sqrt(math.pi / 2)
+    * math.exp(_ln_width**2 / 2)
+    * math.erfc(
+        (math.log(_O3_PEAK_PRESSURE_BAR) + _ln_width**2) / (_ln_width * math.sqrt(2))
+    )
+)
 
 
 def vmr_dict_to_earth_profile_dict(
@@ -232,8 +243,9 @@ def vmr_dict_to_earth_profile_dict(
       - **H2O**: :class:`TroposphericMmr` with the supplied VMR below
         the cold trap and a 3-decade drop above (parametrized at
         ``P = 0.1 bar``).
-      - **O3**: :class:`StratosphericPeakMmr` with the supplied VMR as
-        the peak value at ``P = 10 mbar`` (Gaussian width 0.5 dex).
+      - **O3**: :class:`StratosphericPeakMmr` around ``P = 10 mbar``
+        (standard deviation 0.5 dex). Its peak is 18 times the supplied VMR,
+        so that a column down to 1 bar holds as much O3 as with a uniform one.
 
     All values are taken from canonical Earth-atmosphere structure --
     customize by constructing your own profile dict if you need to
@@ -241,7 +253,7 @@ def vmr_dict_to_earth_profile_dict(
 
     Args:
         vmrs: ``{name: VMR}``; H2O VMR is interpreted as the
-            tropospheric value, O3 VMR as the stratospheric peak.
+            tropospheric value, O3 VMR as the mean over the column.
         K: Number of planets (per-planet broadcasting).
         bulk_gas: Implicit residual gas name.
 
@@ -266,7 +278,9 @@ def vmr_dict_to_earth_profile_dict(
             )
         elif name == "O3":
             profiles[name] = StratosphericPeakMmr(
-                log_peak_mmr=jnp.full((K,), log_mmr_val),
+                log_peak_mmr=jnp.full(
+                    (K,), log_mmr_val - math.log10(_O3_MEAN_OVER_PEAK)
+                ),
                 log_peak_pressure_bar=jnp.full(
                     (K,), float(jnp.log10(_O3_PEAK_PRESSURE_BAR))
                 ),
