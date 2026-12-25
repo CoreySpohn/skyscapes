@@ -117,9 +117,11 @@ def test_cia_variable_grids_temperatures_and_spectral_gaps(tmp_path):
             (300, [100, 200, 300], [2e-44, 4e-44, 6e-44]),
             (200, [100, 300], [1e-44, 3e-44]),
             (200, [500, 600], [8e-44, 8e-44]),
+            (200, [800, 900], [-1e-44, 2e-44]),  # noise, and air absorbs or does not
         ],
     )
-    cia = load_cia("N2-N2", tmp_path, np.array([50, 100, 200, 300, 400, 550, 700]))
+    at = np.array([50, 100, 200, 300, 400, 550, 700, 800, 900])
+    cia = load_cia("N2-N2", tmp_path, at)
     for pair, nu, message in (
         ("O2-O2", [100, 200, 300], "header"),
         ("O2-N2", [100, 300, 200], "data block"),
@@ -131,7 +133,7 @@ def test_cia_variable_grids_temperatures_and_spectral_gaps(tmp_path):
     actual = cia.coefficient_matrix_nm5(temperatures)[0]
     rtol = float(ulps(10, 1.0))
     np.testing.assert_allclose(
-        actual, [0, 1.5e-9, 3e-9, 4.5e-9, 0, 8e-9, 0], rtol=rtol, atol=0
+        actual, [0, 1.5e-9, 3e-9, 4.5e-9, 0, 8e-9, 0, 0, 2e-9], rtol=rtol, atol=0
     )
     np.testing.assert_allclose(
         eqx.filter_jit(lambda c: c.coefficient_matrix_nm5(jnp.array([250.0])))(cia)[0],

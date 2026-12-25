@@ -12,6 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.conversions import nm_to_wavenumber_cm, wavenumber_cm_to_nm
+from hwoutils.leaves import canonical
 from hwoutils.testing import ulps
 
 from skyscapes.physical_model import (
@@ -236,9 +237,9 @@ def test_cached_setup_roundtrip_using_fake_engines(tmp_path, monkeypatch):
     ExoJaxPhysicalModel.from_default_setup_cached(**kwargs, resolving_power=3.0e5)
     assert built_resolutions == [1.5e5, 3.0e5]
     assert len(list(tmp_path.glob("*.npz"))) == 2, "resolution must enter the cache key"
-    for _ in range(2):
-        ExoJaxPhysicalModel.from_default_setup_cached(**kwargs, databases_dir="other")
-    assert directories == [None, None, "other"], "other line lists give other spectra"
+    for other in ("other", "other", "third"):
+        ExoJaxPhysicalModel.from_default_setup_cached(**kwargs, databases_dir=other)
+    assert directories == [None, None, "other", "third"], "one spectrum for each"
 
     # The two should produce identical spectra at the same wavelength.
     phase = jnp.full((K, 1), 0.5)
@@ -267,6 +268,21 @@ def test_cached_and_live_models_agree_on_contrast_cube():
     Rp = jnp.array([1.0, 1.4])
     live = model.contrast_cube(phase, dist, wls, Rp)
     assert jnp.allclose(live, cached.contrast_cube(phase, dist, wls, Rp), rtol=1.0e-6)
+
+
+def test_a_spectrum_in_32_bits_is_read_at_the_same_places():
+    """Fails if 32 bits read another place between two knots.
+
+    Truth: a reflectivity that grows evenly with the wavenumber, read in 64 bits.
+    """
+    knots = np.linspace(1.0e4, 2.0e4, 6)
+    model = PrecomputedPhysicalModel(jnp.linspace(0.1, 0.9, 6)[None], knots, 6)
+    at = 1.0e7 / jnp.array([1.0e4, 1.13e4, 1.57e4, 1.99e4])
+    args = jnp.full((1, 1), 0.5), jnp.ones((1, 1)), at, jnp.ones(1)
+    wide = model.contrast_cube(*args)
+    narrow, args = canonical((model, args), precision="float32")
+    np.testing.assert_allclose(narrow.contrast_cube(*args), wide, rtol=1e-5)
+    np.testing.assert_allclose(wide[:, 0, 0] / wide[0, 0, 0], [1, 2.04, 5.56, 8.92])
 
 
 @pytest.mark.parametrize("which", ["cached", "live"])

@@ -103,7 +103,7 @@ def _pair(engines, air, directions="column"):
 COLOR = np.array([600.0, 900.0, 4000.0, 19000.0]), np.array([0.5, 1.0, 1.0, 0.2])
 
 
-def _airless(engines, albedo, ground_K, directions="column"):
+def _airless(engines, albedo, ground_K, directions="column", **changes):
     """A planet with no gas, no bulk gas and no cloud, on a ground with a color."""
     reflected, thermal = engines
     reflected = dict(reflected, bulk_prebuilt=None)
@@ -112,6 +112,7 @@ def _airless(engines, albedo, ground_K, directions="column"):
         bulk=None,
         surface=WavelengthDependentSurface(jnp.log10(jnp.array([albedo])), *COLOR),
         surface_temperature_K=jnp.array([ground_K]),
+        **changes,
     )
     reflected, thermal = _pair((reflected, thermal), air, directions)
     # Without a gas there is nothing for Rayleigh's law to scatter from.
@@ -345,6 +346,22 @@ def test_gravity_follows_from_mass_and_radius_unless_stated(engines):
     )
 
 
+def test_a_cloud_reflects_as_the_two_stream_equations_say(engines):
+    """Fails if a cloud loses the direction of its light, or a thin layer its depth.
+
+    Truth: the hemispheric two-stream solution for one layer of depth d over black
+    ground, ``b tanh(k d) / (k + a tanh(k d))``, where a = 2 - w (1 + g),
+    b = w (1 - g) and k^2 = a^2 - b^2 for a cloud that scatters the share w.
+    """
+    depth, w, g = 1.5, 0.8, 0.6
+    cloud = GrayCloud([-1.0], [np.log10(depth)], ssa=w, g=g)
+    reflected, _ = _airless(engines, 0.0, 300.0, clouds=cloud)
+    a, b = 2 - w * (1 + g), w * (1 - g)
+    k = np.sqrt(a**2 - b**2)
+    expected = b * np.tanh(k * depth) / (k + a * np.tanh(k * depth))
+    np.testing.assert_allclose(reflected.reflectivity(), expected, rtol=1e-10)
+
+
 def test_a_sum_holds_one_atmosphere_once(engines):
     """Two records are refused, and one is stored in one place."""
     reflected, thermal = _pair(engines, _air())
@@ -359,5 +376,14 @@ def test_a_sum_holds_one_atmosphere_once(engines):
         if "log_mmr" in jax.tree_util.keystr(path)
     ]
     assert len(amounts) == 1
-    with pytest.raises(ValueError, match="one atmosphere"):
-        SumPhysicalModel((reflected, _pair(engines, _air())[1]))
+    warmer = eqx.tree_at(
+        LEAVES["temperature"], reflected.atmosphere, replace_fn=jnp.exp
+    )
+    for other in (_air(), warmer):
+        with pytest.raises(ValueError, match="one atmosphere"):
+            SumPhysicalModel((reflected, _pair(engines, other)[1]))
+    with pytest.raises(ValueError, match="built for 'N2'"):
+        _pair(engines, _air(bulk="H2"))
+    ground = WavelengthDependentSurface([-0.5], [300.0, 800.0], [1.0, 1.0])
+    with pytest.raises(ValueError, match="ground is given from 300 to 800 nm"):
+        ground.compute_refl(0, np.array([700.0, 1000.0]))

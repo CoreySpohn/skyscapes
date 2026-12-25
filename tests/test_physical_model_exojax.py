@@ -688,8 +688,13 @@ def test_rayleigh_xs_is_wired_through_to_output():
 
     out_low = float(model_low.contrast(phase, dist, wl, Rp)[0, 0])
     out_high = float(model_high.contrast(phase, dist, wl, Rp)[0, 0])
-    assert out_low != out_high
-    assert jnp.isfinite(jnp.asarray(out_high))
+    assert np.isfinite(out_high) and out_low != out_high
+    # The moments are those of 3/4 (1 + cos^2).
+    nodes, weights = np.polynomial.legendre.leggauss(4)
+    law = weights / 2 * 0.75 * (1 + nodes**2)
+    moments = [law @ np.polynomial.Legendre.basis(k)(nodes) for k in range(3)]
+    (_, scattered), _ = model_low._layers_of(0)
+    np.testing.assert_allclose(scattered.moments, moments, atol=1e-15)
 
 
 def test_clouds_change_the_spectrum():
