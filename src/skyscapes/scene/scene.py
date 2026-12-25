@@ -26,7 +26,6 @@ from orbix.system import Body, Ephemeris, SkyFrame
 from orbix.system import System as DynamicsSystem
 
 from .._repr import indent
-from .._sample_time import SampledSystem
 from .._tables import ProductTable, is_table
 from ..disk import AbstractDisk
 from ..geometry import _from_ephemeris, _observables
@@ -168,8 +167,8 @@ def _batch_method(method):
         bound.apply_defaults()
         options = dict(bound.arguments)
         options.pop("self")
-        # Only the sampled tables and orbits use dates relative to their
-        # first sample. Planet spin and source timestamps use scene days.
+        # Only the sampled tables use dates relative to their first sample.
+        # Orbits, planet spin and source timestamps use scene days.
         time = jnp.asarray(options.pop("time_d"))
         paired = time.ndim != 1
         if paired and time.shape[:-1] != self.batch_shape:
@@ -944,12 +943,8 @@ class Scene(eqx.Module):
         Returns:
             The solved ephemeris, with ``scene_planet_indices`` in scene order.
         """
-        dynamics = self.dynamics
-        if isinstance(dynamics, SampledSystem):
-            time_d = dynamics.sample_origin.relative(time_d)
-            dynamics = dynamics.local_system()
         solved = _masked_solve(
-            dynamics,
+            self.dynamics,
             self._chain_valid(),
             time_d,
             Markley() if solver is None else solver,
@@ -1247,13 +1242,9 @@ class Scene(eqx.Module):
     def _geometry(self, time_d, ephemeris=None):
         """Keep the original time coordinates for legacy spectral tables."""
         if jnp.ndim(time_d) == 0:
-            # Sampled scenes subtract their first sample before narrowing host dates.
-            if isinstance(self.dynamics, SampledSystem) and not (
-                isinstance(time_d, jax.Array) or is_traced(time_d)
-            ):
-                time_d = np.atleast_1d(time_d)
-            else:
-                time_d = jnp.atleast_1d(time_d)
+            # Host dates stay there: what they count from is subtracted before rounding.
+            host = not (isinstance(time_d, jax.Array) or is_traced(time_d))
+            time_d = (np if host else jnp).atleast_1d(time_d)
         eph = self.ephemeris(time_d) if ephemeris is None else ephemeris
         return _from_ephemeris(self, time_d, _time_axis(eph))
 

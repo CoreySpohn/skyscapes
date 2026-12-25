@@ -11,7 +11,6 @@ from hwoutils.leaves import as_float_leaf
 from hwoutils.testing import ulps
 from jax import Array
 
-from skyscapes._sample_time import SampleOrigin, with_sample_origin
 from skyscapes.geometry import Geometry, planet_geometry
 from skyscapes.light import sources
 from skyscapes.physical_model import AbstractPhysicalModel, lambert_phase
@@ -182,7 +181,7 @@ def _surface(sky, parameters):
 
 
 @vv.case("planet-phase", "code-verification")
-@pytest.mark.medium(reason="three element epochs and batched sampled scenes")
+@pytest.mark.medium(reason="three element epochs and batched scenes")
 def test_spin_uses_scene_epoch():
     """One physical orbit has one light curve at all three element epochs.
 
@@ -215,22 +214,9 @@ def test_spin_uses_scene_epoch():
             scene.contrasts(550.0, days), expected, rtol=0, atol=tolerance
         )
 
-    # Imported orbits quote element dates relative to their first sample.
-    sampled = []
-    for scene, first in zip(scenes[1:], (30.0, 100.3), strict=True):
-        local = eqx.tree_at(
-            lambda s: s.dynamics.orbits.epoch_d,
-            scene,
-            scene.dynamics.orbits.epoch_d - first,
-        )
-        sampled.append(with_sample_origin(local, SampleOrigin(first)))
-    batch = stack_scenes(sampled)
+    batch = stack_scenes(scenes[1:])
     paired = jnp.stack((days, days[::-1]))
     compiled = eqx.filter_jit(Scene.contrasts)
-    for scene in sampled:
-        np.testing.assert_allclose(
-            scene.contrasts(550.0, days), expected, rtol=0, atol=tolerance
-        )
     shared = batch.contrasts(550.0, days)
     separate = compiled(batch, 550.0, paired)
     for curves in (shared, separate):

@@ -1,4 +1,4 @@
-"""First-sample offsets for tables and orbits on a shared observation clock."""
+"""First-sample offsets for tables on a shared observation clock."""
 
 import equinox as eqx
 import jax
@@ -7,8 +7,6 @@ import numpy as np
 from hwoutils.leaves import as_float_leaf, is_traced
 from hwoutils.precision import like
 from jaxtyping import Array
-from orbix.kepler import Markley
-from orbix.system import System
 
 
 def _parts(days):
@@ -71,56 +69,16 @@ class SampleOrigin(eqx.Module):
         return ((jnp.asarray(time_d) - high) - middle) - low
 
 
-class SampledSystem(System):
-    """An orbix system whose orbit times start at the first recorded sample.
-
-    Attributes:
-        sample_origin: First-sample offset from the sky frame's epoch.
-    """
-
-    sample_origin: SampleOrigin
-
-    def local_system(self):
-        """Underlying orbit propagation takes days from the sample origin.
-
-        Returns:
-            The plain orbix system.
-        """
-        return System(self.star, self.planets, self.orbits, self.frame)
-
-    def solve(self, time_d, *, solver=Markley()):  # noqa: B008
-        """Solve at days from the sky frame's epoch, shared across systems.
-
-        Args:
-            time_d: Observation days from the sky frame's epoch.
-            solver: Kepler solver.
-
-        Returns:
-            The solved system state.
-        """
-        return self.local_system().solve(
-            self.sample_origin.relative(time_d), solver=solver
-        )
-
-
 def with_sample_origin(scene, origin):
-    """Place the imported star, planet tables and dynamics on one sample clock.
+    """Place the imported star and planet tables on the clock of their first sample.
 
     Args:
         scene: The imported scene.
-        origin: First-sample offset, or None to leave the dynamics unshifted.
+        origin: First-sample offset, or None for tables that count from the scene epoch.
 
     Returns:
-        The scene with its tables and dynamics on the sample clock.
+        The scene with its tables on the sample clock.
     """
-    fields = scene.dynamics
-    if isinstance(fields, SampledSystem):
-        fields = fields.local_system()
-    if origin is not None:
-        fields = SampledSystem(
-            fields.star, fields.planets, fields.orbits, fields.frame, origin
-        )
-    scene = eqx.tree_at(lambda s: s.dynamics, scene, fields)
 
     def table_clocks(s):
         tables = (s.star, *(p.physical_model for p in s.planets))

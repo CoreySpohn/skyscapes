@@ -410,8 +410,11 @@ def test_import_centers_states_and_times_before_narrowing(
     assert scene.star._times_d.dtype == precision
     np.testing.assert_array_equal(scene.star._times_d, offsets.astype(precision))
     np.testing.assert_array_equal(scene.star.spots.times_d, offsets.astype(precision))
-    np.testing.assert_array_equal(scene.dynamics.orbits.epoch_d, 0)
     first_d = 0.0 if epoch is None else years[0] * (yr2s / d2s)
+    # An orbit counts from the epoch of the scene, as each orbix system does.
+    np.testing.assert_array_equal(
+        scene.dynamics.orbits.epoch_d, np.float32(first_d).astype(precision)
+    )
     dates = first_d + offsets
     amplitudes = np.arange(1, 4)
     if mode == "time":
