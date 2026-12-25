@@ -10,7 +10,7 @@ from hwoutils.conversions import (
     spherical_to_geometric_albedo,
     wavenumber_cm_to_nm,
 )
-from hwoutils.leaves import as_float_leaf
+from hwoutils.leaves import as_float_leaf, is_concrete
 from hwoutils.numerics import round_up, split_host
 from jaxtyping import Array
 
@@ -33,7 +33,12 @@ def lambert_phase(phase_angle_rad: Array) -> Array:
     Returns:
         Dimensionless Lambert phase function, same shape as the input; one at
         zero phase angle.
+
+    Raises:
+        ValueError: If a known phase angle lies beyond pi, such as one in degrees.
     """
+    if is_concrete(phase_angle_rad) and np.any(np.abs(phase_angle_rad) > 3.1416):
+        raise ValueError("phase_angle_rad is in radians, at most pi")
     sin_b = jnp.sin(phase_angle_rad)
     cos_b = jnp.cos(phase_angle_rad)
     direct = sin_b + (jnp.pi - phase_angle_rad) * cos_b
