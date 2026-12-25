@@ -14,7 +14,10 @@ import pytest
 
 from skyscapes.physical_model.exojax import EARTH_MODERN_VMRS, psg_xs
 from skyscapes.physical_model.exojax.components.species import MOLECULE_RECIPES
-from skyscapes.physical_model.exojax.presets import vmr_dict_to_mmr_dict
+from skyscapes.physical_model.exojax.presets import (
+    vmr_dict_to_earth_profile_dict,
+    vmr_dict_to_mmr_dict,
+)
 from skyscapes.physical_model.exojax.psg_xs import (
     PsgCrossSectionOpacity,
     _load_psg_xs_table,
@@ -85,111 +88,35 @@ def test_a_partial_download_is_never_served(tmp_path, monkeypatch):
     assert psg_xs.fetch_psg_xs("https://example.org/o3", path.name, ".") == path
 
 
-def test_xsmatrix_shape_and_dtype(tmp_path):
-    """Xsmatrix returns shape (n_layers, n_nu) of float dtype."""
-    path = tmp_path / "fake_o3.txt"
-    _write_fake_psg_file(path)
+def test_the_matrix_follows_the_file_in_wavenumber_and_temperature(tmp_path):
+    """Linear between the rows and columns of the file, and constant beyond them.
 
-    # nu_grid covering 400--800 nm = 12500--25000 cm^-1.
-    n_nu = 50
-    nu_grid = jnp.linspace(12500.0, 25000.0, n_nu)
-    recipe = MOLECULE_RECIPES["O3"]
-    adapter = PsgCrossSectionOpacity(
-        name=recipe.name,
-        url=recipe.psg_xs_url,
-        molmass=recipe.psg_xs_molmass,
-        nu_grid=nu_grid,
-        xs_table_path=path,
-    )
-
-    Tarr = jnp.array([220.0, 250.0, 280.0])
-    pressure = jnp.array([0.1, 0.5, 1.0])  # unused, but contract requires
-    xs = adapter.xsmatrix(Tarr, pressure)
-
-    assert xs.shape == (3, n_nu)
-    assert xs.dtype == jnp.result_type(adapter._sigma_at_nu, Tarr)
-    assert bool(jnp.all(jnp.isfinite(xs)))
-    assert bool(jnp.all(xs >= 0.0))
-
-
-def test_xsmatrix_peaks_in_chappuis_range(tmp_path):
-    """The largest cross-section column sits in the Chappuis band (~600 nm).
-
-    With the synthetic table peaking at 0.6 um, the corresponding column
-    in nu-space should be the brightest.
+    Fails if a layer outside the temperatures of the file is extrapolated, if light
+    outside its wavelengths is absorbed, or if a file of one temperature is misread.
     """
-    path = tmp_path / "fake_o3.txt"
+    path, single = tmp_path / "fake_o3.txt", tmp_path / "single.txt"
     _write_fake_psg_file(path)
-
-    nu_grid = jnp.linspace(12500.0, 25000.0, 200)  # 400--800 nm
+    single.write_text("#TEMP: 250\n0.4 1e-25\n0.5 3e-22\n0.6 5e-22\n")
+    # 390 nm, the rows at 400 and 600 nm, and the middle between 500 and 600 nm.
+    nu_grid = jnp.array([1e7 / 390, 25000.0, (20000 + 5e4 / 3) / 2, 5e4 / 3])
+    layers_K, pressure = jnp.array([100.0, 200.0, 225.0, 300.0, 500.0]), jnp.ones(5)
     recipe = MOLECULE_RECIPES["O3"]
-    adapter = PsgCrossSectionOpacity(
-        name=recipe.name,
-        url=recipe.psg_xs_url,
-        molmass=recipe.psg_xs_molmass,
-        nu_grid=nu_grid,
-        xs_table_path=path,
-    )
 
-    Tarr = jnp.array([250.0])
-    pressure = jnp.array([1.0])
-    xs = adapter.xsmatrix(Tarr, pressure)  # (1, n_nu)
+    def matrix(path):
+        opacity = PsgCrossSectionOpacity(
+            name=recipe.name,
+            url=recipe.psg_xs_url,
+            molmass=recipe.psg_xs_molmass,
+            nu_grid=nu_grid,
+            xs_table_path=path,
+        )
+        return jax.jit(opacity.xsmatrix)(layers_K, pressure)
 
-    nu_peak = float(nu_grid[int(jnp.argmax(xs[0]))])
-    wavelength_peak_nm = 1e7 / nu_peak
-    # Should fall close to 600 nm given the synthetic table.
-    assert 550.0 <= wavelength_peak_nm <= 650.0
-
-
-def test_xsmatrix_T_clamping(tmp_path):
-    """Temperatures outside the table clamp to the nearest endpoint.
-
-    A T below the table's minimum yields the same cross-section as
-    the table's minimum-temperature row; same for T above the max.
-    """
-    path = tmp_path / "fake_o3.txt"
-    _write_fake_psg_file(path)
-
-    nu_grid = jnp.linspace(12500.0, 25000.0, 100)
-    recipe = MOLECULE_RECIPES["O3"]
-    adapter = PsgCrossSectionOpacity(
-        name=recipe.name,
-        url=recipe.psg_xs_url,
-        molmass=recipe.psg_xs_molmass,
-        nu_grid=nu_grid,
-        xs_table_path=path,
-    )
-    pressure = jnp.array([1.0])
-
-    xs_cold = adapter.xsmatrix(jnp.array([100.0]), pressure)
-    xs_at_min = adapter.xsmatrix(jnp.array([200.0]), pressure)
-    assert jnp.allclose(xs_cold, xs_at_min)
-
-    xs_hot = adapter.xsmatrix(jnp.array([500.0]), pressure)
-    xs_at_max = adapter.xsmatrix(jnp.array([300.0]), pressure)
-    assert jnp.allclose(xs_hot, xs_at_max)
-
-
-def test_xsmatrix_jit_stable(tmp_path):
-    """Xsmatrix output is identical under JIT vs eager."""
-    path = tmp_path / "fake_o3.txt"
-    _write_fake_psg_file(path)
-
-    nu_grid = jnp.linspace(12500.0, 25000.0, 64)
-    recipe = MOLECULE_RECIPES["O3"]
-    adapter = PsgCrossSectionOpacity(
-        name=recipe.name,
-        url=recipe.psg_xs_url,
-        molmass=recipe.psg_xs_molmass,
-        nu_grid=nu_grid,
-        xs_table_path=path,
-    )
-    Tarr = jnp.linspace(210.0, 290.0, 8)
-    pressure = jnp.linspace(1.0e-3, 1.0, 8)
-
-    xs_eager = adapter.xsmatrix(Tarr, pressure)
-    xs_jit = jax.jit(adapter.xsmatrix)(Tarr, pressure)
-    assert jnp.allclose(xs_eager, xs_jit)
+    rows = [[0, 1e-25, 4e-22, 5e-22], [0, 1.05e-25, 4.15e-22, 5.25e-22]]
+    rows.append([0, 1.2e-25, 4.6e-22, 6e-22])
+    expected = np.array(rows)[[0, 0, 1, 2, 2]]
+    np.testing.assert_allclose(matrix(path), expected, rtol=1e-12)
+    np.testing.assert_allclose(matrix(single), [rows[0]] * 5, rtol=1e-12)
 
 
 def test_molmass_attribute_matches_hitran_value(tmp_path):
@@ -225,3 +152,27 @@ def test_a_preset_holds_the_molecules_that_it_names():
     }
     for name in ("O3", "SO2"):
         np.testing.assert_allclose(molecules[name], molecules["H2O"], rtol=1e-6)
+
+
+def test_the_modern_earth_has_the_air_that_is_known():
+    """380 parts of CO2 in a million, 1.7 of CH4 and 0.3 of N2O, to a tenth.
+
+    Water is left behind below the cold trap at 0.1 bar, where a thousandth goes on,
+    and ozone is most frequent at 10 mbar. Fails if a digit of the table is wrong or a
+    profile is upside down.
+    """
+    profiles = vmr_dict_to_earth_profile_dict(EARTH_MODERN_VMRS, K=2)
+    second = jax.tree.map(lambda x: x[1], profiles)
+    pressure = jnp.array([1.0e-3, 1.0e-2, 1.0])
+    parts = {
+        name: np.asarray(second[name].evaluate(pressure)) * 28.8 / mass
+        for name, mass in dict(CO2=44, CH4=16, N2O=44, O2=32, H2O=18, O3=48).items()
+    }
+    for name, known in dict(CO2=3.8e-4, CH4=1.7e-6, N2O=3e-7, O2=0.21).items():
+        np.testing.assert_allclose(parts[name], known, rtol=0.1)
+    high, middle, low = parts["H2O"]
+    np.testing.assert_allclose([high / low, low], [1e-3, 3e-3], rtol=0.1)
+    high, middle, low = parts["O3"]
+    assert middle > 5 * high and middle > 100 * low
+    with pytest.raises(ValueError, match="residual would be negative"):
+        vmr_dict_to_mmr_dict({"O2": 0.6, "CO2": 0.6})

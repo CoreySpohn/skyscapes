@@ -238,6 +238,18 @@ def test_deep_layer_resolves_distinct_small_eigenvalues():
     np.testing.assert_allclose(slope, dx * expected, rtol=1e-12)
 
 
+def test_a_cloud_with_a_color_scatters_at_each_wavelength_as_it_does_alone():
+    """Fails if light of one wavelength is scattered by the law of another."""
+    dtau, share, _, ground = mixed_layers()
+    clouds = [padded(RAYLEIGH, henyey_greenstein(g, 40)) for g in (0.2, 0.8)]
+    alpha = np.radians([20.0, 90.0, 140.0])
+    both = curve(dtau, share, jnp.stack(clouds, axis=-1), ground, 4, alpha)
+    for i, cloud in enumerate(clouds):
+        one = slice(i, i + 1)
+        alone = curve(dtau[:, one], share[..., one], cloud, ground[one], 4, alpha)
+        np.testing.assert_allclose(both[:, i], alone[:, 0], rtol=1e-12)
+
+
 def test_two_halves_are_one_layer():
     """Cutting every layer in two changes nothing."""
     dtau, share, moments, ground = mixed_layers()

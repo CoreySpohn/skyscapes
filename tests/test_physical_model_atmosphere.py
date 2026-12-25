@@ -28,6 +28,7 @@ from skyscapes.physical_model.exojax import (
     GrayCloud,
     NullScattering,
     PolynomialTPProfile,
+    WavelengthDependentSurface,
     build_exojax_emission_engines,
     build_exojax_engines,
 )
@@ -98,14 +99,18 @@ def _pair(engines, air, directions="column"):
     )
 
 
+# A ground that is dark in the blue and in the far infrared: knots [nm] and shape.
+COLOR = np.array([600.0, 900.0, 4000.0, 19000.0]), np.array([0.5, 1.0, 1.0, 0.2])
+
+
 def _airless(engines, albedo, ground_K, directions="column"):
-    """A planet with no gas, no bulk gas and no cloud."""
+    """A planet with no gas, no bulk gas and no cloud, on a ground with a color."""
     reflected, thermal = engines
     reflected = dict(reflected, bulk_prebuilt=None)
     air = _air(
         species={},
         bulk=None,
-        surface=FlatSurface(log_albedo=jnp.log10(jnp.array([albedo]))),
+        surface=WavelengthDependentSurface(jnp.log10(jnp.array([albedo])), *COLOR),
         surface_temperature_K=jnp.array([ground_K]),
     )
     reflected, thermal = _pair((reflected, thermal), air, directions)
@@ -246,31 +251,29 @@ def test_planet_without_air(engines, directions):
     """
     albedo, ground_K = 0.3, 280.0
     reflected, thermal = _airless(engines, albedo, ground_K, directions)
-    phase = jnp.array([[0.0, 1.0]])
-    contrast = reflected.contrast_cube(
-        phase, jnp.ones((1, 2)), jnp.array([750.0]), jnp.array([1.0])
-    )[0, 0]
+    phase, nm = jnp.array([[0.0, 1.0]]), jnp.array([720.0, 780.0])
+    contrast = reflected.contrast_cube(phase, jnp.ones((1, 2)), nm, jnp.ones(1))[:, 0]
     alpha = phase[0]
     lambert = (jnp.sin(alpha) + (jnp.pi - alpha) * jnp.cos(alpha)) / jnp.pi
     ratio = const.Rearth2m / const.AU2m
+    bright = albedo * np.interp(nm, *COLOR)[:, None]
     np.testing.assert_allclose(
-        contrast, 2.0 / 3.0 * albedo * lambert * ratio**2, rtol=2e-3
+        contrast, 2.0 / 3.0 * bright * lambert * ratio**2, rtol=2e-3
     )
 
     def seen(deck_bar):
         cloud = GrayCloud(deck_bar, jnp.array([-jnp.inf]))
         air = eqx.tree_at(lambda a: a.clouds, reflected.atmosphere, cloud)
         model = eqx.tree_at(lambda m: m.atmosphere, reflected, air)
-        cube = model.contrast_cube(
-            phase, jnp.ones((1, 2)), jnp.array([750.0]), jnp.array([1.0])
-        )
-        return cube[0, 0, 0] / contrast[0]
+        cube = model.contrast_cube(phase, jnp.ones((1, 2)), nm, jnp.ones(1))
+        return cube[0, 0, 0] / contrast[0, 0]
 
     value, slope = jax.value_and_grad(seen)(jnp.array([-1.0]))
     assert value == pytest.approx(1.0, abs=1e-12) and slope[0] == 0.0
     nu = np.asarray(thermal.nu_grid.array())
+    emitted = 1 - albedo * np.interp(1e7 / nu, *COLOR)
     np.testing.assert_allclose(
-        thermal.emergent_flux()[0], (1 - albedo) * _planck(nu, ground_K), rtol=1e-6
+        thermal.emergent_flux()[0], emitted * _planck(nu, ground_K), rtol=1e-6
     )
 
 
@@ -318,6 +321,16 @@ def test_gravity_follows_from_mass_and_radius_unless_stated(engines):
     heavy = _air(log_gravity_cgs=jnp.array([earth + 0.3]))
     with pytest.raises(Exception, match="another gravity"):
         heavy.at_geometry(planet)
+    # An idle second slot has neither mass nor gravity to disagree about.
+    idle = SimpleNamespace(
+        present=jnp.array([True, False]),
+        mass_Msun=jnp.full(2, Mearth2kg / Msun2kg),
+        Rp_Rearth=jnp.ones(2),
+    )
+    two = _air(log_gravity_cgs=jnp.array([earth, earth + 0.3]))
+    np.testing.assert_array_equal(
+        two.at_geometry(idle).log_gravity_cgs, two.log_gravity_cgs
+    )
     for mass in (jnp.nan, 0.0):
         free = SimpleNamespace(**{**vars(planet), "mass_Msun": jnp.array([mass])})
         kept = heavy.at_geometry(free).log_gravity_cgs
