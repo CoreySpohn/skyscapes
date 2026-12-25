@@ -28,7 +28,12 @@ import jax.numpy as jnp
 import numpy as np
 import priorities
 from hwoutils.interpolation import interp_linear
-from hwoutils.leaves import as_float_leaf, require_range
+from hwoutils.leaves import (
+    as_float_leaf,
+    require_increasing,
+    require_index,
+    require_range,
+)
 from jaxtyping import Array
 from optixstuff.spectral import Knots, as_knots
 
@@ -253,7 +258,7 @@ class OccurrenceTable(eqx.Module):
     mass_edges_Mearth: Array = eqx.field(converter=as_float_leaf)
 
     def __check_init__(self):
-        """Refuse rates and edges that are not numbers, or negative, or do not match."""
+        """Refuse rates and edges that are no numbers, negative, unsorted or unequal."""
         cells = self.a_edges_AU.size - 1, self.mass_edges_Mearth.size - 1
         if self.rate.shape != cells:
             raise ValueError(
@@ -261,8 +266,9 @@ class OccurrenceTable(eqx.Module):
                 "in separation and mass"
             )
         require_range("rate", self.rate, 0.0)
-        require_range("a_edges_AU", self.a_edges_AU, 0.0, open_low=True)
-        require_range("mass_edges_Mearth", self.mass_edges_Mearth, 0.0, open_low=True)
+        for name in ("a_edges_AU", "mass_edges_Mearth"):
+            require_range(name, getattr(self, name), 0.0, open_low=True)
+            require_increasing(name, getattr(self, name))
 
 
 def load_occurrence_table():
@@ -319,6 +325,9 @@ class PlanetTypes(eqx.Module):
         Returns:
             Geometric albedo, dimensionless, with the shape of ``type_index``.
         """
+        require_index("type_index", type_index, len(self.names))
+        if jnp.ndim(wavelength_nm):
+            raise ValueError("wavelength_nm is a single wavelength; map over several")
         return _type_albedo(type_index, wavelength_nm, self.wavelength_nm, self.albedo)
 
 

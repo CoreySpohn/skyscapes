@@ -397,6 +397,12 @@ def test_planet_types_carry_their_albedo(tables):
     assert float(types.geometric_albedo(jupiter, 1000.0)) == pytest.approx(
         0.1077, rel=1e-3
     )
+    with pytest.raises(IndexError, match="type_index"):  # it read the last type
+        types.geometric_albedo(len(types.names), 1000.0)
+    with pytest.raises(ValueError, match="a single wavelength"):
+        types.geometric_albedo(jnp.arange(2), jnp.array([1000.0]))
+    with pytest.raises(ValueError, match=r"a_edges_AU .* increasing"):
+        OccurrenceTable([[1.0]], [2.0, 1.0], [1.0, 2.0])
 
 
 def test_albedo_build_refuses_short_source(tmp_path, monkeypatch):
