@@ -62,7 +62,7 @@ PERIOD = 21.0
 def small_lattice():
     """A few points, with room for light within 0.03 arcsec of the star."""
     grid = PixelGrid.regular((18, 18), 0.02, "arcsec")
-    return Lattice(grid, 12.5, half=8)
+    return Lattice(grid, 12.5)
 
 
 SUN = FixedObserver(jnp.zeros(3))
@@ -618,7 +618,7 @@ def test_a_galaxy_on_a_lattice_gives_the_image_of_its_profile(
     """
     lod = 0.02
     grid = PixelGrid.regular((101, 101), lod / 4, "arcsec")
-    lattice = Lattice(grid, 1 / lod, half=10)
+    lattice = Lattice(grid, 1 / lod)
     galaxies = FieldGalaxies.from_galaxies(
         east_arcsec=[0.04],
         north_arcsec=[-0.03],

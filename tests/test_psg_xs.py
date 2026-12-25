@@ -12,8 +12,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from skyscapes.physical_model.exojax import psg_xs
+from skyscapes.physical_model.exojax import EARTH_MODERN_VMRS, psg_xs
 from skyscapes.physical_model.exojax.components.species import MOLECULE_RECIPES
+from skyscapes.physical_model.exojax.presets import vmr_dict_to_mmr_dict
 from skyscapes.physical_model.exojax.psg_xs import (
     PsgCrossSectionOpacity,
     _load_psg_xs_table,
@@ -207,3 +208,20 @@ def test_molmass_attribute_matches_hitran_value(tmp_path):
         xs_table_path=path,
     )
     assert adapter.molmass == recipe.psg_xs_molmass
+
+
+def test_a_preset_holds_the_molecules_that_it_names():
+    """Fails if a preset takes another molar mass than the opacity of a gas does.
+
+    An atmosphere divides the mass of a gas by the molar mass of its opacity, so the
+    numbers of molecules are in the ratio of the volume mixing ratios. The masses are
+    the tabulated ones of the two PSG cross sections and that of H2(16)O by hand.
+    """
+    vmrs = EARTH_MODERN_VMRS
+    mmrs = vmr_dict_to_mmr_dict(vmrs)
+    molecules = {
+        name: mmrs[name] / mass / vmrs[name]
+        for name, mass in (("O3", 47.9982), ("SO2", 64.063), ("H2O", 18.010565))
+    }
+    for name in ("O3", "SO2"):
+        np.testing.assert_allclose(molecules[name], molecules["H2O"], rtol=1e-6)
