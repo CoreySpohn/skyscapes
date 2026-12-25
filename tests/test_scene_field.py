@@ -6,6 +6,8 @@ at a fixed position, the Earth's side of the Sun at the solstices), never from
 the star's reflex is exactly zero unless a test asks for it.
 """
 
+import dataclasses
+
 import equinox as eqx
 import ineedvalidation as vv
 import jax
@@ -271,6 +273,11 @@ def test_field_sources_refuse_a_distance_diluted_spectrum():
             spectra=[FlatStar(1.0)] * 2,
             capacity=1,
         )
+    field = _field()
+    for name in ("east_arcsec", "north_arcsec", "pm_east_mas_per_yr",
+                 "pm_north_mas_per_yr", "parallax_mas"):  # fmt: skip
+        with pytest.raises(ValueError, match=f"{name} must have shape"):
+            dataclasses.replace(field, **{name: jnp.zeros(2)})
 
 
 def test_the_scene_without_field_sources_has_no_field_values():

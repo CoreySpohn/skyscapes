@@ -1089,6 +1089,10 @@ def test_stars_that_are_none_are_refused(process, worlds):
     star = FlatStar(one, 0 * one)
     with pytest.raises(ValueError, match="star_id must be unique, and 4 is not"):
         HostStars([4, 4], one, one, one, star)
+    for column in range(3):
+        columns = [one[:1] if i == column else one for i in range(3)]
+        with pytest.raises(ValueError, match="scalar fields must have shape"):
+            HostStars([4, 5], *columns, star)
     for bad in (jnp.array([1.0, 0.0]), jnp.array([jnp.inf, 1.0])):
         with pytest.raises(ValueError, match="mass_Msun must be finite and in"):
             HostStars([4, 5], bad, one, one, star)

@@ -69,6 +69,13 @@ def test_traced_states_require_order(snapshot):
         eqx.filter_jit(_build)(*snapshot)
 
 
+def test_an_order_names_each_planet_once(snapshot):
+    """Fails if two places of the hierarchy hold the same planet."""
+    for order in ((0, 0, 1), (0, 1), (0, 1, 3)):
+        with pytest.raises(ValueError, match="permutation"):
+            _build(*snapshot, order)
+
+
 def test_auto_order_rejects_unbound_state(snapshot):
     """A transverse speed above escape speed cannot define a bound hierarchy."""
     position, velocity = snapshot
