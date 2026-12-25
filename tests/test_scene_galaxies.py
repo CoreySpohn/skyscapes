@@ -5,6 +5,8 @@ profile, the incomplete gamma function, the position-angle definition), never
 from the profile code under test. Radii are in units of the effective radius.
 """
 
+import math
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -442,6 +444,24 @@ def test_footprint_fraction_of_a_galaxy_cut_by_the_edge():
     east, north = _sky_coordinates(grid, jnp.zeros(()).dtype)
     galaxies = _galaxies(radius=0.08, n=1.0, q=0.5, pa=30.0)
     cell = grid.cell_area("sr")
+    # A circular n=1/2 profile is Gaussian. The other three sides
+    # lie over ten sigma away. Fails if a fixed angular rule misses
+    # the strip swept by the galaxy crossing the right edge.
+    gaussian = _galaxies(radius=0.05, n=0.5)
+
+    def fraction(offset):
+        return gaussian.footprint_fraction(
+            east, north, jnp.array([offset]), jnp.zeros(1)
+        )[0]
+
+    b = float(sersic_b(0.5))
+    assert fraction(0.4995) == pytest.approx(
+        0.5 + 0.5 * math.erf(0.01 * np.sqrt(b)), abs=1e-3
+    )
+    assert jax.grad(fraction)(0.5) == pytest.approx(
+        -np.sqrt(b / np.pi) / 0.05, rel=1e-3
+    )
+
     fractions = []
     for centre in ((0.0, 0.0), (0.45, 0.0), (0.0, -0.5), (0.9, 0.3)):
         c_east, c_north = jnp.asarray([centre[0]]), jnp.asarray([centre[1]])

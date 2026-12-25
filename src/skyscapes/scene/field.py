@@ -566,14 +566,11 @@ class FieldGalaxies(eqx.Module):
 
         ``east_grid`` and ``north_grid`` are the sky coordinates of the pixel
         centres of a grid (shape ``(ny, nx)``), which are linear in the pixel
-        index; the footprint is the box of the pixel edges. For each of 128
-        equally spaced angles in the galaxy's own elliptical frame, the ray from
-        the centre crosses the box between two elliptical radii, and the flux
-        in that interval is a difference of regularised incomplete gamma
-        functions ``P(2n, b_n x^(1/n))``. The mean over angles is the enclosed
-        fraction: exactly one for a galaxy well inside, below one for a galaxy
-        cut by the edge. The angular rule is a midpoint rule; its error is
-        confined to galaxies cut by the edge and is under 1e-3 of the flux.
+        index. Transform the four corners to the galaxy's circular frame
+        in units of its effective radius. If P(r) is the enclosed fraction
+        at radius r, the radial field P(r)/(2 pi r) has divergence equal
+        to the normalized profile. Its flux across the four edges gives
+        the requested fraction, including when the center crosses an edge.
 
         Args:
             east_grid: East coordinates of the pixel centres [arcsec], ``(ny, nx)``.
@@ -588,51 +585,41 @@ class FieldGalaxies(eqx.Module):
         origin = jnp.stack([east_grid[0, 0], north_grid[0, 0]])
         step_x = jnp.stack([east_grid[0, 1] - origin[0], north_grid[0, 1] - origin[1]])
         step_y = jnp.stack([east_grid[1, 0] - origin[0], north_grid[1, 0] - origin[1]])
-        inverse = jnp.linalg.inv(jnp.stack([step_x, step_y], axis=1))
-        angle = jnp.deg2rad(self.position_angle_deg)
-        major = jnp.stack([jnp.sin(angle), jnp.cos(angle)], axis=-1)  # (G, 2)
-        minor = jnp.stack([-jnp.cos(angle), jnp.sin(angle)], axis=-1)
-        phi = (jnp.arange(128) + 0.5) * (2 * jnp.pi / 128)
-        # Sky displacement per unit elliptical radius, (G, 128, 2), in pixels.
-        direction = (
-            self.half_light_radius_arcsec[:, None, None]
-            * (
-                jnp.cos(phi)[None, :, None] * major[:, None, :]
-                + self.axis_ratio[:, None, None]
-                * jnp.sin(phi)[None, :, None]
-                * minor[:, None, :]
-            )
-        ) @ inverse.T
-        start = (
-            jnp.stack([centre_east_arcsec, centre_north_arcsec], axis=-1) - origin
-        ) @ inverse.T  # (G, 2) pixel coordinates of the centre
-        low = jnp.asarray([-0.5, -0.5], start.dtype)
-        high = jnp.asarray([nx - 0.5, ny - 0.5], start.dtype)
-        big = jnp.asarray(1e30, start.dtype)
-        moving = direction != 0
-        safe = jnp.where(moving, direction, 1.0)
-        t_low = jnp.clip((low - start[:, None, :]) / safe, -big, big)
-        t_high = jnp.clip((high - start[:, None, :]) / safe, -big, big)
-        inside = (start[:, None, :] >= low) & (start[:, None, :] <= high)
-        near = jnp.where(
-            moving, jnp.minimum(t_low, t_high), jnp.where(inside, -big, big)
-        )
-        far = jnp.where(
-            moving, jnp.maximum(t_low, t_high), jnp.where(inside, big, -big)
-        )
-        x_in = jnp.maximum(jnp.max(near, axis=-1), 0.0)
-        x_out = jnp.min(far, axis=-1)
-        index = self.sersic_index[:, None]
+        x = jnp.asarray([0, nx, nx, 0], origin.dtype) - 0.5
+        y = jnp.asarray([0, 0, ny, ny], origin.dtype) - 0.5
+        corners = origin + x[:, None] * step_x + y[:, None] * step_y
+        centers = jnp.stack([centre_east_arcsec, centre_north_arcsec], axis=-1)
+        offset = (corners - centers[:, None]) / self.half_light_radius_arcsec[
+            :, None, None
+        ]
+        angle = jnp.deg2rad(self.position_angle_deg)[:, None]
+        c, s = jnp.cos(angle), jnp.sin(angle)
+        u = s * offset[..., 0] + c * offset[..., 1]
+        v = (s * offset[..., 1] - c * offset[..., 0]) / self.axis_ratio[:, None]
+        du, dv = jnp.roll(u, -1, axis=1) - u, jnp.roll(v, -1, axis=1) - v
+        length = jnp.hypot(du, dv)
+        height = (u * dv - v * du) / length
+        along = (u * du + v * dv) / length
+
+        # Integrate from the foot of the perpendicular to each endpoint.
+        # A sinh coordinate resolves the core even on long edges.
+        nodes, weights = gauss_legendre_rule(0, 1, 32)
+        index = self.sersic_index[:, None, None]
         b = sersic_b(index)
+        core = jnp.minimum(1.0, b ** (-index))
+        scale = jnp.hypot(height[..., None], core)
 
-        def enclosed(x):
-            # P(2n, b x^(1/n)), with the zero radius kept off the infinite
-            # slope of x^(1/n) so that the gradient stays finite.
-            positive = x > 0
-            value = jax.scipy.special.gammainc(
-                2 * index, b * jnp.where(positive, x, 1.0) ** (1.0 / index)
+        def primitive(end):
+            limit = jnp.arcsinh(end[..., None] / scale)
+            t = limit * jnp.asarray(nodes, dtype=height.dtype)
+            square = height[..., None] ** 2 + (scale * jnp.sinh(t)) ** 2
+            safe = jnp.where(square > 0, square, 1.0)
+            enclosed = jax.scipy.special.gammainc(2 * index, b * safe ** (0.5 / index))
+            integrand = enclosed / safe * scale * jnp.cosh(t)
+            return limit[..., 0] * (
+                integrand @ jnp.asarray(weights, dtype=height.dtype)
             )
-            return jnp.where(positive, value, 0.0)
 
-        along = jnp.where(x_out > x_in, enclosed(x_out) - enclosed(x_in), 0.0)
-        return jnp.where(self.valid, jnp.mean(along, axis=-1), 0.0)
+        edge = height * (primitive(along + length) - primitive(along))
+        fraction = jnp.abs(jnp.sum(edge, axis=1)) / (2 * jnp.pi)
+        return jnp.where(self.valid, jnp.minimum(fraction, 1.0), 0.0)
