@@ -202,6 +202,33 @@ def test_sharp_edge():
     np.testing.assert_allclose(waves(flux, lattice), truth, rtol=0, atol=atol)
 
 
+@vv.case("disk-brightness", "code-verification")
+@pytest.mark.medium(reason="compile the exact integral and its slope")
+@pytest.mark.parametrize(
+    "place_mas, inner_radius_AU",
+    [((0.0, 0.0), None), ((3.4, -1.1), None), ((0.0, 0.0), 0.47)],
+)
+def test_slope_in_the_place_of_the_star(place_mas, inner_radius_AU):
+    """Fails if a star on a corner of a cell loses the slope of the dust around it.
+
+    That is where a star on the axis stands. The slopes are those of differences, whose
+    own error is 3e-6 of the largest one for steps of 0.01 mas.
+    """
+    star = FlatStar(1e6, 0.004)
+    disk = AYOExozodi(3.0, inner_radius_AU=inner_radius_AU)
+    sky = eqx.tree_at(lambda s: s.star, scene(disk), star)
+
+    @eqx.filter_jit
+    def light(place_mas):
+        return lattice_flux(sky, RULE, 0.0, lattice_of(24), Pointing(17.0, place_mas))
+
+    slopes = eqx.filter_jit(jax.jacfwd(light))(jnp.array(place_mas))
+    for i, step in enumerate(0.01 * np.eye(2)):
+        due = (light(place_mas + step) - light(place_mas - step)) / 0.02
+        atol = 3e-5 * float(jnp.abs(due).max())
+        np.testing.assert_allclose(slopes[..., i], due, rtol=0, atol=atol)
+
+
 def picture(step_arcsec):
     """A grid of this pixel size over 0.15 arcsec, and an even picture on it."""
     count = int(0.15 / step_arcsec) | 1
