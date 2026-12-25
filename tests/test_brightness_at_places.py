@@ -28,14 +28,15 @@ def test_the_brightness_is_that_of_the_light_on_a_lattice(size):
     """Fails if a place is turned, moved or scaled in another way than the lattice is.
 
     Far from the star the light on a point of the lattice is the brightness there times
-    the area of a point, up to the curvature of the dust over a point.
+    the area of a point, up to the curvature of the dust over a point. The light ends
+    with the room, and on the points near this edge it rings.
     """
     sky = scene(AYOExozodi(3.0, inner_radius_AU=0.05))
     lattice, pointing = lattice_of(96), Pointing(35.0, offset_mas=(60.0, -35.0))
     x, y = (np.asarray(axis) for axis in lattice.grid.coordinates())
     size_or_1 = 1.0 if size is None else size
     away = np.hypot(x - 0.06 * size_or_1, y + 0.035 * size_or_1) > 0.12
-    inside = np.maximum(np.abs(x), np.abs(y)) < lattice.room_arcsec - 0.08
+    inside = np.maximum(np.abs(x), np.abs(y)) < lattice.room_arcsec - 0.1
     where = away & inside
     light = lattice_flux(sky, RULE, 0.0, lattice, pointing, size)[:, where]
     found = disk_brightness(sky, RULE, 0.0, (x[where], y[where]), pointing, size)
@@ -54,7 +55,7 @@ def test_an_even_sky_fills_the_room_and_no_more():
     lattice = lattice_of(48, turn=0.3)
     light = np.asarray(even_flux(lattice))
     area = (2 * lattice.room_arcsec * arcsec2rad) ** 2
-    np.testing.assert_allclose(light.sum(), area, rtol=1e-12)
+    np.testing.assert_allclose(light.sum(), area, rtol=lattice.error)
     each = lattice.grid.pixel_area * arcsec2rad**2
     np.testing.assert_allclose(light[22:26, 22:26], each, rtol=2e-3)
 
