@@ -197,6 +197,9 @@ def test_ports_match_the_legacy_references():
             np.testing.assert_allclose(
                 np.asarray(value), reference, rtol=0, atol=bound, err_msg=key
             )
+    # The lobes of the dust may be named in any order.
+    turned = ported_disk("exovista", 8, g0=0.6, g1=0.9, w0=0.25, w1=0.7)
+    assert eqx.tree_equal(turned, ported_disk("exovista", 8))
 
 
 # ---------------------------------------------------------------------------
@@ -1360,6 +1363,8 @@ def test_calibration_and_construction_errors_raise():
         )
     with pytest.raises(ValueError, match="weights must have shape"):
         SplineRadialProfile(_KNOTS_AU, jnp.ones(8))
+    with pytest.raises(ValueError, match="strictly increasing"):
+        SplineRadialProfile(_KNOTS_AU[::-1], jnp.ones(9))
     with pytest.raises(ValueError, match="evenly spaced"):
         SplineRadialProfile(np.linspace(0.25, 4.0, 13), jnp.ones(9))
     with pytest.raises(ValueError, match="n_los_nodes"):

@@ -500,6 +500,11 @@ def test_precomputed_absorption_matches_stock():
     a = Absorption().compute(species_one, Tarr, pressure, gravity, m.rt_engine)
     b = pre.compute(species_one, Tarr, pressure, gravity, m.rt_engine)
     assert jnp.allclose(a.dtau_total, b.dtau_total)
+    # A gas without its table would be left out.
+    with pytest.raises(ValueError, match="shorter"):
+        PrecomputedAbsorption(xsm[:-1]).compute(
+            species_one, Tarr, pressure, gravity, m.rt_engine
+        )
 
 
 def test_precompute_swaps_absorption():
