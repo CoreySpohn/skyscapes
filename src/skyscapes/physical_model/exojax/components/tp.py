@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import equinox as eqx
 import jax.numpy as jnp
-import numpy as np
 from hwoutils.leaves import as_float_leaf
+from hwoutils.precision import like
 from jaxtyping import Array
 
 from ...._dtype import _working_dtype
@@ -91,8 +91,4 @@ class PolynomialTPProfile(AbstractTPProfile):
         Returns:
             Layer temperatures [K], shape ``(n_layers,)``.
         """
-        coefficients = self.coefficients[k]
-        pressure = jnp.asarray(np.asarray(rt_engine.pressure), dtype=coefficients.dtype)
-        logp = jnp.log10(pressure)
-        powers = logp[:, None] ** jnp.arange(coefficients.shape[-1], dtype=jnp.int32)
-        return powers @ coefficients
+        return self.temperature(like(rt_engine.pressure, self.coefficients), k)

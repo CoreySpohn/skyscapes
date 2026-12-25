@@ -12,6 +12,7 @@ for a real target and epoch is the observatory model's job
 
 from __future__ import annotations
 
+import eyepiece as ep
 import numpy as np
 from hwoutils.leaves import require_range
 from hwoutils.numerics import COARSEST, eps, same
@@ -28,7 +29,6 @@ from skyscapes.viz._draw import (
     resolve_show,
     scattering_plane,
 )
-from skyscapes.viz._require import eyepiece
 
 _VIEWS = ("top", "side")
 PARTS = (
@@ -56,15 +56,9 @@ _LOOK_LABELS = {
 
 def _check(ecliptic_latitude_deg, helioecliptic_longitude_deg):
     """Reject angles outside the domain the Leinert inputs are defined on."""
-    if not -90.0 <= float(ecliptic_latitude_deg) <= 90.0:
-        raise ValueError(
-            f"ecliptic_latitude_deg must lie in [-90, 90], got {ecliptic_latitude_deg}"
-        )
-    if not -180.0 <= float(helioecliptic_longitude_deg) <= 180.0:
-        raise ValueError(
-            "helioecliptic_longitude_deg must lie in [-180, 180], "
-            f"got {helioecliptic_longitude_deg}"
-        )
+    require_range("ecliptic_latitude_deg", ecliptic_latitude_deg, -90, 90)
+    longitude_deg = helioecliptic_longitude_deg
+    require_range("helioecliptic_longitude_deg", longitude_deg, -180, 180)
 
 
 class _ZodiPanel:
@@ -116,10 +110,10 @@ class _ZodiPanel:
         self.ray_length = ray_length
         self.grain_distances = grain_distances
         n_grains = len(grain_distances)
-        zodi = eyepiece().style.role("zodi")
-        star = eyepiece().style.role("star")
-        scenery = eyepiece().style.neutral(0.45)
-        observer_color = eyepiece().style.neutral(0.8)
+        zodi = ep.style.role("zodi")
+        star = ep.style.role("star")
+        scenery = ep.style.neutral(0.45)
+        observer_color = ep.style.neutral(0.8)
 
         self.lines, self.texts, self.scatters = [], [], []
         if view == "top":
@@ -180,7 +174,7 @@ class _ZodiPanel:
                 self.scattered.append(
                     Arrow(ax, (0, 0), (0, 0), color=zodi, gid="scattered" + tag)
                 )
-        self.angle = AngleArc(ax, color=eyepiece().style.neutral(0.8), gid="look_angle")
+        self.angle = AngleArc(ax, color=ep.style.neutral(0.8), gid="look_angle")
         self.texts.append(self.angle.text)
         self.lines.append(self.angle.line)
         for incident, scattered in zip(self.incident, self.scattered, strict=True):
@@ -200,7 +194,7 @@ class _ZodiPanel:
             transform=ax.transAxes,
             ha="right",
             va="bottom",
-            color=eyepiece().style.neutral(0.8),
+            color=ep.style.neutral(0.8),
             fontsize="small",
         )
         self.readout.set_gid("label/angles")
@@ -615,7 +609,6 @@ def plot_local_zodi_geometry(
             or nested sequence, a length is not positive, or
             ``look_angle_label_at`` is not an angle and a positive distance.
     """
-    ep = eyepiece()
     import matplotlib.pyplot as plt
 
     if view not in _VIEWS:

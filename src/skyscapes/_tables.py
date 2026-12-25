@@ -26,6 +26,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.conversions import wavenumber_cm_to_nm
+from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import HostGrid
 from hwoutils.precision import like
 from hwoutils.provenance import stamp_tree
@@ -109,10 +110,7 @@ def midpoint_edges(centers_nm) -> np.ndarray:
 
 def _points(wavelength_nm, knots, values):
     """Straight lines between the points of a 1D table, NaN outside."""
-    outside = jnp.asarray(jnp.nan, dtype=wavelength_nm.dtype)
-    return interpax.interp1d(
-        wavelength_nm.reshape(-1), knots, values, method="linear", extrap=outside
-    ).reshape(wavelength_nm.shape)
+    return interp_linear(wavelength_nm, knots, values, left=jnp.nan, right=jnp.nan)
 
 
 def read_table(held, knots, values, wavelength_nm, at=None, at_knots=None, points=None):
@@ -130,7 +128,8 @@ def read_table(held, knots, values, wavelength_nm, at=None, at_knots=None, point
             straight lines between ``at_knots``; broadcast with the wavelengths.
         at_knots: Grid of the second coordinate.
         points: Another 1D reader of a curve's points,
-            ``f(wavelength_nm, knots, values)``.
+            ``f(wavelength_nm, knots, values)``, such as ``interp_linear``, which
+            holds the end values outside.
 
     Returns:
         Values in the shape of the broadcast queries, NaN outside the table.
@@ -259,20 +258,33 @@ def product_key(model, star) -> ProductKey:
     return ProductKey(model.knot_digest, digest, model.spectral_degree + degree)
 
 
+def in_common_range(edges, *grids) -> np.ndarray:
+    """Keep the edges in the range that every grid covers, its two ends included.
+
+    Args:
+        edges: Wavelengths [nm], among them those of every grid.
+        *grids: Increasing wavelengths [nm], one array for each table.
+
+    Returns:
+        The edges in the common range.
+
+    Raises:
+        ValueError: If the grids share no range.
+    """
+    low = max(grid[0] for grid in grids)
+    high = min(grid[-1] for grid in grids)
+    if low >= high or same_wavelength(low, high):
+        raise ValueError("Use spectra with overlapping wavelength ranges")
+    above = (edges >= low) | same_wavelength(edges, low)
+    return edges[above & ((edges <= high) | same_wavelength(edges, high))]
+
+
 @functools.lru_cache(maxsize=32)
 def _product_grid(key: ProductKey, model: Knots, star: Knots | None):
     """Cache only static grid facts, including for manually merged resolutions."""
     edges = model.nm
     if star is not None:
-        low = max(edges[0], star.nm[0])
-        high = min(edges[-1], star.nm[-1])
-        if low >= high or same_wavelength(low, high):
-            raise ValueError("the planet and star tables share no wavelengths")
-        merged = np.union1d(edges, star.nm)
-        keep = ((merged >= low) | same_wavelength(merged, low)) & (
-            (merged <= high) | same_wavelength(merged, high)
-        )
-        edges = merged[keep]
+        edges = in_common_range(np.union1d(edges, star.nm), edges, star.nm)
     knots = ProductEdges(edges)
     return knots, stamp_tree((key, knots), coverage="full")
 

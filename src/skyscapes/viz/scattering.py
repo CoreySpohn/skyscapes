@@ -8,6 +8,7 @@ a disk can therefore show the same construction the later view carries.
 
 from __future__ import annotations
 
+import eyepiece as ep
 import numpy as np
 
 from skyscapes.viz._draw import (
@@ -16,7 +17,6 @@ from skyscapes.viz._draw import (
     ScatteringAngle,
     scattering_plane,
 )
-from skyscapes.viz._require import eyepiece
 
 # The drawing's rays are about one unit long; the glyphs and labels sit
 # beyond their ends.
@@ -120,13 +120,12 @@ def plot_scattering_angle(
         ValueError: If the directions are zero or not both 2D or both 3D,
             ``values`` is unknown, or an arc radius is not positive.
     """
-    ep = eyepiece()
     import matplotlib.pyplot as plt
 
     k_in_2d, k_out_2d = _plane(k_in, k_out)
     if ax is None:
         _, ax = plt.subplots(layout="constrained")
-    color = eyepiece().style.role("disk") if grain_color is None else grain_color
+    color = ep.style.role("disk") if grain_color is None else grain_color
     drawing = ScatteringAngle(
         ax,
         grain_color=color,

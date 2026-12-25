@@ -27,22 +27,21 @@ import interpax
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.constants import pc2m
 from hwoutils.conversions import (
     angular_diameter_arcsec,
     jy_to_photons_per_nm_per_m2,
     photons_per_nm_per_m2_to_jy,
 )
 from hwoutils.leaves import as_float_leaf
-from hwoutils.planck import planck_photon_radiance
 from hwoutils.precision import like
 from jaxtyping import Array
-from optixstuff.spectral import Knots, digest_knots, gauss_legendre_cells
+from optixstuff.spectral import Knots, digest_knots
 
 from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
 from .._sample_time import SampleOrigin
 from .._tables import bin_middles, check_held, read_table
+from ..physical_model.blackbody import blackbody_flux
 from .spots import SpotLaw, StarSpots
 
 # Gauss-Legendre points of the band mean a smooth star is calibrated with.
@@ -233,13 +232,7 @@ class AbstractStar(eqx.Module):
         Returns:
             The band-mean photon flux density, a scalar.
         """
-        if band.width_nm == 0:
-            nodes_nm, weights = (band.center_nm,), (1.0,)
-        else:
-            nodes_nm, weights_nm = gauss_legendre_cells(
-                (band.low_nm, band.high_nm), _CALIBRATION_POINTS
-            )
-            weights = weights_nm / band.width_nm
+        nodes_nm, weights = band.mean_rule(_CALIBRATION_POINTS)
         nodes = like(nodes_nm, self.flux_scale)
         values = self._photon_flux_density(nodes, jnp.asarray(time_d), dist_pc=dist_pc)
         return jnp.sum(like(weights, values) * values)
@@ -390,11 +383,7 @@ class BlackbodyStar(AbstractStar):
         )
         wave = jnp.asarray(wavelength_nm, dtype=dtype)
         distance = jnp.asarray(dist_pc, dtype=dtype)
-        return (
-            planck_photon_radiance(wave, self.teff_K)
-            * jnp.pi
-            * (self.radius_m / (distance * pc2m)) ** 2
-        )
+        return blackbody_flux(wave, self.teff_K, self.radius_m, distance)
 
     def __repr__(self) -> str:
         """Compact one-line summary of temperature and radius.
@@ -515,6 +504,11 @@ class Star(AbstractStar):
         self._times_d = times_d
         flux_jy = as_float_leaf(flux_density_jy)
         check_held(held, len(self.knots), flux_jy.shape[0], "Star")
+        if flux_jy.shape[1:] != (np.size(times_d),):
+            raise ValueError(
+                f"flux_density_jy has shape {flux_jy.shape}, and needs one column for "
+                f"each of the {np.size(times_d)} times_d"
+            )
         self.held = held
         # Derived under a trace too, so from the converted local.
         self._flux_density_phot = jax.vmap(

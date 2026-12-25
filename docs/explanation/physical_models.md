@@ -160,7 +160,9 @@ the flux. A thermal model does the reverse: it computes the observer flux
 directly, which needs the observer distance but not a defined stellar spectrum,
 and derives the contrast by dividing by the star's flux. The default
 `contrast_at_time` ignores time and forwards to the phase-dependent `contrast`, so
-phase-only models keep their behavior; time-dependent models override it.
+phase-only models keep their behavior. A model whose contrast needs the date or the
+star derives from `AbstractTimedModel`, which refuses `contrast` and divides the
+model's own flux by the star's.
 
 Each model carries per-planet parameters as JAX arrays of length $K$. The planet
 radius is passed in at call time from the host `Planet`, and the model does not

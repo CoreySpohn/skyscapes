@@ -15,6 +15,7 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import HostGrid, as_float_leaf, is_concrete, require_range
+from hwoutils.numerics import safe_sqrt
 from jax.tree_util import GetAttrKey, SequenceKey
 from jaxtyping import Array
 
@@ -23,10 +24,9 @@ from ._bspline import (
     check_uniform_breakpoints,
     difference_matrix,
 )
-from ._los import safe_sqrt
 
 
-def _cylindrical_radius(x_AU, y_AU):
+def cylindrical_radius(x_AU, y_AU):
     """In-plane radius with a finite gradient at the origin."""
     return safe_sqrt(x_AU * x_AU + y_AU * y_AU)
 
@@ -160,7 +160,7 @@ class SplineRadialProfile(AbstractSurfaceDensity):
         Returns:
             Sigma in units of the unit profile, the broadcast shape.
         """
-        r = _cylindrical_radius(x_AU, y_AU)
+        r = cylindrical_radius(x_AU, y_AU)
         log_knots = np.log(self.knots_AU.values)
         start = float(log_knots[0])
         spacing = float(log_knots[-1] - log_knots[0]) / (log_knots.size - 1)
@@ -239,7 +239,7 @@ class TwoPowerLawRadialProfile(AbstractSurfaceDensity):
         Returns:
             Sigma in units of the unit profile, the broadcast shape.
         """
-        r = _cylindrical_radius(x_AU, y_AU)
+        r = cylindrical_radius(x_AU, y_AU)
         inner, outer = self.inner_slope, self.outer_slope
         # Inside the inner support end the density is zero; read the shape there.
         log_ratio = jnp.log(jnp.maximum(r, self.inner_radius_AU) / self.peak_radius_AU)
@@ -295,7 +295,7 @@ class GaussianRingRadialProfile(AbstractSurfaceDensity):
         Returns:
             Sigma in units of the unit profile, the broadcast shape.
         """
-        r = _cylindrical_radius(x_AU, y_AU)
+        r = cylindrical_radius(x_AU, y_AU)
         log_ratio = jnp.log(jnp.maximum(r, self.inner_radius_AU) / self.peak_radius_AU)
         width = jnp.where(log_ratio < 0, self.inner_log_width, self.outer_log_width)
         taper = support_taper(
@@ -387,7 +387,7 @@ class ExovistaRadialProfile(AbstractSurfaceDensity):
         Returns:
             Sigma in units of the unit profile, the broadcast shape.
         """
-        r = _cylindrical_radius(x_AU, y_AU)
+        r = cylindrical_radius(x_AU, y_AU)
         radial = exovista_radial(
             jnp.maximum(r, self.inner_radius_AU),
             r0_AU=self.r0_AU,
@@ -430,7 +430,7 @@ class MajorAxisDipole(AbstractSurfaceDensity):
         Returns:
             Sigma in units of the unit profile, the broadcast shape.
         """
-        r = _cylindrical_radius(x_AU, y_AU)
+        r = cylindrical_radius(x_AU, y_AU)
         positive = r > 0
         safe_r = jnp.where(positive, r, jnp.ones_like(r))
         cosine = jnp.where(positive, x_AU / safe_r, jnp.zeros_like(r))

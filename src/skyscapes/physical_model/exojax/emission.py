@@ -49,7 +49,6 @@ import jax.numpy as jnp
 import numpy as np
 from exojax.rt import ArtEmisPure
 from exojax.utils.constants import m_u
-from exojax.utils.grids import wavenumber_grid
 from hwoutils import constants as const
 from hwoutils.constants import Rearth2AU
 from hwoutils.conversions import (
@@ -68,10 +67,11 @@ from hwoutils.precision import require_float64
 from jaxtyping import Array
 
 from ..._dtype import _working_dtype
+from ..base import AbstractTimedModel
 from .atmosphere import AbstractExoJaxModel, Atmosphere, _opacities
 from .cia import TabulatedCIA, cia_path, load_cia
 from .components import Absorption, MolecularSpecies
-from .components.species import _prepare_species, _WhenNeeded
+from .components.species import _prepare_species, _wavenumbers, _WhenNeeded
 
 # Optical depth of the opaque ground layer; exp(-tau / mu) underflows to
 # exactly zero for every quadrature angle.
@@ -191,14 +191,7 @@ def build_exojax_emission_engines(
         databases_dir = str(Path.home() / ".cache" / "skyscapes" / "exojax")
     Path(databases_dir).mkdir(parents=True, exist_ok=True)
 
-    nu_max = nm_to_wavenumber_cm(low_nm)
-    nu_min = nm_to_wavenumber_cm(high_nm)
-    n_wavenumbers += n_wavenumbers % 2
-    nu_grid, _, _ = wavenumber_grid(
-        nu_min, nu_max, n_wavenumbers, xsmode="premodit", unit="cm-1"
-    )
-    # Roundoff in logspace must not exclude the declared wavelength limits.
-    nu_grid[[0, -1]] = (nu_min, nu_max)
+    nu_grid = _wavenumbers(low_nm, high_nm, n_wavenumbers)
     rt_engine = _WhenNeeded(
         _emission_rt,
         {
@@ -213,8 +206,8 @@ def build_exojax_emission_engines(
     species_prebuilt = _prepare_species(
         molecules,
         nu_grid=nu_grid,
-        nu_min=float(nu_min),
-        nu_max=float(nu_max),
+        nu_min=float(nu_grid[0]),
+        nu_max=float(nu_grid[-1]),
         databases_dir=databases_dir,
         crit=crit,
         use_line_lists=True,
@@ -231,7 +224,7 @@ def build_exojax_emission_engines(
     }
 
 
-class ExoJaxEmissionModel(AbstractExoJaxModel):
+class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
     """Thermal-emission planet model over ExoJAX's ``ArtEmisPure``.
 
     It reads an :class:`Atmosphere`: gravity, gases, temperatures and ground.
@@ -367,7 +360,8 @@ class ExoJaxEmissionModel(AbstractExoJaxModel):
         pressure_widths = jnp.asarray(np.asarray(self.rt_engine.dParr), dtype=dtype)
         gravity = self._gravity(k)
         k_cgs = const.k_B * const.J2erg
-        density_per_nm3 = pressure * (1.0e6 * const.nm2cm**3 / k_cgs) / temperature
+        per_nm3 = const.bar2dyn_cm2 * const.nm2cm**3
+        density_per_nm3 = pressure * (per_nm3 / k_cgs) / temperature
         dz_nm = (
             (k_cgs * const.cm2nm / m_u)
             * temperature
@@ -541,81 +535,12 @@ class ExoJaxEmissionModel(AbstractExoJaxModel):
         phase; ``phase_angle_rad`` supplies the ``(K, T)`` output shape.
         Radius comes from the planet and observer distance from the system.
         """
+        if dist_pc is None:
+            raise ValueError("ExoJaxEmissionModel needs dist_pc")
         flux_jy = self.flux_density_jy(wavelength_nm, Rp_Rearth, dist_pc)[0]
         wavelength = jnp.asarray(wavelength_nm, dtype=flux_jy.dtype)
         flux = jy_to_photons_per_nm_per_m2(flux_jy, wavelength)
         return flux[:, None] * jnp.ones_like(phase_angle_rad)
-
-    def contrast(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-    ) -> Array:
-        """Require the host star to normalize thermal emission.
-
-        Args:
-            phase_angle_rad: Phase angle [rad], shape ``(K, T)``; unused.
-            star_planet_distance_AU: Star-planet distance [AU], shape
-                ``(K, T)``; unused.
-            wavelength_nm: Scalar wavelength [nm]; unused.
-            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``; unused.
-
-        Returns:
-            Nothing; always raises ``ValueError`` and directs the caller to
-            :meth:`contrast_at_time`.
-        """
-        raise ValueError(
-            "Use contrast_at_time(..., time_d=..., star=...) for thermal emission"
-        )
-
-    def contrast_at_time(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-        *,
-        time_d: Array,
-        star=None,
-        dist_pc: Array | None = None,
-    ) -> Array:
-        """Thermal photon flux over stellar flux, shape ``(K, T)``.
-
-        ``time_d`` is days from the scene epoch.
-
-        Args:
-            phase_angle_rad: Phase angle [rad], shape ``(K, T)``; used only
-                for the output shape because thermal emission is phase
-                independent.
-            star_planet_distance_AU: Star-planet distance [AU], shape
-                ``(K, T)``.
-            wavelength_nm: Scalar wavelength [nm].
-            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``.
-            time_d: Observation times in days from the scene epoch, shape
-                ``(T,)``.
-            star: Host star supplying the stellar photon flux density;
-                required.
-            dist_pc: Required observer distance [pc].
-
-        Returns:
-            Planet-to-star photon flux ratio, shape ``(K, T)``.
-        """
-        if star is None:
-            raise ValueError("ExoJaxEmissionModel needs the host star")
-        if dist_pc is None:
-            raise ValueError("ExoJaxEmissionModel needs dist_pc")
-        flux = self._photon_flux_density(
-            wavelength_nm,
-            phase_angle_rad=phase_angle_rad,
-            star_planet_distance_AU=star_planet_distance_AU,
-            Rp_Rearth=Rp_Rearth,
-            time_d=time_d,
-            star=star,
-            dist_pc=dist_pc,
-        )
-        return flux / star.photon_flux_density(wavelength_nm, time_d, dist_pc=dist_pc)
 
     def __repr__(self) -> str:
         """One-line summary of species, grid and planet count.

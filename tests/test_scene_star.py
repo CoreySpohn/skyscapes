@@ -212,6 +212,14 @@ def test_spectrum_star_wavelength_coverage(n_epochs):
     bounds = s.wavelength_range_nm
     assert bounds == (500.0, 1000.0)
     assert all(isinstance(bound, float) for bound in bounds)
+    # A second column without a date of its own was left out in silence.
+    with pytest.raises(ValueError, match="one column for each of the"):
+        Star(
+            wavelengths_nm=wl,
+            times_d=t,
+            flux_density_jy=jnp.ones((wl.size, t.size + 1)),
+            held="linear",
+        )
 
 
 @pytest.mark.parametrize(

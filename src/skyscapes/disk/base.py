@@ -1,7 +1,6 @@
 """Scattered photon radiance on caller-owned sky grids."""
 
 from abc import abstractmethod
-from dataclasses import replace
 
 import equinox as eqx
 import jax
@@ -34,12 +33,25 @@ def check_sky_grid(grid):
 def _sky_coordinates(grid, dtype):
     """Read the caller's sky grid at the radiance reader's working dtype."""
     check_sky_grid(grid)
-    rows, columns = np.ogrid[: grid.shape[0], : grid.shape[1]]
-    x = jnp.asarray(columns - grid.center_x, dtype=dtype)
-    y = jnp.asarray(rows - grid.center_y, dtype=dtype)
-    # The host offsets are already centered. Let PixelGrid apply its basis.
-    centered = replace(grid, center_x=0.0, center_y=0.0)
-    return grid.orientation.detector_to_sky(*centered.pixel_to_unit(x, y))
+    return grid.orientation.detector_to_sky(*grid.coordinates(dtype=dtype))
+
+
+def at_the_middle(means):
+    """Turn means over cells into the values in their middles.
+
+    The mean over a cell of width p differs from the value in its middle by p**2 / 24
+    times the curvature, which the second difference of the neighbors takes off.
+
+    Args:
+        means: Values with one more cell than wanted on every side, (..., y, x).
+
+    Returns:
+        Values in the middles, without the outer cells.
+    """
+    here = means[..., 1:-1, 1:-1]
+    beside = means[..., 1:-1, 2:] + means[..., 1:-1, :-2]
+    beside = beside + means[..., 2:, 1:-1] + means[..., :-2, 1:-1]
+    return here - (beside - 4 * here) / 24
 
 
 def radiance_image(data, grid):

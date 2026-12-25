@@ -19,21 +19,22 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from astropy.constants import R_sun
 from astropy.io import fits
 from hwoutils.constants import (
     J2000_JD,
     Mearth2kg,
     Msun2kg,
+    Rsun2m,
     cm22m2,
-    d2s,
     mas2arcsec,
+    pc2m,
     um2nm,
-    yr2s,
+    yr2d,
 )
 from hwoutils.conversions import (
     angular_diameter_arcsec,
     mag_to_flux_jy,
+    years_to_days,
 )
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import canonical, is_concrete
@@ -117,7 +118,7 @@ def _phoenix_surface_to_observer_jy(stored, wavelengths_um, header) -> np.ndarra
             f"RSTAR and DIST; got RSTAR={header.get('RSTAR')!r}, "
             f"DIST={header.get('DIST')!r}."
         )
-    dilution = float(((rstar * R_sun) / (dist * u.pc)).decompose() ** 2)
+    dilution = (rstar * Rsun2m / (dist * pc2m)) ** 2
     surface = np.asarray(stored, dtype=np.float64) / EXOVISTA_LD_MASK_AREA
     observer_jy = (
         (surface * dilution * u.erg / u.s / u.cm**2 / u.cm)
@@ -175,13 +176,13 @@ def _angular_diameter_arcsec(header) -> float:
             "system files store the angular radius there, catalog targets the "
             "diameter."
         )
-    return angular_diameter_arcsec(rstar * R_sun.to_value(u.m), dist)
+    return angular_diameter_arcsec(rstar * Rsun2m, dist)
 
 
 def _simulation_times_d(elapsed_years) -> np.ndarray:
     """Difference the stored years before scaling to days from the first sample."""
     years = np.asarray(elapsed_years, dtype=np.float64)
-    return (years - years[0]) * (yr2s / d2s)
+    return years_to_days(years - years[0])
 
 
 def _star_extension(hdul: fits.HDUList) -> int:
@@ -317,7 +318,7 @@ def _exovista_to_orbix(vector: np.ndarray) -> np.ndarray:
 
 def _first_state(row):
     """Return the barycentric position [AU] and velocity [AU/day] in sky axes."""
-    return _exovista_to_orbix(row[9:12]), _exovista_to_orbix(row[12:15]) / (yr2s / d2s)
+    return _exovista_to_orbix(row[9:12]), _exovista_to_orbix(row[12:15]) / yr2d
 
 
 def _load_single_planet(
@@ -617,7 +618,7 @@ def from_exovista(
         first_row = hdul[star_ext].data[0]
         star_position, star_velocity = _first_state(first_row)
         first_year = float(first_row[0])
-        elapsed_d = first_year * (yr2s / d2s)
+        elapsed_d = years_to_days(first_year)
         whole_d = np.floor(elapsed_d)
         first_epoch = Epoch(
             J2000_JD + whole_d,

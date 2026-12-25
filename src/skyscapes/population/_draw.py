@@ -19,9 +19,6 @@ from orbix.equations.orbit import state_vector_to_keplerian
 from orbix.system import FrameOrbit, from_axis_angle, rotate
 
 from ..habitable_zone import HZ_INNER_EEID, HZ_OUTER_EEID
-from .orientation import IsotropicInclination
-
-_ISOTROPIC_INCLINATION = IsotropicInclination()  # radians, density sin(i)/2
 
 
 class PopulationConfig(eqx.Module):
@@ -87,12 +84,6 @@ def _unit_uniform(key, shape, ref):
 def _draw_angle(key, shape, ref):
     """Draw an azimuth in radians at the working precision."""
     return priorities.Uniform(like(0.0, ref), like(math.tau, ref)).sample(key, shape)
-
-
-def _draw_inclination(key, shape, ref):
-    """Draw an isotropic inclination in radians at the working precision."""
-    q = _unit_uniform(key, shape, ref)
-    return _ISOTROPIC_INCLINATION.icdf(q)
 
 
 def _draw_tilt(config, key, shape, ref):

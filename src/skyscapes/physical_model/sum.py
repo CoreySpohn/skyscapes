@@ -5,11 +5,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array
-from optixstuff.spectral import Knots, same_wavelength, spectral_breaks
+from optixstuff.spectral import Knots, spectral_breaks
 
-from .._tables import SMOOTH_DEGREE
+from .._tables import SMOOTH_DEGREE, in_common_range
 from ..geometry import Geometry
-from .base import AbstractPhysicalModel
+from .base import AbstractPhysicalModel, AbstractTimedModel
 
 
 def _same_record(one, other) -> bool:
@@ -21,7 +21,7 @@ def _same_record(one, other) -> bool:
     )
 
 
-class SumPhysicalModel(AbstractPhysicalModel):
+class SumPhysicalModel(AbstractTimedModel):
     """Sum photon flux from a nonempty tuple of physical models.
 
     All components receive the same radius, orbit geometry, epochs and host
@@ -127,15 +127,8 @@ class SumPhysicalModel(AbstractPhysicalModel):
             return None
         if len(grids) == 1:
             return grids[0]
-        low = max(grid.nm[0] for grid in grids)
-        high = min(grid.nm[-1] for grid in grids)
-        if low >= high or same_wavelength(low, high):
-            raise ValueError("Use planet spectra with overlapping wavelength ranges")
         merged = grids[0].union(*grids[1:]).nm
-        inside = ((merged >= low) | same_wavelength(merged, low)) & (
-            (merged <= high) | same_wavelength(merged, high)
-        )
-        return Knots(merged[inside])
+        return Knots(in_common_range(merged, *(grid.nm for grid in grids)))
 
     @property
     def spectral_degree(self) -> int:
@@ -241,63 +234,3 @@ class SumPhysicalModel(AbstractPhysicalModel):
             )
             for part in self.parts
         )
-
-    def contrast(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-    ) -> Array:
-        """Require the host star and epochs for the component fluxes.
-
-        Args:
-            phase_angle_rad: Phase angle [rad], shape ``(K, T)``; unused.
-            star_planet_distance_AU: Star-planet distance [AU]; unused.
-            wavelength_nm: Wavelength [nm]; unused.
-            Rp_Rearth: Planet radius [Earth radii]; unused.
-
-        Returns:
-            Nothing; this method always raises ``ValueError``.
-        """
-        raise ValueError("Use contrast_at_time(..., time_d=..., star=...) for a sum")
-
-    def contrast_at_time(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-        *,
-        time_d: Array,
-        star=None,
-        dist_pc: Array | None = None,
-    ) -> Array:
-        """Summed photon flux over stellar flux, shape ``(K, T)``.
-
-        ``time_d`` is days from the scene epoch.
-
-        Args:
-            phase_angle_rad: Star-planet-observer phase angle [rad], shape ``(K, T)``.
-            star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
-            wavelength_nm: Scalar wavelength [nm].
-            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``.
-            time_d: Observation times in days from the scene epoch, shape ``(T,)``.
-            star: Host ``AbstractStar``; required.
-            dist_pc: Distance of the system from the observer [pc].
-
-        Returns:
-            Contrast (planet-to-star flux ratio), shape ``(K, T)``.
-        """
-        if star is None:
-            raise ValueError("SumPhysicalModel needs the host star")
-        flux = self._photon_flux_density(
-            wavelength_nm,
-            phase_angle_rad=phase_angle_rad,
-            star_planet_distance_AU=star_planet_distance_AU,
-            Rp_Rearth=Rp_Rearth,
-            time_d=time_d,
-            star=star,
-            dist_pc=dist_pc,
-        )
-        return flux / star.photon_flux_density(wavelength_nm, time_d, dist_pc=dist_pc)

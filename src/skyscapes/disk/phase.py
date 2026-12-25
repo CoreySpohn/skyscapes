@@ -11,7 +11,6 @@ colour; gray, spatially uniform phases ignore both.
 from abc import abstractmethod
 
 import equinox as eqx
-import interpax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import HostGrid, as_float_leaf, require_range
@@ -26,6 +25,7 @@ from ._bspline import (
 )
 from ._los import DiskFrameSample
 from ._phase import henyey_greenstein
+from .spectrum import _interpolate
 
 
 class AbstractPhaseFunction(eqx.Module):
@@ -248,17 +248,7 @@ class ChromaticAnchoredHenyeyGreensteinPhase(AbstractPhaseFunction):
         Returns:
             ``g(lambda)``, the shape of ``wavelength_nm``.
         """
-        wave = jnp.asarray(wavelength_nm)
-        dtype = jnp.result_type(wave, self.g)
-        knots = self.knots_nm.array(dtype)
-        values = interpax.interp1d(
-            wave.reshape(-1).astype(dtype),
-            knots,
-            self.g,
-            method="cubic",
-            extrap=jnp.asarray(jnp.nan, dtype=dtype),
-        )
-        return values.reshape(wave.shape)
+        return _interpolate(self.knots_nm, self.g, wavelength_nm)
 
     def __call__(self, mu, sample, wavelength_nm):
         """Chromatic anchored phase.

@@ -40,7 +40,6 @@ References:
 
 from __future__ import annotations
 
-import hashlib
 import inspect
 import warnings
 from math import ceil, log
@@ -52,17 +51,15 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from exojax.rt import ArtReflectPure
-from exojax.utils.grids import wavenumber_grid
-from hwoutils.conversions import (
-    nm_to_wavenumber_cm,
-)
 from hwoutils.leaves import HostGrid
 from hwoutils.precision import require_float64
+from hwoutils.provenance import stamp_tree
 from jaxtyping import Array
 
+from ... import __version__
 from .._layers import Reflection, reflect
 from ..cached import PrecomputedPhysicalModel
-from ..lambertian import project_reflected, project_reflection
+from ..lambertian import project_reflected
 from .atmosphere import AbstractExoJaxModel, Atmosphere, _opacities
 from .components import (
     MOLECULE_RECIPES,
@@ -75,7 +72,7 @@ from .components import (
     RayleighScattering,
     build_bulk_prebuilt,
 )
-from .components.species import _prepare_species, _WhenNeeded
+from .components.species import _prepare_species, _wavenumbers, _WhenNeeded
 
 # Default molecule set: the five-molecule biosignature set used in
 # most HWO reflected-light studies. Replace via ``molecules=...`` to
@@ -175,8 +172,6 @@ def build_exojax_engines(
         databases_dir = str(Path.home() / ".cache" / "skyscapes" / "exojax")
     Path(databases_dir).mkdir(parents=True, exist_ok=True)
 
-    nu_max = nm_to_wavenumber_cm(low_nm)
-    nu_min = nm_to_wavenumber_cm(high_nm)
     if n_wavenumbers is None:
         if (
             resolving_power is None
@@ -187,9 +182,7 @@ def build_exojax_engines(
                 "resolving_power must be positive and finite when "
                 "n_wavenumbers is None."
             )
-        n_wavenumbers = ceil(resolving_power * log(float(nu_max / nu_min)))
-    # ExoJAX premodit requires an even grid size.
-    n_wavenumbers += n_wavenumbers % 2
+        n_wavenumbers = ceil(resolving_power * log(high_nm / low_nm))
     # Replace ExoJAX's generic R < 700000 warning with the reflected-band
     # criterion below, which also distinguishes line lists from PSG tables.
     with warnings.catch_warnings():
@@ -199,9 +192,7 @@ def build_exojax_engines(
             category=UserWarning,
             module=r"exojax\.utils\.grids",
         )
-        nu_grid, _, _ = wavenumber_grid(
-            nu_min, nu_max, n_wavenumbers, xsmode="premodit", unit="cm-1"
-        )
+        nu_grid = _wavenumbers(low_nm, high_nm, n_wavenumbers)
     R_grid = grid_resolving_power(nu_grid)
     if R_grid < 1.0e5 and uses_line_lists:
         warnings.warn(
@@ -226,8 +217,8 @@ def build_exojax_engines(
     species_prebuilt = _prepare_species(
         molecules,
         nu_grid=nu_grid,
-        nu_min=float(nu_min),
-        nu_max=float(nu_max),
+        nu_min=float(nu_grid[0]),
+        nu_max=float(nu_grid[-1]),
         databases_dir=databases_dir,
         crit=crit,
     )
@@ -266,50 +257,15 @@ def _assemble_bulk(
     )
 
 
-# Bump when the set of from_default_setup kwargs changes meaning in a
-# way that would silently invalidate previously-saved caches.
-_CACHE_KEY_VERSION = 3
+# Raise it when a setting of from_default_setup changes its meaning, so that no older
+# file is read again.
+_CACHE_KEY_VERSION = 4
 
 
-def _hash_value(value: Any) -> bytes:
-    """Stable byte representation of an arbitrary kwarg value.
-
-    Handles JAX/NumPy arrays, dicts (sorted keys), tuples/lists,
-    :class:`equinox.Module` instances (via the PyTree protocol), and
-    plain scalars. Used by :func:`_cache_key` to build a deterministic
-    hash of ``from_default_setup_cached``'s arguments.
-    """
-    if isinstance(value, (jnp.ndarray, np.ndarray)):
-        arr = np.asarray(value)
-        return arr.tobytes() + str(arr.shape).encode() + str(arr.dtype).encode()
-    if isinstance(value, dict):
-        return b"||".join(
-            k.encode() + b":" + _hash_value(value[k]) for k in sorted(value.keys())
-        )
-    if isinstance(value, (tuple, list)):
-        return b"||".join(_hash_value(item) for item in value)
-    if isinstance(value, eqx.Module):
-        leaves, treedef = jax.tree.flatten(value)
-        pieces = [
-            type(value).__name__.encode(),
-            repr(treedef).encode(),
-        ]
-        for leaf in leaves:
-            pieces.append(_hash_value(leaf))
-        return b"||".join(pieces)
-    if value is None:
-        return b"None"
-    return repr(value).encode()
-
-
-def _cache_key(**kwargs: Any) -> str:
-    """SHA256 hex digest of the cached factory's kwargs + version."""
-    h = hashlib.sha256()
-    h.update(f"v{_CACHE_KEY_VERSION}".encode())
-    for name in sorted(kwargs.keys()):
-        h.update(name.encode())
-        h.update(_hash_value(kwargs[name]))
-    return h.hexdigest()[:16]
+def _cache_key(**settings: Any) -> str:
+    """Name the file of a model by its settings and by the version that made it."""
+    facts = (__version__, _CACHE_KEY_VERSION, settings)
+    return stamp_tree(facts, label="settings").rpartition(":")[2][:16]
 
 
 def _precompute_absorption_model(model: ExoJaxPhysicalModel) -> ExoJaxPhysicalModel:
@@ -793,7 +749,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
             Planet-to-star flux-ratio contrast, shape ``(W, K, T)``.
         """
         column = self.directions == "column"
-        return (project_reflected if column else project_reflection)(
+        return project_reflected(
             self.reflectivity() if column else self.reflection(),
             self.nu_grid.array(),
             phase_angle_rad=phase_angle_rad,

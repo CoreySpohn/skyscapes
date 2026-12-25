@@ -2,16 +2,13 @@
 
 import equinox as eqx
 import jax.numpy as jnp
-from hwoutils.constants import Rearth2m, c, h, k_B, nm2um, pc2m, um2m
+from hwoutils.constants import PLANCK_C2_UM_K, Rearth2m, nm2um, pc2m
 from hwoutils.leaves import as_float_leaf
 from hwoutils.planck import planck_photon_radiance
 from jaxtyping import Array
 
 from .._repr import fmt_scalar_or_array
-from .base import AbstractPhysicalModel
-
-# Second radiation constant in micrometer kelvin, as in hwoutils.planck.
-_EXPONENT_UM_K = h * c / (k_B * um2m)
+from .base import AbstractTimedModel
 
 
 def _log_occupation(wavelength_nm, temperature_k):
@@ -21,13 +18,19 @@ def _log_occupation(wavelength_nm, temperature_k):
     only by this factor, so their ratio is the exponential of a difference of
     these logs, which stays representable in float32 at any temperature.
     """
-    exponent = _EXPONENT_UM_K / (
+    exponent = PLANCK_C2_UM_K / (
         jnp.asarray(wavelength_nm) * nm2um * jnp.asarray(temperature_k)
     )
     return -exponent - jnp.log(-jnp.expm1(-exponent))
 
 
-class BlackbodyPhysicalModel(AbstractPhysicalModel):
+def blackbody_flux(wavelength_nm, teff_K, radius_m, dist_pc) -> Array:
+    """Photon flux density [ph/s/m^2/nm] of a uniform blackbody sphere at a distance."""
+    dilution = (radius_m / (dist_pc * pc2m)) ** 2
+    return planck_photon_radiance(wavelength_nm, teff_K) * jnp.pi * dilution
+
+
+class BlackbodyPhysicalModel(AbstractTimedModel):
     """Planet emitting as a uniform blackbody disk, independent of phase.
 
     The planet's photon flux density at the observer is
@@ -62,11 +65,8 @@ class BlackbodyPhysicalModel(AbstractPhysicalModel):
         Returns shape ``(K,)`` directly, or ``(K, T)`` when
         ``phase_angle_rad`` supplies the time axis.
         """
-        flux = (
-            planck_photon_radiance(wavelength_nm, self.teff_K)
-            * jnp.pi
-            * (Rp_Rearth * Rearth2m / (dist_pc * pc2m)) ** 2
-        )
+        radius_m = Rp_Rearth * Rearth2m
+        flux = blackbody_flux(wavelength_nm, self.teff_K, radius_m, dist_pc)
         if phase_angle_rad is None:
             return flux
         return flux[:, None] * jnp.ones_like(phase_angle_rad)
@@ -113,28 +113,6 @@ class BlackbodyPhysicalModel(AbstractPhysicalModel):
             dist_pc=dist_pc,
         )
 
-    def contrast(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-    ) -> Array:
-        """Require the host star: a thermal contrast depends on its flux.
-
-        Args:
-            phase_angle_rad: Phase angle [rad], shape ``(K, T)``; unused.
-            star_planet_distance_AU: Star-planet distance [AU]; unused.
-            wavelength_nm: Wavelength [nm]; unused.
-            Rp_Rearth: Planet radius [Earth radii]; unused.
-
-        Returns:
-            Nothing; this method always raises ``ValueError``.
-        """
-        raise ValueError(
-            "Use contrast_at_time(..., time_d=..., star=...) for thermal emission"
-        )
-
     def contrast_at_time(
         self,
         phase_angle_rad: Array,
@@ -164,8 +142,6 @@ class BlackbodyPhysicalModel(AbstractPhysicalModel):
         # scene.Planet imports physical_model, so defer this circular dependency.
         from ..scene.star import BlackbodyStar
 
-        if star is None:
-            raise ValueError("BlackbodyPhysicalModel needs the host star")
         if isinstance(star, BlackbodyStar):
             # Cancel the shared dilution and Planck prefactor before division,
             # so the ratio and its adjoints stay representable in float32.
@@ -176,16 +152,15 @@ class BlackbodyPhysicalModel(AbstractPhysicalModel):
             # The denominator is the star's scaled flux, so its scale divides.
             ratio = (area * jnp.exp(log_ratio) / star.flux_scale)[:, None]
             return ratio * jnp.ones_like(phase_angle_rad)
-        flux = self._photon_flux_density(
+        return super().contrast_at_time(
+            phase_angle_rad,
+            star_planet_distance_AU,
             wavelength_nm,
-            phase_angle_rad=phase_angle_rad,
-            star_planet_distance_AU=star_planet_distance_AU,
-            Rp_Rearth=Rp_Rearth,
+            Rp_Rearth,
             time_d=time_d,
             star=star,
             dist_pc=dist_pc,
         )
-        return flux / star.photon_flux_density(wavelength_nm, time_d, dist_pc=dist_pc)
 
     def __repr__(self) -> str:
         """One-line summary of the effective temperature.

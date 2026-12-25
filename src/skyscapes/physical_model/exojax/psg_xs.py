@@ -31,6 +31,7 @@ from tempfile import TemporaryDirectory
 import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.conversions import nm_to_wavenumber_cm, um_to_nm
 from hwoutils.interpolation import interp_linear
 from jaxtyping import Array
 
@@ -180,7 +181,7 @@ class PsgCrossSectionOpacity:
         # PSG wavelengths are ascending in um; ascending um is descending
         # in wavenumber. Sort by wavenumber so np.interp gets a monotone
         # increasing xp array.
-        nu_data = 1.0e4 / wavelength_um  # um -> cm^-1
+        nu_data = nm_to_wavenumber_cm(um_to_nm(wavelength_um))
         sort_idx = np.argsort(nu_data)
         nu_data = nu_data[sort_idx]
         sigma_2d = sigma_2d[sort_idx, :]

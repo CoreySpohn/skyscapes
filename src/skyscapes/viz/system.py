@@ -9,21 +9,18 @@ RA offsets are drawn increasing to the left.
 
 from __future__ import annotations
 
+import eyepiece as ep
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.conversions import au_to_arcsec
 from hwoutils.precision import like
+from orbix.viz import SKY_AXIS_LABELS
 
 from skyscapes.viz import _geometry
 from skyscapes.viz._draw import Arrow, halo
-from skyscapes.viz._require import eyepiece
+from skyscapes.viz._geometry import SIDE_LABELS
 
 _VIEWS = ("sky", "side")
-_SKY_LABELS = ("RA offset [arcsec]", "Dec offset [arcsec]")
-_SIDE_LABELS = (
-    r"$z$, away from the observer [AU]",
-    "offset along the projected minor axis [AU]",
-)
 
 
 def _default_labels(n):
@@ -40,7 +37,7 @@ def _planet_style(styles, label):
             entry = None
         if entry is not None:
             return entry["color"], entry.get("marker", "o")
-    return eyepiece().style.role("planet"), "o"
+    return ep.style.role("planet"), "o"
 
 
 def _star_color(styles):
@@ -50,7 +47,7 @@ def _star_color(styles):
             return styles["star"]["color"]
         except KeyError:
             pass
-    return eyepiece().style.role("star")
+    return ep.style.role("star")
 
 
 def _positions_xyz_AU(system, time_d):
@@ -138,7 +135,6 @@ def plot_system(
             ``[0, 180]``.
         TypeError: If the system has planets and ``time_d`` is None.
     """
-    ep = eyepiece()
     import matplotlib.pyplot as plt
 
     if view not in _VIEWS:
@@ -169,8 +165,8 @@ def plot_system(
 
     scatters, lines, texts = [], [], []
     extent = [0.0]
-    scenery = eyepiece().style.neutral(0.5)
-    disk_color = eyepiece().style.role("disk")
+    scenery = ep.style.neutral(0.5)
+    disk_color = ep.style.role("disk")
 
     if view == "sky":
         to_2d = _sky_projector(dist_pc)
@@ -264,14 +260,14 @@ def plot_system(
     if view == "sky":
         ax.set_xlim(half, -half)
         ax.set_ylim(-half, half)
-        ax.set_xlabel(_SKY_LABELS[0])
-        ax.set_ylabel(_SKY_LABELS[1])
+        ax.set_xlabel(SKY_AXIS_LABELS[0])
+        ax.set_ylabel(SKY_AXIS_LABELS[1])
     else:
         texts += _side_furniture(ax, half, lines, labels)
         ax.set_xlim(-1.3 * half, half)
         ax.set_ylim(-half, half)
-        ax.set_xlabel(_SIDE_LABELS[0])
-        ax.set_ylabel(_SIDE_LABELS[1])
+        ax.set_xlabel(SIDE_LABELS[0])
+        ax.set_ylabel(SIDE_LABELS[1])
     ax.set_aspect("equal")
 
     artists = {"scatter": scatters, "lines": lines}
@@ -304,7 +300,7 @@ def _side_projector(minor):
 
 def _side_furniture(ax, half, lines, labels):
     """The sky plane and the observer arrow of a side view."""
-    scenery = eyepiece().style.neutral(0.45)
+    scenery = ep.style.neutral(0.45)
     (plane,) = ax.plot([0.0, 0.0], [-half, half], color=scenery, lw=0.8, ls=":")
     plane.set_gid("sky_plane")
     lines.append(plane)
@@ -312,7 +308,7 @@ def _side_furniture(ax, half, lines, labels):
         ax,
         (-0.95 * half, 0.85 * half),
         (-1.25 * half, 0.85 * half),
-        color=eyepiece().style.neutral(0.75),
+        color=ep.style.neutral(0.75),
         gid="observer",
     )
     texts = [arrow.artist]
@@ -321,7 +317,7 @@ def _side_furniture(ax, half, lines, labels):
             -1.1 * half,
             0.93 * half,
             "to observer",
-            color=eyepiece().style.neutral(0.75),
+            color=ep.style.neutral(0.75),
             ha="center",
             va="bottom",
             fontsize="small",

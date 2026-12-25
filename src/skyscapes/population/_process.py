@@ -13,6 +13,7 @@ from hwoutils.leaves import is_concrete, require_range
 from hwoutils.precision import like, require_float64
 from hwoutils.random import poisson
 from optixstuff.spectral import Knots
+from orbix.equations.orbit import mean_motion
 from orbix.system import Body, SkyFrame, enclosed_mu, jacobi_to_barycentric
 from orbix.system import System as DynamicsSystem
 from orbix.system.frame_orbit import FrameOrbit
@@ -24,7 +25,6 @@ from ..scene.star import AbstractStar
 from ._draw import (
     PopulationConfig,
     _draw_angle,
-    _draw_inclination,
     _draw_tilt,
     _sample_types,
     _sky_elements,
@@ -49,6 +49,7 @@ from ._tables import (
     _type_albedo,
 )
 from .orbit_law import OrbitLaw, eccentricity_term
+from .orientation import IsotropicInclination
 
 
 class HostStars(eqx.Module):
@@ -411,7 +412,7 @@ class OccurrencePopulation(eqx.Module):
             mass=mass,
             radius=radius,
             e=jnp.zeros_like(a_scaled) if ecc is None else ecc.sample(ecc_key, shape),
-            i_rad=_draw_inclination(inc_key, shape, a_scaled),
+            i_rad=IsotropicInclination().sample(inc_key, shape, dtype=a_scaled.dtype),
             W_rad=node,
             w_rad=peri,
             M0_rad=anomaly,
@@ -545,7 +546,7 @@ class OccurrencePopulation(eqx.Module):
         draw_key, plane_key, tilt_key = jax.random.split(key, 3)
         marks, valid, *counts = self._draw_star(draw_key, star, cumulative, stable)
         k_inc, k_pa = jax.random.split(plane_key)
-        mid_inc = _draw_inclination(k_inc, (), star.mass_Msun)
+        mid_inc = IsotropicInclination().sample(k_inc, dtype=star.mass_Msun.dtype)
         mid_pa = _draw_angle(k_pa, (), star.mass_Msun)
         # The planets share one isotropic midplane, each with its own tilt.
         tilt = _draw_tilt(self.config, tilt_key, valid.shape, star.mass_Msun)
@@ -774,7 +775,7 @@ class OccurrencePopulation(eqx.Module):
             # For one planet the relative and Jacobi frames coincide.
             mu = GM_SUN_AU3_PER_D2 * (star.mass_Msun[0] + mass * _MASS_RATIO)
             relative = eqx.tree_at(
-                lambda o: o.n_rad_per_d, relative, jnp.sqrt(mu / relative.a_AU**3)
+                lambda o: o.n_rad_per_d, relative, mean_motion(relative.a_AU, mu)
             )
             return self._finish_system(
                 jax.tree.map(lambda x: x[None], relative),

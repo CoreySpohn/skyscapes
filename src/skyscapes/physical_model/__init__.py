@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from importlib import import_module
 from typing import TYPE_CHECKING
 
+from hwoutils.lazy import lazy_names
+
 from ._layers import Reflection, reflect
-from .base import AbstractPhysicalModel
+from .base import AbstractPhysicalModel, AbstractTimedModel
 from .blackbody import BlackbodyPhysicalModel
 from .cached import PrecomputedPhysicalModel
 from .grid import GridPhysicalModel
@@ -17,27 +18,13 @@ from .time_series import TimeSeriesPhysicalModel
 if TYPE_CHECKING:
     from .exojax import ExoJaxEmissionModel, ExoJaxPhysicalModel
 
-_LAZY = {"ExoJaxEmissionModel", "ExoJaxPhysicalModel"}
-
-
-def __getattr__(name):
-    """Load the ExoJAX models on first use, so importing skyscapes stays light.
-
-    Args:
-        name: Name of the attribute being looked up on the package.
-
-    Returns:
-        The lazily imported ExoJAX model class, cached in the module namespace.
-    """
-    if name in _LAZY:
-        value = getattr(import_module(".exojax", __name__), name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
+__getattr__, __dir__ = lazy_names(
+    __name__, {"ExoJaxEmissionModel": "exojax", "ExoJaxPhysicalModel": "exojax"}
+)
 
 __all__ = [
     "AbstractPhysicalModel",
+    "AbstractTimedModel",
     "BlackbodyPhysicalModel",
     "ExoJaxEmissionModel",
     "ExoJaxPhysicalModel",

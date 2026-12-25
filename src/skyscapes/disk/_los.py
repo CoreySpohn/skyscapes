@@ -19,8 +19,9 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import deg2rad
-from hwoutils.numerics import eps
+from hwoutils.numerics import eps, safe_sqrt
 from hwoutils.precision import like
+from hwoutils.quadrature import gauss_legendre_rule
 from jaxtyping import Array
 
 # A vertical law is below exp(-16) = 1.1e-7 of its midplane value outside its
@@ -48,20 +49,6 @@ def _sincos_deg(degrees, xp):
         xp.where((quarter == 0) | (quarter == 3), one, -one)
         * xp.where(odd, sine, cosine),
     )
-
-
-def safe_sqrt(value: Array) -> Array:
-    """Square root that is zero, with a zero derivative, where ``value <= 0``.
-
-    Args:
-        value: Squared quantity, any shape.
-
-    Returns:
-        ``sqrt(value)`` where positive, else zero; the gradient is finite everywhere.
-    """
-    positive = value > 0
-    root = jnp.sqrt(jnp.where(positive, value, jnp.ones_like(value)))
-    return jnp.where(positive, root, jnp.zeros_like(root))
 
 
 class DiskFrameSample(eqx.Module):
@@ -160,7 +147,7 @@ def los_integrate_scattered(
     safe_sin = jnp.where(open_chord, jnp.ones_like(sin_i), sin_i)
     safe_cos = jnp.where(open_slab, jnp.ones_like(cos_i), cos_i)
     chord_center = -y0 * cos_i / safe_sin
-    chord_half = safe_sqrt(outer**2 - x**2) / jnp.abs(safe_sin)
+    chord_half = safe_sqrt(jnp.maximum(outer**2 - x**2, 0)) / jnp.abs(safe_sin)
     slab_center = y0 * sin_i / safe_cos
 
     def window(height):
@@ -198,10 +185,10 @@ def los_integrate_scattered(
     lo, hi = window(height)
     width = jnp.maximum(hi - lo, 0.0)
 
-    nodes, weights = np.polynomial.legendre.leggauss(n_nodes)
+    nodes, weights = gauss_legendre_rule(0, 1, n_nodes)
     node_shape = (n_nodes,) + (1,) * width.ndim
-    nodes = like(0.5 * (nodes + 1.0), width).reshape(node_shape)
-    weights = like(0.5 * weights, width).reshape(node_shape) * width
+    nodes = like(nodes, width).reshape(node_shape)
+    weights = like(weights, width).reshape(node_shape) * width
     depth = lo + nodes * width
 
     y = y0 * cos_i + depth * sin_i
