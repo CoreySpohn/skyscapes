@@ -85,14 +85,15 @@ def test_save_load_roundtrip_preserves_values(tmp_path):
     assert jnp.allclose(out_orig, out_loaded, rtol=1.0e-7)
 
 
-def test_load_rejects_mismatched_cache_format_version(tmp_path):
-    """Loading a cache with a different format version raises clearly."""
+@pytest.mark.parametrize("version", [1, 9999])
+def test_load_rejects_mismatched_cache_format_version(tmp_path, version):
+    """A cache of an older or a newer format version raises clearly."""
     import numpy as np
 
     path = tmp_path / "bad.npz"
     np.savez(
         path,
-        cache_format_version=np.asarray(9999),  # bogus future version
+        cache_format_version=np.asarray(version),
         reflectivity=np.ones((1, 50)),
         nu_grid=np.linspace(1.0e4, 2.5e4, 50),
     )

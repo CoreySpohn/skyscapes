@@ -318,9 +318,9 @@ def test_system_contrast_and_magnitude_forward_physical_time():
         ("contrast_grid", np.ones((2, 2)), "contrast_grid"),
         ("contrast_grid", np.ones((1, 3, 2)), "contrast_grid"),
         ("contrast_grid", np.ones((1, 2, 3)), "contrast_grid"),
-        ("contrast_grid", np.full((1, 2, 2), -1.0), "contrast_grid"),
-        ("contrast_grid", np.full((1, 2, 2), np.nan), "contrast_grid"),
-        ("contrast_grid", np.full((1, 2, 2), np.inf), "contrast_grid"),
+        ("contrast_grid", [[[1.0, 1.0], [-1.0, 1.0]]], "contrast_grid"),
+        ("contrast_grid", [[[1.0, 1.0], [np.nan, 1.0]]], "contrast_grid"),
+        ("contrast_grid", [[[1.0, 1.0], [np.inf, 1.0]]], "contrast_grid"),
     ],
 )
 def test_invalid_tables_fail_at_construction(field, value, message):

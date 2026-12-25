@@ -125,8 +125,9 @@ def test_grid_refuses_extrapolation():
     )
 
     def read(wave, phase_deg):
-        phase = jnp.deg2rad(jnp.array([[phase_deg]]))
-        return model.contrast(phase, jnp.ones((1, 1)), wave, jnp.ones(1))[0, 0]
+        # The second date is inside: one bad date is enough for a refusal.
+        phase = jnp.deg2rad(jnp.array([[phase_deg, 60.0]]))
+        return model.contrast(phase, jnp.ones((1, 2)), wave, jnp.ones(1))[0, 0]
 
     for fn in (read, eqx.filter_jit(read)):
         for wave, phase, corner in (

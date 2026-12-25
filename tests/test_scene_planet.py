@@ -581,7 +581,7 @@ def test_planet_flux_scale_defaults_broadcast_and_is_checked():
     assert float(jnp.sum(Planet(jnp.ones(2), model, 2.0).flux_scale)) == 4.0
     assert float(Planet(jnp.ones(2), model, -1.0).flux_scale[0]) == -1.0
     with pytest.raises(ValueError, match="finite"):
-        Planet(jnp.ones(2), model, jnp.nan)
+        Planet(jnp.ones(2), model, [1.0, jnp.nan])
 
 
 @vv.seam("skyscapes", "photomancy")
