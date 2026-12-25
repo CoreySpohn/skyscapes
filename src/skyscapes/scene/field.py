@@ -488,7 +488,8 @@ class FieldGalaxies(eqx.Module):
             magnification: As in ``AbstractDisk.light_on_lattice``.
 
         Returns:
-            Photons/s/m^2/nm on each point, shape (Q, *lattice.grid.shape).
+            Photons/s/m^2/nm on each point, shape
+            ``(Q, *lattice.grid.shape)``.
         """
         size = 1.0 if magnification is None else magnification
         east, north = on_sky(*cells.coordinates(), pointing, magnification)
