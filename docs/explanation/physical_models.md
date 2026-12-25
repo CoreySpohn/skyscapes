@@ -549,7 +549,7 @@ that Earth at phases 30 to 135 degrees; 8 by 0.2 percent. The solve needs
 float64.
 
 The cost of the solve grows with the number of points of the model's
-wavenumber grid, the number of layers and, for many directions, the fourth power of
+wavenumber grid, the number of layers and, from 16 directions on, about the cube of
 `directions`. A grid that
 resolves molecular lines has over a hundred thousand points, where the solve
 takes minutes; build no wider and no finer a grid than the question needs.
