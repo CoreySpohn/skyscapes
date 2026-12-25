@@ -256,6 +256,15 @@ def test_field_offsets_refuse_what_they_cannot_place():
         _scene().field_offsets(jnp.zeros(1), GEO)
 
 
+@pytest.mark.parametrize("east", [[1.0], [jnp.nan, 1.0]])
+def test_field_sources_refuse_a_place_that_is_none(east):
+    """Fails if two stars share the one place that was given, or one is at NaN."""
+    with pytest.raises(ValueError, match="east_arcsec"):
+        FieldSources.from_sources(
+            east_arcsec=east, north_arcsec=[0.0, 0.0], spectra=[FlatStar(1.0)] * 2
+        )
+
+
 def test_field_sources_refuse_a_distance_diluted_spectrum():
     """Fails if a spectrum diluted by the host distance reaches a field source."""
     with pytest.raises(ValueError, match="dilutes"):
