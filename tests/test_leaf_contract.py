@@ -34,7 +34,7 @@ def test_flux_scale_from_numpy_takes_the_working_precision():
 
 def test_star_and_planet_python_numbers_become_strong_leaves():
     star = FlatStar(1e9)
-    planet = Planet(np.float32(1.0), LambertianPhysicalModel(0.3), flux_scale=1.0)
+    planet = Planet(np.float32([1.0]), LambertianPhysicalModel(0.3), flux_scale=1.0)
     for leaf in (
         star.flux_phot_per_nm_m2,
         star.fixed_diameter_arcsec,
