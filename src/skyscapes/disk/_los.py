@@ -88,6 +88,7 @@ def los_integrate_scattered(
     outer_radius_AU,
     height_bounds: HeightBounds,
     n_nodes: int,
+    split: bool = False,
 ) -> Array:
     """Integrate scattered light along each line of sight through the disk.
 
@@ -125,6 +126,8 @@ def los_integrate_scattered(
         height_bounds: Conservative height bound of the vertical law,
             ``(r_lo_AU, r_hi_AU, tail_tolerance) -> H_AU``.
         n_nodes: Number of Gauss-Legendre nodes (static).
+        split: Whether half of the nodes go to each side of the midplane, for a
+            vertical law with a kink there.
 
     Returns:
         Integral over depth [AU] of the integrand, shape ``lead + sky_shape``.
@@ -185,11 +188,18 @@ def los_integrate_scattered(
     lo, hi = window(height)
     width = jnp.maximum(hi - lo, 0.0)
 
-    nodes, weights = gauss_legendre_rule(0, 1, n_nodes)
-    node_shape = (n_nodes,) + (1,) * width.ndim
-    nodes = like(nodes, width).reshape(node_shape)
-    weights = like(weights, width).reshape(node_shape) * width
-    depth = lo + nodes * width
+    parts = [(lo, width, n_nodes)]
+    if split and n_nodes > 1:
+        half, below = n_nodes // 2, jnp.clip(slab_center, lo, lo + width) - lo
+        parts = [(lo, below, half), (lo + below, width - below, n_nodes - half)]
+    depth, weights = [], []
+    for start, length, count in parts:
+        rule = gauss_legendre_rule(0, 1, count)
+        shape = (count,) + (1,) * width.ndim
+        nodes, shares = (like(x, width).reshape(shape) for x in rule)
+        depth.append(start + nodes * length)
+        weights.append(shares * length)
+    depth, weights = jnp.concatenate(depth), jnp.concatenate(weights)
 
     y = y0 * cos_i + depth * sin_i
     z = -y0 * sin_i + depth * cos_i

@@ -109,7 +109,8 @@ class ParametricDisk(AbstractDisk):
         spectrum: Relative scattering spectrum, one at its reference
             wavelength; ``None`` is gray.
         n_los_nodes: Static number of Gauss-Legendre nodes per line of sight.
-            One rule spans the whole window, so the nodes must resolve the
+            One rule spans the whole window (one on each side of the midplane where
+            the vertical law has a kink there), so the nodes must resolve the
             narrowest structure the chord crosses. Smooth belts converge
             spectrally (64 nodes reach 1e-8 face-on). A narrow ring seen
             nearly edge-on does not: an ExoVista-like ring of ``dror`` 0.05 at
@@ -252,6 +253,7 @@ class ParametricDisk(AbstractDisk):
             outer_radius_AU=self.surface_density.outer_radius_AU,
             height_bounds=self.vertical.height_bounds,
             n_nodes=self.n_los_nodes,
+            split=not self.vertical.smooth,
         )
         return jnp.broadcast_to(integral, wave.shape + sky_shape)
 
