@@ -367,6 +367,31 @@ def test_one_wrong_number_in_a_table_is_refused(
         from_exovista(path, load_disk=False)
 
 
+@pytest.mark.parametrize(
+    ("extension", "key", "told"),
+    [
+        (5, "LSTAR", "the star"),
+        (5, "PA", "the star"),
+        (6, "A", "planet in extension 6"),
+        (7, "R", "planet in extension 7"),
+    ],
+)
+@pytest.mark.parametrize("value", [None, "NaN"])
+def test_a_value_that_the_file_lacks_is_named(scene_file, extension, key, told, value):
+    """Fails if a star without its light counts as the Sun, or a planet is dropped."""
+    path = scene_file()
+    with fits.open(path, mode="update") as hdul:
+        del hdul[extension].header[key]
+        if value is not None:
+            hdul[extension].header[key] = value
+    message = f"{told} needs a finite number {key}"
+    with pytest.raises(ValueError, match=message):
+        from_exovista(path, load_disk=False)
+    if key != "PA":
+        with pytest.raises(ValueError, match=message):
+            get_earth_like_planet_indices(path)
+
+
 def test_elapsed_years_use_fixed_duration_and_shared_epoch(scene_file):
     """Half a simulation year is 182.625 days, independent of leap years."""
     path = scene_file()
