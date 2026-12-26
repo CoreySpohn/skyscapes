@@ -566,7 +566,8 @@ a section: ten times less than what `directions=6` leaves out. In the core of a
 line that is black but for that light it can be a good part of what is left.
 Ground and clouds may change along the spectrum, but a cloud whose depth jumps
 from one point to the next is not followed. Up to 384 points are solved one by
-one. The cost grows with the number of layers and the cube of `directions`.
+one. The cost grows with the number of layers and the cube of `directions`, and
+24 directions take 8.5 GB of memory for 64 points that are solved together.
 
 Neither choice treats polarization (for deep clear gas the geometric albedo is
 6 percent higher with it), the round shape of the air near the limb (do not

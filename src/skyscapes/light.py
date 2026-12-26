@@ -226,6 +226,10 @@ def lattice_flux(
     wide: a point at an angle u holds the sky's light at u/s, and a cell of the lattice
     covers 1/s^2 of its solid angle. None is 1. For large surveys map with lax.map and
     reduce each cube in the body. ``passband`` is as for :func:`sources`.
+
+    Against cells a quarter as wide, a point of a smooth ring is right to 1e-4 of the
+    brightest one. Beside a sharp edge, and beside the star in dust that rises up to it,
+    it is wrong by up to 1e-2.
     """
     if pointing.roll_stop_deg is not None:
         raise ValueError("The roll changes: take the pointing at one instant")
