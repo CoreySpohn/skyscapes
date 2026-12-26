@@ -16,7 +16,7 @@ from hwoutils.random import poisson
 from jaxtyping import Array
 from priorities import Process, correlation
 
-# tol: algorithm, waves around the star. For spots on the equator, five leave out 0.2
+# tol: algorithm, waves around the star. For spots on the equator, five leave out 0.3
 # percent of the variance of the velocity.
 _WAVES = 5
 _LIVES = 12.0  # tol: algorithm, lives before the first date at which draws begin
