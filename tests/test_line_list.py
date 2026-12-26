@@ -21,6 +21,7 @@ from skyscapes.physical_model.exojax import (
     ConstantMmr,
     FlatSurface,
     PolynomialTPProfile,
+    emission,
     line_list,
     vmr_dict_to_log_mmr_dict,
 )
@@ -269,3 +270,33 @@ def test_the_default_grid_gives_the_thermal_flux(warm_planet):
     right = flux(resolving_power=1.8e6)
     assert flux() == pytest.approx(right, rel=0.005)
     assert flux(resolving_power=1.5e5) > 1.02 * right
+
+
+def test_the_flux_does_not_depend_on_the_pieces(warm_planet, monkeypatch):
+    """Followed 700 wavenumbers at a time, the light is that of all at once."""
+    whole = warm_planet(resolving_power=5e5).emergent_flux()
+    assert whole.shape[1] < emission._PIECE
+    monkeypatch.setattr(emission, "_PIECE", 700)
+    pieces = warm_planet(resolving_power=5e5).emergent_flux()
+    np.testing.assert_allclose(pieces, whole, rtol=1e-12)
+
+
+@pytest.mark.parametrize(("layers", "most"), [(2, 100), (300, 2000)])
+def test_a_slope_holds_few_rows(warm_planet, monkeypatch, layers, most):
+    """What the reverse slope of three gases keeps, in rows of one number a wavenumber.
+
+    A matrix with every layer is as many rows as there are layers. Limits: spike, 61 and
+    914 measured. Fails if each width of lines (201 rows with two layers), each gas and
+    layer (13000 with 300) or each angle (16000) keeps arrays of its own.
+    """
+    monkeypatch.setattr(emission, "_PIECE", 16)
+    monkeypatch.setattr(line_list, "REACH_CM", 5.0)
+    model = warm_planet(("CO2", "CH4", "N2O"), n_layers=layers, resolving_power=5e5)
+
+    def mean_flux(air):
+        one = eqx.tree_at(lambda m: m.atmosphere, model, air)
+        return jnp.mean(one.emergent_flux())
+
+    slope = eqx.filter_jit(eqx.filter_grad(mean_flux)).lower(model.atmosphere)
+    kept = slope.compile().compiled.memory_analysis().temp_size_in_bytes
+    assert kept / (8 * model.n_nu) < most

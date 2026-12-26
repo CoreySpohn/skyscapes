@@ -41,11 +41,13 @@ Example::
 
 from __future__ import annotations
 
+from math import ceil
 from pathlib import Path
 from typing import Any
 
 import equinox as eqx
 import interpax
+import jax
 import jax.numpy as jnp
 import numpy as np
 from exojax.rt import ArtEmisPure
@@ -84,6 +86,10 @@ from .components.species import (
 # Optical depth of the opaque ground layer; exp(-tau / mu) underflows to
 # exactly zero for every quadrature angle.
 _GROUND_OPTICAL_DEPTH = 1.0e3
+# Most wavenumbers whose light is followed through the layers at the same time. All at
+# once they would take the memory of the cross-sections times the number of angles.
+_PIECE = 4096
+
 # Below this the flux of an Earth at a resolution of 100 is off by more than 1 percent
 # in the band of CO2 at 4.3 um, whose light comes from the thinnest air.
 _COARSE_RESOLVING_POWER = 5.0e5
@@ -371,7 +377,7 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
             cia=engines.get("cia_prebuilt", ()),
         )
 
-    def _cia_optical_depth(self, k: int) -> Array:
+    def _cia_optical_depth(self, k: int, cia: tuple[TabulatedCIA, ...]) -> Array:
         """CIA layer depth: k_CIA n_a n_b dz, with lengths in nanometers.
 
         Hydrostatic dz = k_B T / (mean_mass m_u g) * Delta P / P.
@@ -401,8 +407,8 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
                 * air.mean_molecular_weight
                 / species.molmass
             )
-        dtau = jnp.zeros((pressure.shape[0], self.n_nu), dtype=dtype)
-        for continuum in self.cia:
+        dtau = 0.0
+        for continuum in cia:
             a, b = continuum.partners
             column = vmrs[a] * vmrs[b] * density_per_nm3**2 * dz_nm
             dtau = (
@@ -445,27 +451,51 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
             self.rt_engine,
         ).dtau_total
 
-        if self.cia:
-            dtau = dtau + self._cia_optical_depth(k)
-
-        wavelength_nm = wavenumber_cm_to_nm(self.nu_grid.array(dtype))
         # The ground is an extra optically thick emitting bottom layer.
-        temperatures = jnp.concatenate([temperature, jnp.atleast_1d(ground_K)])
-        photons = planck_photon_radiance(wavelength_nm, temperatures[..., None])
-        source = jnp.pi * w_per_nm_per_m2_to_cgs_per_wavenumber(
-            photons_per_nm_per_m2_to_w_per_nm_per_m2(photons, wavelength_nm),
-            wavelength_nm,
-        )
-        mus = jnp.asarray(np.asarray(self.rt_engine.mus), dtype=source.dtype)
-        weights = jnp.asarray(np.asarray(self.rt_engine.weights), dtype=source.dtype)
-        # What the air sends down is what it would send up if it stood on its head.
-        # Kirchhoff: the ground reflects its share of that, and emits the rest.
-        down = _escaping_flux(dtau[::-1], source[-2::-1], mus, weights)
-        source = source.at[-1].set((1.0 - albedo) * source[-1] + albedo * down)
-        ground = jnp.full((1, self.n_nu), _GROUND_OPTICAL_DEPTH, dtype=dtau.dtype)
-        dtau = jnp.concatenate([dtau, ground])
-        return _escaping_flux(dtau, source, mus, weights)
+        temperatures = jnp.append(temperature, ground_K)
+        mus = jnp.asarray(np.asarray(self.rt_engine.mus), dtype=dtype)
+        weights = jnp.asarray(np.asarray(self.rt_engine.weights), dtype=dtype)
 
+        # The reverse slope follows a piece again and keeps nothing of it.
+        @jax.checkpoint
+        def leaving(piece):
+            dtau, wavelength_nm, reflected, tables = piece
+            n_nu = len(wavelength_nm)
+            cia = [c.part(t, n_nu) for c, t in zip(self.cia, tables, strict=True)]
+            dtau = dtau + self._cia_optical_depth(k, cia)
+            photons = planck_photon_radiance(wavelength_nm, temperatures[:, None])
+            source = jnp.pi * w_per_nm_per_m2_to_cgs_per_wavenumber(
+                photons_per_nm_per_m2_to_w_per_nm_per_m2(photons, wavelength_nm),
+                wavelength_nm,
+            )
+            # What the air sends down is what it would send up if it stood on its head.
+            # Kirchhoff: the ground reflects its share of that, and emits the rest.
+            down = _escaping_flux(dtau[::-1], source[-2::-1], mus, weights)
+            source = source.at[-1].set(
+                (1.0 - reflected) * source[-1] + reflected * down
+            )
+            ground = jnp.full_like(dtau[:1], _GROUND_OPTICAL_DEPTH)
+            return _escaping_flux(jnp.concatenate([dtau, ground]), source, mus, weights)
+
+        n_pieces = ceil(self.n_nu / _PIECE)
+        missing = -self.n_nu % n_pieces
+
+        def cut(values):
+            """Put the pieces first, the last one filled up with its last value."""
+            ends = [(0, 0)] * (values.ndim - 1) + [(0, missing)]
+            filled = jnp.pad(values, ends, mode="edge")
+            return jnp.moveaxis(filled.reshape(*values.shape[:-1], n_pieces, -1), -2, 0)
+
+        wavelengths_nm = wavenumber_cm_to_nm(self.nu_grid.array(dtype))
+        whole = (
+            dtau,
+            wavelengths_nm,
+            jnp.broadcast_to(albedo, wavelengths_nm.shape),
+            [continuum.coefficients_nm5 for continuum in self.cia],
+        )
+        return jax.lax.map(leaving, jax.tree.map(cut, whole)).ravel()[: self.n_nu]
+
+    @eqx.filter_jit
     def emergent_flux(self) -> Array:
         """Flux leaving the top of the atmosphere, shape ``(K, n_nu)``.
 

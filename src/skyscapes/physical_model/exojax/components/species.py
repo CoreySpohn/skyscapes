@@ -120,7 +120,8 @@ class MolecularSpecies(eqx.Module):
             at read time.
         name: Molecule name, e.g. ``"H2O"``.
         molmass: Molar mass [g/mol], the mean over the isotopologues of the gas.
-        opa: Opacity engine, with ``xsmatrix(temperature, pressure, share)``. Either
+        opa: Opacity engine, with ``xsmatrix(temperature, pressure, share)``, which
+            the model asks for one layer at a time. Either
             :class:`~skyscapes.physical_model.exojax.line_list.LineListOpacity`
             (for HITRAN-backed line-list molecules; a file keeps how to make it, so
             reading one needs the line list) or

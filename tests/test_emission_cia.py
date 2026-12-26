@@ -19,6 +19,7 @@ from skyscapes.physical_model.exojax import (
     PolynomialTPProfile,
     StratosphericPeakMmr,
     build_exojax_emission_engines,
+    emission,
 )
 from skyscapes.physical_model.exojax.cia import load_cia
 
@@ -174,7 +175,7 @@ def test_cia_uses_profile_vmr_and_hydrostatic_column(constant_engines):
     """
     species = (("O2", ConstantMmr(jnp.array([np.log10(0.2 * 32.0 / 28.97)]))),)
     model = _model(constant_engines, species=species, cia_vmr={"N2": 0.78})
-    actual = model._cia_optical_depth(0)
+    actual = model._cia_optical_depth(0, model.cia)
     pressure = np.asarray(model.rt_engine.pressure)
     width = np.asarray(model.rt_engine.dParr)
     n = pressure * 1e6 / (1.380649e-16 * 250)
@@ -198,6 +199,31 @@ def test_cia_uses_profile_vmr_and_hydrostatic_column(constant_engines):
     assert np.isfinite(jax.grad(flux)(jnp.array(0.78)))
     assert jax.grad(flux)(jnp.array(0.78)) < 0
     assert np.isfinite(jax.grad(flux)(jnp.array(0.0)))
+
+
+def test_cia_is_read_piece_by_piece(tmp_path, monkeypatch):
+    """A band over a part of the range and a pair with none, in one piece and in five.
+
+    Fails if a piece reads the columns of another one, or if a pair without a band here
+    takes the length of the whole grid.
+    """
+    blocks = [(200, [1000, 1500], [1e-45, 9e-45])]
+    _write_cia(tmp_path / FILES["O2-N2"], "O2-N2", blocks)
+    _write_cia(tmp_path / FILES["O2-O2"], "O2-O2", [(200, [5000, 6000], [1e-45] * 2)])
+
+    def flux():
+        engines = build_exojax_emission_engines(
+            molecules=(),
+            n_wavenumbers=48,
+            n_layers=3,
+            cia_pairs=("O2-N2", "O2-O2"),
+            cia_dir=tmp_path,
+        )
+        return _model(engines, cia_vmr={"N2": 0.78, "O2": 0.21}).emergent_flux()
+
+    whole = flux()
+    monkeypatch.setattr(emission, "_PIECE", 10)
+    np.testing.assert_allclose(flux(), whole, rtol=1e-13)
 
 
 def test_missing_partner_is_explicit(constant_engines):
@@ -245,8 +271,8 @@ def test_cia_profiles_follow_planet_and_layer(constant_engines):
         _engines(constant_engines, species),
         _air(species, ((250.0,), (250.0,)), cia_vmr={"N2": 0.78, "O2": 0.0}),
     )
-    tau0 = model._cia_optical_depth(0)
-    tau1 = model._cia_optical_depth(1)
+    tau0 = model._cia_optical_depth(0, model.cia)
+    tau1 = model._cia_optical_depth(1, model.cia)
     np.testing.assert_allclose(tau1, 0.1 * tau0, rtol=float(ulps(20, 1.0)))
     pressure = np.asarray(model.rt_engine.pressure)
     reduced = np.asarray(tau0[:, 0]) / (pressure * model.rt_engine.dParr)

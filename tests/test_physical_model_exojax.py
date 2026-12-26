@@ -109,7 +109,7 @@ class _FakeOpa:
         # Returns (n_layers, n_nu) cross-section matrix. We just emit
         # a flat baseline so the adapter math is exercised; the
         # absolute value doesn't matter for shape tests.
-        return self.peak_xs * jnp.ones((self.n_layers, len(self.nu_grid)))
+        return self.peak_xs * jnp.ones((len(pressure), len(self.nu_grid)))
 
 
 _FAKE_MOL_NAMES = ("H2O", "CO2", "CH4", "O2", "O3")
@@ -598,7 +598,7 @@ class _FakeOpaAbsorbing(_FakeOpa):
         # As in the wing of a line, which is five times as strong in the pure gas.
         scale = jnp.mean(Tarr) / 288.0 if self.t_sensitive else 1.0
         wing = self.peak_xs * scale * (1.0 + 4.0 * share)
-        return wing[:, None] * jnp.ones((self.n_layers, len(self.nu_grid)))
+        return wing[:, None] * jnp.ones(len(self.nu_grid))
 
 
 def _absorbing_model(t_sensitive: bool = False):
