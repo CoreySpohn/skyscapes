@@ -135,6 +135,10 @@ class PowerExponentialVerticalProfile(AbstractVerticalProfile):
     to keep it fixed), one is the exponential. The power is guarded at the
     midplane, so the exponent has a finite derivative there.
 
+    Below one the law has a sharp point in the midplane. For an exponent of 0.5 a disk
+    seen from above is 0.6 percent too faint with 64 nodes along a line of sight, which
+    is what a disk may choose by itself, and 0.01 percent with ``n_los_nodes=256``.
+
     Attributes:
         e_folding_height_AU: e-folding height at ``height_radius_AU`` [AU].
         flaring_index: Power-law index of the height with radius.
