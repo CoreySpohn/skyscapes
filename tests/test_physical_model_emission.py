@@ -9,6 +9,7 @@ Earth twin and skips with a stated reason when they are absent.
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 
 import equinox as eqx
@@ -102,8 +103,6 @@ class _ConstantOpa:
 N_NU = 400
 
 
-# This grid tests even sizes without line opacities, not spectral convergence.
-@pytest.mark.filterwarnings("ignore:Resolution may be too small:UserWarning")
 def test_emission_odd_grid_size_rounds_up():
     """Premodit grids round odd requests up to the next even point count."""
     engines = build_exojax_emission_engines(molecules=(), n_wavenumbers=101, n_layers=2)
@@ -604,31 +603,42 @@ def earth_twin():
         surface=FlatSurface(log_albedo=jnp.array([-jnp.inf])),
         log_gravity_cgs=jnp.array([2.9917]),
     )
-    return ExoJaxEmissionModel.from_default_setup(
-        air, surface_pressure_bar=10**EARTH_TWIN_LOG_P0
+    # A sketch of the whole range in thirty layers. The default grid takes minutes.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="R_grid=50000 is below")
+        return ExoJaxEmissionModel.from_default_setup(
+            air,
+            resolving_power=5e4,
+            n_layers=30,
+            surface_pressure_bar=10**EARTH_TWIN_LOG_P0,
+        )
+
+
+@pytest.fixture(scope="module")
+def spectrum(earth_twin):
+    """Wavelengths [um] and brightness temperatures [K] of the Earth twin."""
+    return (
+        1.0e4 / np.asarray(earth_twin.nu_grid),
+        np.asarray(earth_twin.brightness_temperature()[0]),
     )
 
 
-def _band(model, lo_um, hi_um):
-    um = 1.0e4 / np.asarray(model.nu_grid)
-    tb = np.asarray(model.brightness_temperature()[0])
+def _band(spectrum, lo_um, hi_um):
+    um, tb = spectrum
     return tb[(um > lo_um) & (um < hi_um)]
 
 
 @vv.case("planet-thermal-emission", "code-verification")
 @pytest.mark.slow
-def test_earth_twin_window_sees_the_ground(earth_twin):
+def test_earth_twin_window_sees_the_ground(earth_twin, spectrum):
     """The 11 micron window brightness temperature is near the ground's.
 
     Tolerance basis: spike (measured 1.3 K below the ground; 4 K allows
     the weak continuum-free line wings).
     """
     wavelengths_um = np.array([6.3, 9.6, 11.0, 15.0])
-    temperatures_K = np.interp(
-        1.0e4 / wavelengths_um,
-        np.asarray(earth_twin.nu_grid),
-        np.asarray(earth_twin.brightness_temperature()[0]),
-    )
+    um, tb = spectrum
+    temperatures_K = np.interp(1.0 / wavelengths_um, 1.0 / um, tb)
     print(
         "Earth-twin brightness temperatures: "
         + ", ".join(
@@ -639,28 +649,28 @@ def test_earth_twin_window_sees_the_ground(earth_twin):
     ground = float(
         earth_twin.atmosphere.tp_profile.temperature(earth_twin.surface_pressure_bar)
     )
-    assert np.median(_band(earth_twin, 10.5, 11.5)) == pytest.approx(ground, abs=4.0)
+    assert np.median(_band(spectrum, 10.5, 11.5)) == pytest.approx(ground, abs=4.0)
 
 
 @vv.case("planet-thermal-emission", "code-verification")
 @pytest.mark.slow
-def test_earth_twin_co2_band_probes_the_tropopause(earth_twin):
+def test_earth_twin_co2_band_probes_the_tropopause(earth_twin, spectrum):
     """The 15 micron CO2 band minimum sits near the profile's coldest layer.
 
     Tolerance basis: spike (measured 2.7 K above the minimum; 6 K bound).
     """
     coldest = float(earth_twin.layer_temperature().min())
-    band_min = _band(earth_twin, 14.5, 15.5).min()
+    band_min = _band(spectrum, 14.5, 15.5).min()
     assert coldest - 0.5 < band_min < coldest + 6.0
 
 
 @vv.case("planet-thermal-emission", "code-verification")
 @pytest.mark.slow
-def test_earth_twin_ozone_and_water_bands_are_cooler_than_the_window(earth_twin):
+def test_earth_twin_ozone_and_water_bands_are_cooler_than_the_window(spectrum):
     """The 9.6 micron O3 band and 6.3 micron H2O band emit above the ground."""
-    window = np.median(_band(earth_twin, 10.5, 11.5))
-    assert _band(earth_twin, 9.4, 9.9).min() < window - 25.0
-    assert np.median(_band(earth_twin, 6.0, 7.0)) < window - 40.0
+    window = np.median(_band(spectrum, 10.5, 11.5))
+    assert _band(spectrum, 9.4, 9.9).min() < window - 25.0
+    assert np.median(_band(spectrum, 6.0, 7.0)) < window - 40.0
 
 
 @pytest.mark.slow
@@ -671,7 +681,7 @@ def test_ozone_uses_line_lists_in_the_infrared(earth_twin):
 
 
 @pytest.mark.slow
-def test_earth_twin_cia_cools_oxygen_band_preserves_window(earth_twin):
+def test_earth_twin_cia_cools_oxygen_band_preserves_window(earth_twin, spectrum):
     """CIA lowers mean 1450-1650 cm^-1 Tb; 10-11 um changes by <0.01 K."""
     cache = Path.home() / ".cache" / "skyscapes" / "cia"
     for filename in ("O2-O2_2024.cia", "N2-N2_2021.cia"):
@@ -697,9 +707,7 @@ def test_earth_twin_cia_cools_oxygen_band_preserves_window(earth_twin):
     cia = ExoJaxEmissionModel.from_engines(
         dict(engines, species_prebuilt=prebuilt), air
     )
-    delta = np.asarray(
-        cia.brightness_temperature() - earth_twin.brightness_temperature()
-    )[0]
+    delta = np.asarray(cia.brightness_temperature()[0]) - spectrum[1]
     nu = np.asarray(cia.nu_grid)
     band = delta[(nu >= 1450) & (nu <= 1650)]
     window = delta[(nu >= 1e4 / 11) & (nu <= 1000)]

@@ -41,6 +41,7 @@ import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
+from math import ceil, log
 from pathlib import Path
 from typing import Any
 
@@ -471,6 +472,86 @@ def _wavenumbers(low_nm: float, high_nm: float, count: int) -> np.ndarray:
     # Roundoff in logspace must not exclude the declared wavelength limits.
     grid[[0, -1]] = ends
     return grid
+
+
+# Sampling resolving power at which the step of the grid is 2.4 Doppler widths (standard
+# deviations) of CO2 at 220 K. A line shared by two points then keeps its width.
+DEFAULT_RESOLVING_POWER = 6.0e5
+
+
+def grid_resolving_power(nu_grid: Array) -> float:
+    """Sampling resolving power of an ascending logarithmic wavenumber grid.
+
+    Returns ``N / ln(nu_max / nu_min)`` for the ESLOG grid of the line
+    opacity (Kawahara et al. 2022, ApJS 258, 31, Sec. 2.1.2). This uses
+    the point-count convention; the interval-count value is smaller by
+    a relative fraction 1/N.
+    Intended for setup diagnostics, outside JIT.
+
+    Args:
+        nu_grid: Ascending logarithmic wavenumber grid [cm^-1], shape
+            ``(N,)``.
+
+    Returns:
+        Resolving power (dimensionless) of the grid sampling.
+    """
+    return len(nu_grid) / log(float(nu_grid[-1]) / float(nu_grid[0]))
+
+
+def _spectral_grid(
+    low_nm: float,
+    high_nm: float,
+    n_wavenumbers: int | None,
+    resolving_power: float | None,
+    *,
+    coarsest: float,
+    harm: str,
+    page: str,
+) -> np.ndarray:
+    """Wavenumber grid [cm^-1] of a model, from a resolving power or a count.
+
+    Args:
+        low_nm: Short-wavelength end of the range [nm].
+        high_nm: Long-wavelength end of the range [nm].
+        n_wavenumbers: Number of points, or None for ``resolving_power``.
+        resolving_power: Sampling resolving power, read if there is no count.
+        coarsest: Resolving power below which the grid harms the spectrum. Zero for
+            opacities that are no lines.
+        harm: What a coarser grid does, for the warning.
+        page: Where the documentation says more.
+
+    Returns:
+        The grid.
+    """
+    if n_wavenumbers is None:
+        if (
+            resolving_power is None
+            or not np.isfinite(resolving_power)
+            or resolving_power <= 0
+        ):
+            raise ValueError(
+                "resolving_power must be positive and finite when "
+                "n_wavenumbers is None."
+            )
+        n_wavenumbers = ceil(resolving_power * log(high_nm / low_nm))
+    # The warning below replaces ExoJAX's, which asks for 700000 for every opacity.
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r"Resolution may be too small\. R=",
+            category=UserWarning,
+            module=r"exojax\.utils\.grids",
+        )
+        nu_grid = _wavenumbers(low_nm, high_nm, n_wavenumbers)
+    R_grid = grid_resolving_power(nu_grid)
+    if R_grid < coarsest:
+        warnings.warn(
+            f"R_grid={R_grid:.0f} is below {coarsest:.0f}: {harm}. See "
+            f"https://skyscapes.readthedocs.io/en/latest/{page}",
+            UserWarning,
+            stacklevel=3,
+        )
+    return nu_grid
 
 
 def _prepare_species(names, **options) -> dict[str, dict[str, Any]]:

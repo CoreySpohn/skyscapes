@@ -30,12 +30,13 @@ Example::
         surface=FlatSurface(log_albedo=jnp.array([-jnp.inf])),  # black ground
         log_gravity_cgs=jnp.array([2.99]),
     )
-    model = ExoJaxEmissionModel.from_default_setup(air)
+    # The band of ozone at 9.6 um. All from 4 to 18.5 um takes minutes.
+    model = ExoJaxEmissionModel.from_default_setup(air, low_nm=9300, high_nm=10100)
     flux_jy = model.flux_density_jy(
-        wavelength_nm=jnp.linspace(4000.0, 18500.0, 500),
+        wavelength_nm=1e7 / model.nu_grid.values,
         Rp_Rearth=jnp.array([1.0]),
         distance_pc=10.0,
-    )  # shape (500, 1)
+    )  # shape (n_nu, 1), every line on its own
 """
 
 from __future__ import annotations
@@ -73,8 +74,9 @@ from .cia import TabulatedCIA, cia_path, load_cia
 from .components import Absorption, MolecularSpecies
 from .components.base import of_planet
 from .components.species import (
+    DEFAULT_RESOLVING_POWER,
     _prepare_species,
-    _wavenumbers,
+    _spectral_grid,
     _WhenNeeded,
     volume_shares,
 )
@@ -82,6 +84,9 @@ from .components.species import (
 # Optical depth of the opaque ground layer; exp(-tau / mu) underflows to
 # exactly zero for every quadrature angle.
 _GROUND_OPTICAL_DEPTH = 1.0e3
+# Below this the flux of an Earth at a resolution of 100 is off by more than 1 percent
+# in the band of CO2 at 4.3 um, whose light comes from the thinnest air.
+_COARSE_RESOLVING_POWER = 5.0e5
 
 DEFAULT_EMISSION_MOLECULES: tuple[str, ...] = ("H2O", "CO2", "O3", "CH4", "N2O")
 
@@ -142,7 +147,8 @@ def build_exojax_emission_engines(
     molecules: tuple[str, ...] = DEFAULT_EMISSION_MOLECULES,
     low_nm: float = 4000.0,
     high_nm: float = 18500.0,
-    n_wavenumbers: int = 6000,
+    n_wavenumbers: int | None = None,
+    resolving_power: float | None = DEFAULT_RESOLVING_POWER,
     n_layers: int = 100,
     pressure_top_bar: float = 1.0e-4,
     surface_pressure_bar: float = 1.0,
@@ -166,10 +172,14 @@ def build_exojax_emission_engines(
         molecules: Molecule names, keys of ``MOLECULE_RECIPES``.
         low_nm: Short-wavelength end of the range [nm].
         high_nm: Long-wavelength end of the range [nm].
-        n_wavenumbers: Points in the wavenumber grid, rounded up to even. The
-            default is a sketch: over the default range it makes the flux of an
-            Earth at 6.3 um 46 percent too high. Take 300000 times
-            ``ln(high_nm / low_nm)`` for one band at a time.
+        n_wavenumbers: Explicit grid point count, overriding
+            ``resolving_power``. Rounded up to even.
+        resolving_power: Grid sampling resolving power, default 600000, as for
+            reflected light. See :func:`grid_resolving_power`. On a coarser grid
+            the lines of thin air are too wide, and the flux in their bands is
+            wrong. Line-list grids below 500000 warn. Time and memory grow with
+            it and with ``ln(high_nm / low_nm)``, so take no more of the spectrum
+            than you need.
         n_layers: Number of atmospheric layers.
         pressure_top_bar: Pressure at the top of the model [bar].
         surface_pressure_bar: Surface pressure, the bottom of the model [bar].
@@ -199,7 +209,16 @@ def build_exojax_emission_engines(
         databases_dir = str(Path.home() / ".cache" / "skyscapes" / "exojax")
     Path(databases_dir).mkdir(parents=True, exist_ok=True)
 
-    nu_grid = _wavenumbers(low_nm, high_nm, n_wavenumbers)
+    nu_grid = _spectral_grid(
+        low_nm,
+        high_nm,
+        n_wavenumbers,
+        resolving_power,
+        coarsest=_COARSE_RESOLVING_POWER if molecules else 0.0,
+        harm="the lines of thin air are too wide, and the flux of an Earth in the band "
+        "of CO2 at 4.3 um is off by 6 percent at 300000 and by 57 at 50000",
+        page="how-to/thermal_emission.html#thermal-spectral-grid",
+    )
     rt_engine = _WhenNeeded(
         _emission_rt,
         {
@@ -280,7 +299,8 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
         *,
         low_nm: float = 4000.0,
         high_nm: float = 18500.0,
-        n_wavenumbers: int = 6000,
+        n_wavenumbers: int | None = None,
+        resolving_power: float | None = DEFAULT_RESOLVING_POWER,
         n_layers: int = 100,
         pressure_top_bar: float = 1.0e-4,
         surface_pressure_bar: float = 1.0,
@@ -296,6 +316,7 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
             low_nm: See :func:`build_exojax_emission_engines`.
             high_nm: See :func:`build_exojax_emission_engines`.
             n_wavenumbers: See :func:`build_exojax_emission_engines`.
+            resolving_power: See :func:`build_exojax_emission_engines`.
             n_layers: See :func:`build_exojax_emission_engines`.
             pressure_top_bar: See :func:`build_exojax_emission_engines`.
             surface_pressure_bar: See :func:`build_exojax_emission_engines`.
@@ -312,6 +333,7 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
             low_nm=low_nm,
             high_nm=high_nm,
             n_wavenumbers=n_wavenumbers,
+            resolving_power=resolving_power,
             n_layers=n_layers,
             pressure_top_bar=pressure_top_bar,
             surface_pressure_bar=surface_pressure_bar,
