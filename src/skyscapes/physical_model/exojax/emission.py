@@ -166,7 +166,10 @@ def build_exojax_emission_engines(
         molecules: Molecule names, keys of ``MOLECULE_RECIPES``.
         low_nm: Short-wavelength end of the range [nm].
         high_nm: Long-wavelength end of the range [nm].
-        n_wavenumbers: Points in the wavenumber grid, rounded up to even.
+        n_wavenumbers: Points in the wavenumber grid, rounded up to even. The
+            default is a sketch: over the default range it makes the flux of an
+            Earth at 6.3 um 46 percent too high. Take 300000 times
+            ``ln(high_nm / low_nm)`` for one band at a time.
         n_layers: Number of atmospheric layers.
         pressure_top_bar: Pressure at the top of the model [bar].
         surface_pressure_bar: Surface pressure, the bottom of the model [bar].

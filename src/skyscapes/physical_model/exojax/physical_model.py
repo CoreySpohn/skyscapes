@@ -529,7 +529,8 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
 
         Same arguments as :meth:`from_default_setup`. The returned model's
         ``contrast`` / ``contrast_cube`` are differentiable in ABUNDANCE (per-species
-        ``log_mmr``), surface albedo, and clouds, but **INERT IN TEMPERATURE** -- the
+        ``log_mmr``, which also widens the lines of the gas), surface albedo, and
+        clouds, but **INERT IN TEMPERATURE** -- the
         ``xsmatrix`` is precomputed at the atmosphere's temperatures, so changing
         ``tp_profile`` no longer changes the spectrum. To fit temperature, use
         :meth:`from_default_setup` (the full per-eval recompute) instead. Single

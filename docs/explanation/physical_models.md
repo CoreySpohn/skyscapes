@@ -478,9 +478,36 @@ A gas is the mixture of isotopologues found on Earth, molecules with other isoto
 HITRAN's line strengths hold their terrestrial shares already. The rare ones count for more than their share: in the band of oxygen at
 760 nm they have 0.5 percent of the strength, but an Earth would be 8 percent brighter at the bottom of the band without them,
 in a bin at a resolution of 140. The lines of $^{16}$O$_2$ are black there, and those of $^{16}$O$^{18}$O lie between them.
-Lines are broadened by air. Left out are the broadening by the gas itself, the shift of a line by pressure and the mixing
-of close lines. Against a sum over all lines with the first two in it, the light of a clear Earth on the default grid is off by at most
-0.4 percent in the band of oxygen at 760 nm and 1.3 percent in that of water at 940 nm, in bins at a resolution of 140.
+
+The lines are added up anew in every layer, each with the strength, the width and the place that it has at the temperature and
+the pressure there. A line is wide because molecules collide, and its width depends on what they collide with. HITRAN gives two
+widths, one in air and one in the pure gas, and the model takes each by its share: where 1 percent of the molecules are water,
+a line of water has 0.99 times the first and 0.01 times the second. For water the second is five times the first. So a wet
+atmosphere has wider lines, and a wide line takes away more light than a narrow one of the same strength. Without this, an
+Earth with 0.3 percent of water would be 1 percent too bright in the band at 940 nm, and one with 3 percent of water 14 percent.
+
+Left out are
+
+- **collisions with other gases than air.** Everything that is not the gas itself broadens its lines as air does. In an atmosphere
+  of carbon dioxide the lines of water are wider than that, and HITRAN lists no widths for this pair. If they are 1.5 to 2 times as
+  wide as in air, a planet with one bar of CO2 and 0.3 percent of water is 1.3 to 1.7 times too bright here in the band at
+  940 nm, and 5 to 9 percent in that at 820 nm. Do not read an amount of water off such a planet with this model.
+- the **continuum** of water and the mixing of close lines.
+
+The model was compared with a complete sum, a Voigt function for each line in each layer. These are the largest differences of the
+light sent back in the bands of water, averaged at a resolution of 140, in parts per thousand:
+
+| Atmosphere of 1 bar | 720 nm | 820 nm | 940 nm | 1130 nm | 1380 nm | 1870 nm |
+|---|---:|---:|---:|---:|---:|---:|
+| Earth, 0.3 percent of water | 0.6 | 0.5 | 0.9 | 1.0 | 1.0 | 0.9 |
+| The same with 3 percent | 0.8 | 1.1 | 0.9 | 0.8 | 0.6 | 0.6 |
+| CO2 with 0.3 percent of water, both broadened as said above | 0.4 | 0.4 | 0.8 | 1.2 | 1.9 | 0.6 |
+
+(Where less than 5 percent of the light is left, they are parts of those 5 percent.) In the band of oxygen at 760 nm the difference is 0.5, in
+those of CO2 at most 3, and at a resolution of 1000 all are at most 5. These are for one model from 700 to 2000 nm. A model of a narrow range
+leaves out lines more than 600 cm$^{-1}$ beyond its ends. Between the bands, where only the far wings of their lines absorb, it is
+brighter for that, by up to 5 parts per thousand for the Earth and 50 for the wet one at 1.6 microns. Neither is the truth
+there: so far from its center a line is no Lorentz curve any more, and what is there in its place is the continuum.
 
 ```python notest
 import jax.numpy as jnp
@@ -510,13 +537,14 @@ model = ExoJaxPhysicalModel.from_default_setup(
 **Use for**: research-grade physics; retrievals on real atmospheric
 composition; joint atmosphere + orbit fitting workflows.
 
-The first call downloads the line lists from HITRAN, 90 MB for water, and every build tabulates their
-opacity, which takes minutes on a fine grid (`PrecomputedPhysicalModel` below keeps
-the result).
+The first call downloads the line lists from HITRAN, 90 MB for water. The lines are summed each time that the
+spectrum is computed (`PrecomputedPhysicalModel` below keeps the result). A fit of the amounts of the gases at fixed
+temperatures is faster with `ExoJaxPhysicalModel.for_retrieval`, which sums them once, for three shares of each gas, and
+reads between them.
 
-The opacity grid must resolve molecular lines, so the model is fine-grained and slow
-to build; the [spectral grid notes](#exojax-spectral-grid-notes) at the end of this
-page give the resolving power to use and the options that set it.
+The grid must resolve molecular lines, so it has many points. The
+[spectral grid notes](#exojax-spectral-grid-notes) at the end of this
+page say how many, and which options set it.
 
 ### How the atmosphere is lit: `directions`
 
@@ -656,11 +684,32 @@ the requested output wavelengths then add interpolation cost.
 
 This section is for readers who build `ExoJaxPhysicalModel` objects themselves.
 
-The opacity grid must resolve molecular lines before the emergent spectrum is
-binned to an instrument resolution. A coarse grid misjudges the depths of
-line-resolved bands such as the O2 A-band and H2O, even when the final spectrum
-is binned to R=140. Use sampling resolving power $R_{\rm grid} \gtrsim 10^5$.
-This is distinct from the instrument resolving power.
+The grid must resolve molecular lines before the spectrum is binned to the resolution of an
+instrument. On a coarse grid bands of lines such as those of O2 and H2O come out too dark, even
+when the spectrum is binned to R=140. The sampling resolving power of the grid, $R_{\rm grid}$, is
+the wavelength over the step between two points, and has nothing to do with the
+instrument's.
+
+The default is `resolving_power=6e5`. The narrowest lines set it. High up in the atmosphere, where the pressure is low, a
+line is as wide as the thermal motion of its molecules makes it: $\sigma = 3.0\times10^{-7} \sqrt{T/M}$ of its wavenumber, for a
+temperature $T$ in kelvin and a molar mass $M$ in g/mol. A line that lies between two points of the grid is shared by both, which
+makes it wider. The model takes that off its thermal width again, as long as a step is at most 2.4 $\sigma$. For CO2 at 220 K that
+is $R_{\rm grid} = 6\times10^5$, for O2 $5\times10^5$ and for H2O $4\times10^5$.
+
+This is what a coarser grid does to the light of an Earth, as the largest difference from a complete sum over the lines in parts per
+thousand. The last column is for an instrument that resolves more:
+
+| $R_{\rm grid}$ | Water at 940 nm, R=140 | R=1000 | O2 at 760 nm, R=140 | R=1000 |
+|---|---:|---:|---:|---:|
+| 150000 | -16 | -22 | -14 | -61 |
+| 250000 | -3 | -6 | -5 | -23 |
+| 300000 | 0 | -3 | -3 | -14 |
+| 450000 | +1 | +2 | 0 | +3 |
+| **600000** | +1 | +2 | +1 | +2 |
+
+So the library warns below $R_{\rm grid}=3\times10^5$, where the light at R=140 is off by more than 3 parts per thousand. A thin
+atmosphere is harder, because no pressure widens its lines. For 6 mbar of CO2, as on Mars, the
+default is off by 2 parts per thousand at R=140 and by 5 at R=1000, and $3\times10^5$ by 30 and 60.
 
 ExoJAX models and their precomputed reflectivity caches declare their native
 wavelength grid through `spectral_breaks_nm()`, so a band integral places
@@ -668,13 +717,12 @@ quadrature nodes between every pair of grid points and resolves line cores.
 Using a few Gauss nodes across the O2 A-band instead of the native grid would change the
 band mean noticeably. Integration cost therefore scales with the grid size.
 
-The default is `resolving_power=1.5e5`. For the logarithmic wavenumber grid,
+For the logarithmic wavenumber grid,
 $R_{\rm grid} = N / \ln(\nu_{\max}/\nu_{\min})$, using the point-count convention.
-Thus `N = ceil(resolving_power * ln(nu_max / nu_min))`, rounded up to even
-because ExoJAX's premodit opacity algorithm requires an even point count. The logarithmic sampling
+Thus `N = ceil(resolving_power * ln(nu_max / nu_min))`, rounded up to even. The logarithmic sampling
 follows [Kawahara et al. (2022), ApJS 258, 31, Section 2.1.2](https://arxiv.org/abs/2105.14782);
 see also the [ExoJAX grid documentation](https://secondearths.sakura.ne.jp/exojax/exojax/exojax.utils.html#exojax.utils.grids.wavenumber_grid).
-Over 400-1000 nm the default uses about $1.4\times10^5$ points; a 2000-point grid
+Over 400-1000 nm the default uses about $5.5\times10^5$ points; a 2000-point grid
 would give only $R_{\rm grid} \simeq 2200$ (the same formula, $N / \ln(\nu_{\max}/\nu_{\min})$).
 
 The size of the effect depends on the line widths and spacing, so it is
@@ -761,16 +809,14 @@ plt.show()
 
 The ratio settles once the grid resolves the line cores, which for this synthetic
 comb happens near 26000. Real molecular bands have narrower and denser lines than the
-comb, and the rate of convergence depends on the band and the atmosphere, which is why
-the default is higher at 150000 and the library warns below 100000.
+comb, which is why the default is higher.
 
-Memory and opacity evaluation time grow with `n_layers * n_wavenumbers` per
-absorbing species; premodit also stores line-density tables. Prefer a narrow
-wavelength window, for example `low_nm=750, high_nm=780`,
-to retain line accuracy at lower cost. To choose speed explicitly, pass
+Memory and time grow with `n_layers * n_wavenumbers`, and the time also with the number of gases
+and their lines. On one core of a laptop, with `"column"`, water, CO2, CH4 and O2 from 930 to 960 nm take 5 seconds and
+0.8 GB with 100 layers, and the five default gases from 400 to 1000 nm take 22 seconds and 3.6 GB with 40. To choose speed explicitly, pass
 `n_wavenumbers=2000`; an explicit count overrides `resolving_power` and is
 rounded up to even. Line-list models emit a `UserWarning` below
-$R_{\rm grid}=10^5$, including when an explicit point count is supplied.
+$R_{\rm grid}=3\times10^5$, including when an explicit point count is supplied.
 PSG-only cross-section models do not emit this band-depth warning. Both
 `from_default_setup` and `from_default_setup_cached` accept these grid options;
 the cached factory includes resolving power in its cache key.
