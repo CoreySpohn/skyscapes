@@ -268,17 +268,17 @@ def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
 
 
 def test_default_grid_resolving_power():
-    """The default 400-1000 nm grid resolves lines at R_grid = 150000."""
+    """The default 400-1000 nm grid resolves lines at R_grid = 600000."""
     engines = build_exojax_engines(molecules=(), bulk_gas=None, n_layers=2)
     rt = engines["rt_engine"]
     # Fails if the two end pressures are used as centers, adding gas.
     np.testing.assert_allclose(np.sum(rt.dParr), 1.0 - 1e-5, rtol=1e-6)
     grid = engines["nu_grid"]
-    expected_n = int(np.ceil(1.5e5 * np.log(1000.0 / 400.0)))
+    expected_n = int(np.ceil(6e5 * np.log(1000.0 / 400.0)))
     expected_n += expected_n % 2
     assert engines["n_nu"] == expected_n
     assert len(grid) % 2 == 0
-    assert exojax_pm.grid_resolving_power(grid) == pytest.approx(1.5e5, rel=0.01)
+    assert exojax_pm.grid_resolving_power(grid) == pytest.approx(6e5, rel=0.01)
 
 
 @pytest.mark.parametrize("resolving_power", [None, 3.0e5, -1.0])
@@ -307,7 +307,7 @@ def test_grid_requires_positive_finite_resolving_power(resolving_power):
         pytest.param(("O2",), 2000.0, None, True),
         pytest.param(("O3", "O2"), 2000.0, None, True),
         (("O3", "SO2"), 2000.0, None, False),
-        pytest.param(("O2",), 1.0e5, None, False),
+        pytest.param(("O2",), 1.5e5, None, True),
         pytest.param(("O2",), 3.0e5, None, False),
         pytest.param(("O2",), 3.0e5, 2001, True),
     ],

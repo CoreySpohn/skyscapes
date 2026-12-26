@@ -229,13 +229,13 @@ def test_cached_setup_roundtrip_using_fake_engines(tmp_path, monkeypatch):
 
     # Second call: cache hit, loads same file.
     cached_b = ExoJaxPhysicalModel.from_default_setup_cached(**kwargs)
-    assert built_resolutions == [1.5e5], "a cache hit must reuse the default grid"
+    assert built_resolutions == [6.0e5], "a cache hit must reuse the default grid"
     assert isinstance(cached_b, PrecomputedPhysicalModel)
     files_after = list(tmp_path.glob("*.npz"))
     assert len(files_after) == 1, "cache hit should not write a new file"
 
     ExoJaxPhysicalModel.from_default_setup_cached(**kwargs, resolving_power=3.0e5)
-    assert built_resolutions == [1.5e5, 3.0e5]
+    assert built_resolutions == [6.0e5, 3.0e5]
     assert len(list(tmp_path.glob("*.npz"))) == 2, "resolution must enter the cache key"
     for other in ("other", "other", "third"):
         ExoJaxPhysicalModel.from_default_setup_cached(**kwargs, databases_dir=other)

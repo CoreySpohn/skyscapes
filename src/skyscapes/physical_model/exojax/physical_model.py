@@ -85,6 +85,12 @@ from .components.species import (
 # Default molecule set. Replace via ``molecules=...``.
 DEFAULT_MOLECULES: tuple[str, ...] = ("H2O", "CO2", "CH4", "O2", "O3")
 
+# Sampling resolving power at which the step of the grid is 2.4 Doppler widths (standard
+# deviations) of CO2 at 220 K. A line shared by two points then keeps its width.
+DEFAULT_RESOLVING_POWER = 6.0e5
+# Below this the light at a resolution of 140 is off by more than 3 parts per thousand.
+_COARSE_RESOLVING_POWER = 3.0e5
+
 
 def grid_resolving_power(nu_grid: Array) -> float:
     """Sampling resolving power of an ascending logarithmic wavenumber grid.
@@ -158,7 +164,7 @@ def build_exojax_engines(
     low_nm: float = 400.0,
     high_nm: float = 1000.0,
     n_wavenumbers: int | None = None,
-    resolving_power: float | None = 1.5e5,
+    resolving_power: float | None = DEFAULT_RESOLVING_POWER,
     n_layers: int = 100,
     pressure_top_bar: float = 1.0e-5,
     pressure_btm_bar: float = 1.0e0,
@@ -187,11 +193,12 @@ def build_exojax_engines(
         high_nm: Long-wavelength end of the spectral range [nm].
         n_wavenumbers: Explicit grid point count, overriding
             ``resolving_power``. Rounded up to even.
-        resolving_power: Grid sampling resolving power, default 150000.
+        resolving_power: Grid sampling resolving power, default 600000.
             When ``n_wavenumbers`` is None, use
             ``ceil(resolving_power * ln(nu_max / nu_min))``, rounded up
-            to even. See :func:`grid_resolving_power`. Coarse line-list
-            grids (R_grid < 100000) warn about biased band depths.
+            to even. See :func:`grid_resolving_power`. Bands of lines come
+            out too dark on a coarse grid, by 2 percent at 150000 for water at
+            940 nm, so line-list grids below 300000 warn.
         n_layers: Number of layers in the plane-parallel RT solver.
         pressure_top_bar: Pressure at the top of the model [bar].
         pressure_btm_bar: Pressure at the bottom of the model [bar].
@@ -238,12 +245,13 @@ def build_exojax_engines(
         )
         nu_grid = _wavenumbers(low_nm, high_nm, n_wavenumbers)
     R_grid = grid_resolving_power(nu_grid)
-    if R_grid < 1.0e5 and uses_line_lists:
+    if R_grid < _COARSE_RESOLVING_POWER and uses_line_lists:
         warnings.warn(
             f"R_grid={R_grid:.0f}: line-resolved band depths are biased deep "
-            "at coarse grids (R_grid < 100000). See Spectral grid resolution: "
+            f"at coarse grids (R_grid < {_COARSE_RESOLVING_POWER:.0f}), by 2 percent "
+            "at 150000 for water at 940 nm. See ExoJAX spectral grid notes: "
             "https://skyscapes.readthedocs.io/en/latest/explanation/"
-            "physical_models.html#spectral-grid-resolution",
+            "physical_models.html#exojax-spectral-grid-notes",
             UserWarning,
             stacklevel=2,
         )
@@ -440,7 +448,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         low_nm: float = 400.0,
         high_nm: float = 1000.0,
         n_wavenumbers: int | None = None,
-        resolving_power: float | None = 1.5e5,
+        resolving_power: float | None = DEFAULT_RESOLVING_POWER,
         n_layers: int = 100,
         pressure_top_bar: float = 1.0e-5,
         pressure_btm_bar: float = 1.0e0,
