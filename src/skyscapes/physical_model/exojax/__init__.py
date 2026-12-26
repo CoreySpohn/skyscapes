@@ -47,6 +47,7 @@ from .emission import (
     ExoJaxEmissionModel,
     build_exojax_emission_engines,
 )
+from .line_list import LineListOpacity
 from .physical_model import (
     DEFAULT_MOLECULES,
     ExoJaxPhysicalModel,
@@ -89,6 +90,7 @@ __all__ = [
     "FlatSurface",
     "Gas",
     "GrayCloud",
+    "LineListOpacity",
     "MieCloud",
     "MolecularSpecies",
     "MoleculeRecipe",

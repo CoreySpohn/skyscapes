@@ -97,6 +97,7 @@ class AbstractAbsorption(eqx.Module, strict=True):
     def compute(
         self,
         species: tuple[MolecularSpecies, ...],
+        shares: tuple[Array, ...],
         Tarr: Array,
         pressure: Array,
         gravity: Array,
@@ -111,6 +112,8 @@ class AbstractAbsorption(eqx.Module, strict=True):
         Args:
             species: Species of one planet, each with its opacity engine and
                 mass-mixing-ratio profile.
+            shares: Part of the molecules in every layer that each species makes
+                up, arrays of shape ``(n_layers,)``.
             Tarr: Layer temperatures [K], shape ``(n_layers,)``.
             pressure: Layer pressures [bar], shape ``(n_layers,)``.
             gravity: Surface gravity [cm/s^2], scalar.

@@ -14,6 +14,7 @@ import sys
 import warnings
 from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import equinox as eqx
@@ -54,6 +55,7 @@ from skyscapes.physical_model.exojax.components import (
     RayleighScattering,
     WavelengthDependentSurface,
 )
+from skyscapes.physical_model.exojax.components.species import volume_shares
 from skyscapes.physical_model.exojax.physical_model import _precompute_absorption_model
 
 # ---------------------------------------------------------------------------
@@ -95,14 +97,14 @@ class _FakeRT:
 
 
 class _FakeOpa:
-    """Mimics exojax.opacity.OpaPremodit's xsmatrix method."""
+    """Mimics the xsmatrix method of an opacity engine."""
 
     def __init__(self, nu_grid, n_layers, peak_xs: float = 1e-22):
         self.nu_grid = nu_grid
         self.n_layers = n_layers
         self.peak_xs = peak_xs
 
-    def xsmatrix(self, Tarr, pressure):
+    def xsmatrix(self, Tarr, pressure, share):
         # Returns (n_layers, n_nu) cross-section matrix. We just emit
         # a flat baseline so the adapter math is exercised; the
         # absolute value doesn't matter for shape tests.
@@ -197,8 +199,6 @@ def test_line_opacity_rejects_a_narrow_grid(tmp_path):
         species_pm.build_species_prebuilt(
             name="O2",
             nu_grid=np.array([13000.0, 13100.0], dtype=np.float32),
-            nu_min=13000.0,
-            nu_max=13100.0,
             databases_dir=str(tmp_path),
             crit=0.0,
         )
@@ -207,9 +207,12 @@ def test_line_opacity_rejects_a_narrow_grid(tmp_path):
 
 @pytest.mark.parametrize("failure", [None, "no-lines", "activation", "opacity"])
 def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
-    """The lazy reader closes on success, empty selections, and build failures."""
+    """The lazy reader closes on success, empty selections, and build failures.
+
+    Fails too if one isotopologue only is asked for.
+    """
     events = []
-    opacity = object()
+    opacity = SimpleNamespace(molmass=32.0)
 
     class Frame:
         def close(self):
@@ -217,11 +220,10 @@ def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
 
     class Database:
         engine = "vaex"
-        molmass = 32.0
-        isoid, line_strength_ref_original = np.array([1, 2]), np.array([1.0, 0.1])
 
-        def __init__(self, *args, activation, **kwargs):
+        def __init__(self, *args, activation, isotope, **kwargs):
             assert activation is False
+            assert isotope is None
             self.df = Frame()
 
         def activate(self, frame):
@@ -232,23 +234,20 @@ def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
             if failure == "activation":
                 raise RuntimeError("activation failed")
 
-    def build_opacity(*, mdb, **kwargs):
+    def build_opacity(mdb, nu_grid):
         assert events == ["extract", "close"]
-        assert mdb.isotope == 1
         assert not hasattr(mdb, "df")
         if failure == "opacity":
             raise RuntimeError("opacity failed")
         return opacity
 
     monkeypatch.setattr(species_pm, "MdbHitran", Database)
-    monkeypatch.setattr(species_pm, "OpaPremodit", build_opacity)
+    monkeypatch.setattr(species_pm, "LineListOpacity", build_opacity)
 
     def build():
         return species_pm.build_species_prebuilt(
             name="O2",
             nu_grid=jnp.array([13000.0, 13100.0]),
-            nu_min=13000.0,
-            nu_max=13100.0,
             databases_dir=".",
             crit=0.0,
             rayleigh=False,
@@ -496,18 +495,15 @@ def test_precomputed_absorption_matches_stock():
     gravity = m._gravity(0)
     Tarr = m.atmosphere.tp_profile.compute_Tarr(m.rt_engine, 0)
     species_one = m._gases_at(0)
-    xsm = tuple(
-        s.opa.xsmatrix(Tarr, pressure) for s in species_one if s.opa is not None
-    )
-    pre = PrecomputedAbsorption(xsmatrix_per_species=xsm)
-    a = Absorption().compute(species_one, Tarr, pressure, gravity, m.rt_engine)
-    b = pre.compute(species_one, Tarr, pressure, gravity, m.rt_engine)
+    shares = volume_shares(species_one, pressure, "N2")
+    state = (species_one, shares, Tarr, pressure, gravity, m.rt_engine)
+    pre = PrecomputedAbsorption.at_state(species_one, Tarr, pressure)
+    a = Absorption().compute(*state)
+    b = pre.compute(*state)
     assert jnp.allclose(a.dtau_total, b.dtau_total, atol=0)
     # A gas without its table would be left out.
     with pytest.raises(ValueError, match="shorter"):
-        PrecomputedAbsorption(xsm[:-1]).compute(
-            species_one, Tarr, pressure, gravity, m.rt_engine
-        )
+        PrecomputedAbsorption(pre.xsmatrix_per_species[:-1]).compute(*state)
 
 
 def test_precompute_swaps_absorption():
@@ -535,9 +531,11 @@ class _FakeOpaAbsorbing(_FakeOpa):
         super().__init__(nu_grid, n_layers, peak_xs=50.0)
         self.t_sensitive = t_sensitive
 
-    def xsmatrix(self, Tarr, pressure):
+    def xsmatrix(self, Tarr, pressure, share):
+        # As in the wing of a line, which is five times as strong in the pure gas.
         scale = jnp.mean(Tarr) / 288.0 if self.t_sensitive else 1.0
-        return self.peak_xs * scale * jnp.ones((self.n_layers, len(self.nu_grid)))
+        wing = self.peak_xs * scale * (1.0 + 4.0 * share)
+        return wing[:, None] * jnp.ones((self.n_layers, len(self.nu_grid)))
 
 
 def _absorbing_model(t_sensitive: bool = False):
@@ -981,11 +979,9 @@ def test_directions_is_a_number_or_column(directions):
 
 
 class _Lines:
-    """Stands in for ``MdbHitran``: no line list, a molar mass."""
+    """Stands in for ``MdbHitran``: no line list."""
 
     engine = "vaex"
-    molmass = 18.0
-    isoid, line_strength_ref_original = np.array([1]), np.array([1.0])
 
     def __init__(self, *args, **kwargs):
         self.df = type("Frame", (), {"close": lambda self: None})()
@@ -994,13 +990,15 @@ class _Lines:
         """Nothing to extract."""
 
 
-class _Premodit:
-    """Stands in for ``OpaPremodit``: a flat cross-section that grows with T."""
+class _FlatOpacity:
+    """Stands in for ``LineListOpacity``: a flat cross-section that grows with T."""
 
-    def __init__(self, *, mdb, nu_grid, auto_trange):
+    molmass = 18.0
+
+    def __init__(self, lines, nu_grid):
         self.n_nu = len(nu_grid)
 
-    def xsmatrix(self, Tarr, pressure):
+    def xsmatrix(self, Tarr, pressure, share):
         return 1.0e-24 * (Tarr / 300.0)[:, None] * jnp.ones(self.n_nu)
 
 
@@ -1024,7 +1022,7 @@ from hwoutils.files import load, save
 import skyscapes.physical_model.exojax.components.species as species_pm
 import test_physical_model_exojax as t
 
-species_pm.MdbHitran, species_pm.OpaPremodit = t._Lines, t._Premodit
+species_pm.MdbHitran, species_pm.LineListOpacity = t._Lines, t._FlatOpacity
 models = load(sys.argv[2])
 spectra = t._spectra(models)
 save(sys.argv[3], (models, spectra))
@@ -1035,7 +1033,7 @@ save(sys.argv[3], (models, spectra))
 def test_a_file_holds_the_exojax_models(tmp_path, monkeypatch):
     """Both models come back in another process and make the same spectra."""
     monkeypatch.setattr(species_pm, "MdbHitran", _Lines)
-    monkeypatch.setattr(species_pm, "OpaPremodit", _Premodit)
+    monkeypatch.setattr(species_pm, "LineListOpacity", _FlatOpacity)
     # The O3 table is in the cache already, so nothing is fetched.
     (tmp_path / "psg_o3_xs.txt").write_text(
         "#TEMP: 200 300\n0.55 1e-22 2e-22\n0.75 3e-22 4e-22\n"

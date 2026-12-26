@@ -34,6 +34,7 @@ from skyscapes.physical_model.exojax import (
     vmr_dict_to_earth_profile_dict,
     vmr_dict_to_mmr_dict,
 )
+from skyscapes.physical_model.exojax.components.species import volume_shares
 
 # A grid of this size tests the plumbing, not spectral convergence.
 pytestmark = pytest.mark.filterwarnings(
@@ -45,13 +46,13 @@ N_LAYERS = 30
 
 
 class _WarmOpa:
-    """A cross section [cm^2] that grows with the square of the temperature."""
+    """A cross section [cm^2] that grows with temperature and the share of the gas."""
 
     def __init__(self, n_nu, strength):
         self.shape = jnp.linspace(0.2, 1.0, n_nu) * strength
 
-    def xsmatrix(self, Tarr, pressure):
-        return (Tarr / 300.0)[:, None] ** 2 * self.shape
+    def xsmatrix(self, Tarr, pressure, share):
+        return ((Tarr / 300.0) ** 2 * (1.0 + 4.0 * share))[:, None] * self.shape
 
 
 @pytest.fixture(scope="module")
@@ -176,10 +177,12 @@ def test_one_leaf_of_the_record_moves_both_spectra(engines):
 def _depth(model):
     """Optical depth of the gas in each layer, top first."""
     engine = model.rt_engine
+    gases, pressure = model._gases_at(0), jnp.asarray(engine.pressure)
     gas = model.absorption.compute(
-        model._gases_at(0),
+        gases,
+        volume_shares(gases, pressure, "N2"),
         model.layer_temperature(),
-        jnp.asarray(engine.pressure),
+        pressure,
         model._gravity(0),
         engine,
     )

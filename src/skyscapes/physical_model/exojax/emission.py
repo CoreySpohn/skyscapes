@@ -72,7 +72,12 @@ from .atmosphere import AbstractExoJaxModel, Atmosphere, _opacities
 from .cia import TabulatedCIA, cia_path, load_cia
 from .components import Absorption, MolecularSpecies
 from .components.base import of_planet
-from .components.species import _prepare_species, _wavenumbers, _WhenNeeded
+from .components.species import (
+    _prepare_species,
+    _wavenumbers,
+    _WhenNeeded,
+    volume_shares,
+)
 
 # Optical depth of the opaque ground layer; exp(-tau / mu) underflows to
 # exactly zero for every quadrature angle.
@@ -141,7 +146,6 @@ def build_exojax_emission_engines(
     n_layers: int = 100,
     pressure_top_bar: float = 1.0e-4,
     surface_pressure_bar: float = 1.0,
-    temperature_range_K: tuple[float, float] = (150.0, 350.0),
     databases_dir: str | None = None,
     crit: float = 0.0,
     cia_pairs: tuple[str, ...] = (),
@@ -162,15 +166,10 @@ def build_exojax_emission_engines(
         molecules: Molecule names, keys of ``MOLECULE_RECIPES``.
         low_nm: Short-wavelength end of the range [nm].
         high_nm: Long-wavelength end of the range [nm].
-        n_wavenumbers: Points in the wavenumber grid, rounded up to even
-            as required by ExoJAX premodit.
+        n_wavenumbers: Points in the wavenumber grid, rounded up to even.
         n_layers: Number of atmospheric layers.
         pressure_top_bar: Pressure at the top of the model [bar].
         surface_pressure_bar: Surface pressure, the bottom of the model [bar].
-        temperature_range_K: Range over which line opacities are tabulated;
-            must bracket the T-P profile. With 150 to 350 K, lines of H2O and O3 near
-            9.5 um are within 1 percent inside of it, and up to 17 percent too strong
-            at 100 K and 7 percent at 600 K.
         databases_dir: HITRAN line-list cache (never downloaded here unless
             the cache is empty).
         crit: Line-strength cutoff passed to ``MdbHitran``.
@@ -186,7 +185,7 @@ def build_exojax_emission_engines(
         and ``cia_prebuilt`` (tuple of tabulated continua).
     """
     if molecules:
-        require_float64("ExoJAX PreMODIT line opacity")
+        require_float64("ExoJAX line opacity")
     if len(set(cia_pairs)) != len(cia_pairs):
         raise ValueError("cia_pairs must not contain duplicates")
     # Fail before building line engines, which may otherwise fetch line lists.
@@ -211,12 +210,9 @@ def build_exojax_emission_engines(
     species_prebuilt = _prepare_species(
         molecules,
         nu_grid=nu_grid,
-        nu_min=float(nu_grid[0]),
-        nu_max=float(nu_grid[-1]),
         databases_dir=databases_dir,
         crit=crit,
         use_line_lists=True,
-        temperature_range_K=temperature_range_K,
         rayleigh=False,
     )
     return {
@@ -233,7 +229,8 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
     """Thermal-emission planet model over ExoJAX's ``ArtEmisPure``.
 
     It reads an :class:`Atmosphere`: gravity, gases, temperatures and ground.
-    Clouds and the bulk gas do not enter. The emissivity of the ground is one minus
+    Clouds do not enter, and the bulk gas only by its share of the molecules, on which
+    the width of a line depends. The emissivity of the ground is one minus
     its albedo. The spectrum is the disk-integrated flux of a uniformly emitting
     planet; see the module docstring for the omissions.
 
@@ -283,7 +280,6 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
         n_layers: int = 100,
         pressure_top_bar: float = 1.0e-4,
         surface_pressure_bar: float = 1.0,
-        temperature_range_K: tuple[float, float] = (150.0, 350.0),
         databases_dir: str | None = None,
         crit: float = 0.0,
         cia_pairs: tuple[str, ...] = (),
@@ -299,7 +295,6 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
             n_layers: See :func:`build_exojax_emission_engines`.
             pressure_top_bar: See :func:`build_exojax_emission_engines`.
             surface_pressure_bar: See :func:`build_exojax_emission_engines`.
-            temperature_range_K: See :func:`build_exojax_emission_engines`.
             databases_dir: See :func:`build_exojax_emission_engines`.
             crit: See :func:`build_exojax_emission_engines`.
             cia_pairs: See :func:`build_exojax_emission_engines`.
@@ -316,7 +311,6 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
             n_layers=n_layers,
             pressure_top_bar=pressure_top_bar,
             surface_pressure_bar=surface_pressure_bar,
-            temperature_range_K=temperature_range_K,
             databases_dir=databases_dir,
             crit=crit,
             cia_pairs=cia_pairs,
@@ -415,8 +409,10 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
             ground_K = of_planet(air.surface_temperature_K, k)
         dtype = _working_dtype(temperature, gravity, ground_K, albedo)
         pressure = jnp.asarray(np.asarray(self.rt_engine.pressure), dtype=dtype)
+        gases = self._gases_at(k)
         dtau = self.absorption.compute(
-            self._gases_at(k),
+            gases,
+            volume_shares(gases, pressure, air.bulk),
             temperature,
             pressure,
             gravity,

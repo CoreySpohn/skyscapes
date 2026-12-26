@@ -75,7 +75,12 @@ from .components import (
     build_bulk_prebuilt,
 )
 from .components.base import of_planet
-from .components.species import _prepare_species, _wavenumbers, _WhenNeeded
+from .components.species import (
+    _prepare_species,
+    _wavenumbers,
+    _WhenNeeded,
+    volume_shares,
+)
 
 # Default molecule set. Replace via ``molecules=...``.
 DEFAULT_MOLECULES: tuple[str, ...] = ("H2O", "CO2", "CH4", "O2", "O3")
@@ -84,8 +89,8 @@ DEFAULT_MOLECULES: tuple[str, ...] = ("H2O", "CO2", "CH4", "O2", "O3")
 def grid_resolving_power(nu_grid: Array) -> float:
     """Sampling resolving power of an ascending logarithmic wavenumber grid.
 
-    Returns ``N / ln(nu_max / nu_min)`` for the ESLOG grid used by
-    premodit (Kawahara et al. 2022, ApJS 258, 31, Sec. 2.1.2). This uses
+    Returns ``N / ln(nu_max / nu_min)`` for the ESLOG grid of the line
+    opacity (Kawahara et al. 2022, ApJS 258, 31, Sec. 2.1.2). This uses
     the point-count convention; the interval-count value is smaller by
     a relative fraction 1/N.
     Intended for setup diagnostics, outside JIT.
@@ -181,7 +186,7 @@ def build_exojax_engines(
         low_nm: Short-wavelength end of the spectral range [nm].
         high_nm: Long-wavelength end of the spectral range [nm].
         n_wavenumbers: Explicit grid point count, overriding
-            ``resolving_power``. Rounded up to even for ExoJAX premodit.
+            ``resolving_power``. Rounded up to even.
         resolving_power: Grid sampling resolving power, default 150000.
             When ``n_wavenumbers`` is None, use
             ``ceil(resolving_power * ln(nu_max / nu_min))``, rounded up
@@ -206,7 +211,7 @@ def build_exojax_engines(
         for name in molecules
     )
     if uses_line_lists:
-        require_float64("ExoJAX PreMODIT line opacity")
+        require_float64("ExoJAX line opacity")
     if databases_dir is None:
         databases_dir = str(Path.home() / ".cache" / "skyscapes" / "exojax")
     Path(databases_dir).mkdir(parents=True, exist_ok=True)
@@ -256,8 +261,6 @@ def build_exojax_engines(
     species_prebuilt = _prepare_species(
         molecules,
         nu_grid=nu_grid,
-        nu_min=float(nu_grid[0]),
-        nu_max=float(nu_grid[-1]),
         databases_dir=databases_dir,
         crit=crit,
     )
@@ -298,7 +301,7 @@ def _assemble_bulk(
 
 # Raise it when a setting of from_default_setup changes its meaning, so that no older
 # file is read again.
-_CACHE_KEY_VERSION = 7
+_CACHE_KEY_VERSION = 8
 
 
 def _cache_key(**settings: Any) -> str:
@@ -310,7 +313,7 @@ def _cache_key(**settings: Any) -> str:
 def _precompute_absorption_model(model: ExoJaxPhysicalModel) -> ExoJaxPhysicalModel:
     """Swap a model's Absorption for a PrecomputedAbsorption (fixed-TP opacity).
 
-    Computes each absorbing species' ``xsmatrix`` once at the model's fixed
+    Computes each absorbing species' ``xsmatrix`` at the model's fixed
     temperature-pressure structure and replaces the ``Absorption`` component with a
     ``PrecomputedAbsorption``. Single planet only (``K == 1``): the precomputed
     cross-sections are planet-specific.
@@ -321,14 +324,12 @@ def _precompute_absorption_model(model: ExoJaxPhysicalModel) -> ExoJaxPhysicalMo
             f"for_retrieval supports a single planet (K=1); got K={air.planets}. "
             "Multi-planet precompute is not yet implemented."
         )
-    pressure = model.rt_engine.pressure
-    Tarr = air.tp_profile.compute_Tarr(model.rt_engine, 0)
-    xsm = tuple(
-        s.opa.xsmatrix(Tarr, pressure) for s in model.opacities if s.opa is not None
+    kept = PrecomputedAbsorption.at_state(
+        model.opacities,
+        air.tp_profile.compute_Tarr(model.rt_engine, 0),
+        model.rt_engine.pressure,
     )
-    return eqx.tree_at(
-        lambda m: m.absorption, model, PrecomputedAbsorption(xsmatrix_per_species=xsm)
-    )
+    return eqx.tree_at(lambda m: m.absorption, model, kept)
 
 
 def _first_moment(part):
@@ -607,7 +608,10 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         Tarr = air.tp_profile.compute_Tarr(self.rt_engine, k)
         gases = self._gases_at(k)
 
-        abs_c = self.absorption.compute(gases, Tarr, pressure, gravity, self.rt_engine)
+        shares = volume_shares(gases, pressure, air.bulk)
+        abs_c = self.absorption.compute(
+            gases, shares, Tarr, pressure, gravity, self.rt_engine
+        )
         scat_c = self.scattering.compute(
             gases, self.bulk, gravity, self.rt_engine, n_layers, self.n_nu
         )

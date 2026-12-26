@@ -10,6 +10,7 @@ its own.
 from __future__ import annotations
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
@@ -59,6 +60,7 @@ class Absorption(AbstractAbsorption):
     def compute(
         self,
         species: tuple[MolecularSpecies, ...],
+        shares: tuple[Array, ...],
         Tarr: Array,
         pressure: Array,
         gravity: Array,
@@ -69,6 +71,8 @@ class Absorption(AbstractAbsorption):
         Args:
             species: Species of one planet; those with ``opa is None`` are
                 skipped.
+            shares: Part of the molecules in every layer that each species makes up,
+                arrays of shape ``(n_layers,)``. Lines are wider in a gas of their own.
             Tarr: Layer temperatures [K], shape ``(n_layers,)``.
             pressure: Layer pressures [bar], shape ``(n_layers,)``.
             gravity: Surface gravity [cm/s^2], scalar.
@@ -81,9 +85,16 @@ class Absorption(AbstractAbsorption):
             scattering fields are zero.
         """
         pairs = (
-            (s, s.opa.xsmatrix(Tarr, pressure)) for s in species if s.opa is not None
+            (s, s.opa.xsmatrix(Tarr, pressure, share))
+            for s, share in zip(species, shares, strict=True)
+            if s.opa is not None
         )
         return _absorption(pairs, Tarr, pressure, gravity, rt_engine)
+
+
+# Shares of a gas at which a fit keeps its cross-sections. Between them they are read on
+# a straight line, so strength and strength times width are right at every share.
+KEPT_SHARES = (0.0, 0.1, 1.0)
 
 
 def _leaf_tuple(matrices):
@@ -91,31 +102,73 @@ def _leaf_tuple(matrices):
     return tuple(as_float_leaf(m) for m in matrices)
 
 
+def _read_share(kept: Array, share: Array) -> Array:
+    """Cross-section in every layer from those kept at :data:`KEPT_SHARES`."""
+    # The weight of each kept matrix falls to zero at the shares beside its own.
+    weights = jax.vmap(lambda w: jnp.interp(share, jnp.asarray(KEPT_SHARES), w))(
+        jnp.eye(len(KEPT_SHARES))
+    )
+    return jnp.einsum("sl,sln->ln", weights, kept)
+
+
 class PrecomputedAbsorption(AbstractAbsorption):
     """Absorption with per-species ``xsmatrix`` precomputed at a fixed TP.
 
     Drop-in for :class:`Absorption` for retrievals: holds each absorbing species'
-    cross-section matrix (computed once via ``opa.xsmatrix`` at the fixed
-    temperature-pressure structure) and applies only the live mmr scaling. The
+    cross-section matrices (computed once via ``opa.xsmatrix`` at the fixed
+    temperature-pressure structure) and reads them at the live mixing ratio. The
     spectrum is therefore differentiable in abundance but INERT IN TEMPERATURE --
     the stored ``xsmatrix`` bakes ``Tarr``, so ``tp_profile`` leaves no longer
     change the output. To fit temperature, use the full recompute path
     (``from_default_setup``) instead. Build via
     ``ExoJaxPhysicalModel.for_retrieval``.
 
+    The lines of a gas are wider the more of it there is, so three matrices are kept, at
+    :data:`KEPT_SHARES` of the molecules, and read on straight lines between them. In
+    bands of water that is within 3 parts per thousand of the light up to a share of
+    0.1, and within 27 at 0.3.
+
     ``xsmatrix_per_species`` corresponds, in order, to the species with
     ``opa is not None`` (the same ones :class:`Absorption` would sum over).
 
     Attributes:
-        xsmatrix_per_species: Cross-section matrices [cm^2/molecule], one per
-            absorbing species, each of shape ``(n_layers, n_nu)``.
+        xsmatrix_per_species: Cross-section matrices [cm^2/molecule], one array per
+            absorbing species, each of shape ``(len(KEPT_SHARES), n_layers, n_nu)``.
     """
 
     xsmatrix_per_species: tuple[Array, ...] = eqx.field(converter=_leaf_tuple)
 
+    @classmethod
+    def at_state(
+        cls, species: tuple[MolecularSpecies, ...], Tarr: Array, pressure: Array
+    ) -> PrecomputedAbsorption:
+        """Compute what is kept, for one planet's temperatures.
+
+        Args:
+            species: Species whose ``opa`` is read; those with None are skipped.
+            Tarr: Layer temperatures [K], shape ``(n_layers,)``.
+            pressure: Layer pressures [bar], shape ``(n_layers,)``.
+
+        Returns:
+            The component.
+        """
+        return cls(
+            tuple(
+                jnp.stack(
+                    [
+                        s.opa.xsmatrix(Tarr, pressure, jnp.full_like(Tarr, share))
+                        for share in KEPT_SHARES
+                    ]
+                )
+                for s in species
+                if s.opa is not None
+            )
+        )
+
     def compute(
         self,
         species: tuple[MolecularSpecies, ...],
+        shares: tuple[Array, ...],
         Tarr: Array,
         pressure: Array,
         gravity: Array,
@@ -126,6 +179,8 @@ class PrecomputedAbsorption(AbstractAbsorption):
         Args:
             species: Species of one planet; only those with ``opa`` set are
                 used, matched in order to ``xsmatrix_per_species``.
+            shares: Part of the molecules in every layer that each species makes up,
+                arrays of shape ``(n_layers,)``.
             Tarr: Layer temperatures [K]; unused, the stored cross-sections
                 fix the temperature.
             pressure: Layer pressures [bar], shape ``(n_layers,)``.
@@ -138,6 +193,15 @@ class PrecomputedAbsorption(AbstractAbsorption):
             absorption optical depth, shape ``(n_layers, n_nu)``; the
             scattering fields are zero.
         """
-        absorbing = (s for s in species if s.opa is not None)
-        pairs = zip(absorbing, self.xsmatrix_per_species, strict=True)
+        absorbing = [
+            pair
+            for pair in zip(species, shares, strict=True)
+            if pair[0].opa is not None
+        ]
+        pairs = (
+            (s, _read_share(kept, share))
+            for (s, share), kept in zip(
+                absorbing, self.xsmatrix_per_species, strict=True
+            )
+        )
         return _absorption(pairs, Tarr, pressure, gravity, rt_engine)
