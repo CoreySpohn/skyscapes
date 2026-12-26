@@ -610,8 +610,9 @@ class Scene(eqx.Module):
             star: Host star.
             planets: One ``Planet`` or a sequence of them, in scene order.
             star_mass_Msun: Stellar mass [solar masses].
-            planet_mass_Msun: Planet masses [solar masses], at most 0.5; a scalar or
-                shape ``(K_total,)`` in scene order.
+            planet_mass_Msun: Scalar or scene-order planet masses [solar masses],
+                shape ``(K_total,)``. Active masses must be at most 0.5. The
+                constructor checks this limit only when the masses are concrete.
             dist_pc: Distance to the system [pc].
             a_AU: Semi-major axes [AU]; a scalar or shape ``(K_total,)``.
             e: Eccentricities, dimensionless; a scalar or shape ``(K_total,)``.
@@ -753,7 +754,9 @@ class Scene(eqx.Module):
             planets: One Planet or a sequence in scene order.
             star_mass_Msun: Stellar mass [solar masses].
             planet_mass_Msun: Scalar or scene-order planet masses [solar masses].
-                Unknown or nonpositive masses contribute zero.
+                Unknown or nonpositive masses contribute zero. Active masses must
+                be at most 0.5. The constructor checks this limit only when the
+                masses are concrete.
             dist_pc: Distance to the system [pc].
             position_AU: Positions [AU] in any common origin, shape (1 + K, 3).
                 Concrete snapshots are centered on the host before narrowing.
