@@ -732,14 +732,12 @@ def test_vertical_laws_integrate_to_one_and_bound_conservatively(law):
 
     convex = _VERTICAL_LAWS[law](1.5)
     for low, high in ((0.4, 1.0), (1.0, 3.0), (0.0, 2.0)):
-        bound = convex.height_bounds(
-            jnp.asarray(low), jnp.asarray(high), TAIL_TOLERANCE
-        )
+        bound = convex.height_bound(jnp.asarray(high), TAIL_TOLERANCE)
         radii = jnp.linspace(max(low, 1e-3), high, 201)
         ratio = convex(bound, radii) / convex(jnp.zeros_like(radii), radii)
         assert float(jnp.max(ratio)) <= TAIL_TOLERANCE * (1 + float(ulps(16, 1.0)))
         middle = jnp.asarray(0.5 * (low + high))
-        short = convex.height_bounds(middle, middle, TAIL_TOLERANCE)
+        short = convex.height_bound(middle, TAIL_TOLERANCE)
         at_end = convex(short, jnp.asarray(high)) / convex(0.0, jnp.asarray(high))
         assert float(at_end) > TAIL_TOLERANCE
     # Whole numbers for the radius read the same heights as fractions.

@@ -32,8 +32,8 @@ def test_disk_image_mirrors_stored_columns(inc, pa):
         phase = (1.0 - 0.6**2) / (1.0 + 0.6**2 - 1.2 * cos_phi) ** 1.5
         return density * phase / sample.distance_AU**2
 
-    def height_bounds(r_lo, r_hi, tail_tolerance):
-        return np.sqrt(-np.log(tail_tolerance)) * 0.2 * jnp.ones_like(r_hi)
+    def height_bound(r, tail_tolerance):
+        return np.sqrt(-np.log(tail_tolerance)) * 0.2 * jnp.ones_like(r)
 
     image = los_integrate_scattered(
         integrand,
@@ -42,7 +42,7 @@ def test_disk_image_mirrors_stored_columns(inc, pa):
         east_AU=-jnp.broadcast_to(jnp.arange(5) - 2, (5, 5)),
         north_AU=jnp.broadcast_to((jnp.arange(5) - 2)[:, None], (5, 5)),
         outer_radius_AU=jnp.array(4.0),
-        height_bounds=height_bounds,
+        height_bound=height_bound,
         n_nodes=101,
     )
     ci, si = np.cos(inc * deg2rad), np.sin(inc * deg2rad)

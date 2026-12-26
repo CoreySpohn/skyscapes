@@ -2,7 +2,7 @@
 
 The integral of Z over height is one at every radius, so the scale height does
 not trade against flux. Each law also supplies a height bound, conservative
-over a radial interval, that the line-of-sight integrator uses for coverage.
+inside a radius, that the line-of-sight integrator uses for coverage.
 """
 
 import math
@@ -20,9 +20,8 @@ class AbstractVerticalProfile(eqx.Module):
     """A unit-integral vertical law ``Z(z; r)`` [AU^-1] with a flaring height.
 
     The height is ``h(r) = e_folding_height_AU (r / height_radius_AU)^flaring_index``.
-    ``height_bounds`` is conservative over a radial interval for a monotone
-    ``h``, which a power law with ``flaring_index >= 0`` is, convex flaring
-    (``flaring_index > 1``) included.
+    With ``flaring_index >= 0`` it never falls outward, and so the height at a radius
+    bounds that at every smaller one.
 
     Attributes:
         e_folding_height_AU: Height at ``height_radius_AU`` at which the
@@ -74,23 +73,19 @@ class AbstractVerticalProfile(eqx.Module):
     def _tail_heights(self, tail_tolerance: float) -> Array:
         """Number of e-folding heights beyond which the law is below the tolerance."""
 
-    def height_bounds(self, r_lo_AU, r_hi_AU, tail_tolerance: float) -> Array:
+    def height_bound(self, r_AU, tail_tolerance: float) -> Array:
         """Height outside which the law is below ``tail_tolerance`` of its midplane.
 
-        Conservative over every radius in ``[r_lo_AU, r_hi_AU]`` for a monotone
-        height: the larger of the two end heights times the tail height count.
+        That holds at a radius and at every smaller one.
 
         Args:
-            r_lo_AU: Smallest radius of the interval [AU]; zero reads ``r_hi_AU``.
-            r_hi_AU: Largest radius of the interval [AU].
+            r_AU: The radius [AU].
             tail_tolerance: Fraction of the midplane value that may be omitted.
 
         Returns:
-            The bound [AU], the broadcast shape of the radii.
+            The bound [AU], the shape of the radius.
         """
-        r_lo_AU = jnp.where(r_lo_AU > 0, r_lo_AU, r_hi_AU)
-        largest = jnp.maximum(self.height_AU(r_lo_AU), self.height_AU(r_hi_AU))
-        return self._tail_heights(tail_tolerance) * largest
+        return self._tail_heights(tail_tolerance) * self.height_AU(r_AU)
 
 
 class GaussianVerticalProfile(AbstractVerticalProfile):
