@@ -813,10 +813,12 @@ comb, which is why the default is higher.
 
 Memory and time grow with `n_layers * n_wavenumbers`, and the time also with the number of gases
 and their lines. On one core of a laptop, with `"column"`, water, CO2, CH4 and O2 from 930 to 960 nm take 5 seconds and
-0.8 GB with 100 layers, and the five default gases from 400 to 1000 nm take 22 seconds and 3.6 GB with 40. To choose speed explicitly, pass
+0.8 GB with 100 layers, and the five default gases from 400 to 1000 nm take 25 seconds and 2.9 GB with 40. To choose speed explicitly, pass
 `n_wavenumbers=2000`; an explicit count overrides `resolving_power` and is
 rounded up to even. Line-list models emit a `UserWarning` below
 $R_{\rm grid}=3\times10^5$, including when an explicit point count is supplied.
+The thermal model has the same default and warns below $5\times10^5$, because the light of its hardest band
+[comes from thinner air](../how-to/thermal_emission.md#thermal-spectral-grid).
 PSG-only cross-section models do not emit this band-depth warning. Both
 `from_default_setup` and `from_default_setup_cached` accept these grid options;
 the cached factory includes resolving power in its cache key.
