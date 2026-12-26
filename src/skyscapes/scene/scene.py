@@ -40,6 +40,10 @@ from .star import AbstractStar, _NodeStar
 
 _DEFAULT_EPOCH = Epoch()
 
+# tol: judged, solar masses. A faint companion star is lighter, and Venus and the Earth
+# with their masses in Earth masses are heavier.
+_HEAVIEST_PLANET_MSUN = 0.5
+
 
 class SpectralRead(NamedTuple):
     """A scene-relative owner path and the table reduced for that owner.
@@ -606,8 +610,8 @@ class Scene(eqx.Module):
             star: Host star.
             planets: One ``Planet`` or a sequence of them, in scene order.
             star_mass_Msun: Stellar mass [solar masses].
-            planet_mass_Msun: Planet masses [solar masses]; a scalar or shape
-                ``(K_total,)`` in scene order.
+            planet_mass_Msun: Planet masses [solar masses], at most 0.5; a scalar or
+                shape ``(K_total,)`` in scene order.
             dist_pc: Distance to the system [pc].
             a_AU: Semi-major axes [AU]; a scalar or shape ``(K_total,)``.
             e: Eccentricities, dimensionless; a scalar or shape ``(K_total,)``.
@@ -888,6 +892,11 @@ class Scene(eqx.Module):
             if valid_slots.shape != (count,):
                 raise ValueError("valid must have shape (K_total,)")
             masses = jnp.where(valid_slots, masses, 0.0)
+        if is_concrete(masses) and count and jnp.max(masses) > _HEAVIEST_PLANET_MSUN:
+            raise ValueError(
+                f"planet_mass_Msun is in solar masses, and {float(jnp.max(masses)):g} "
+                "is a star: the Earth has 3.0e-6 and Jupiter 9.5e-4"
+            )
         masses = masses[indices]
         dynamics = build_dynamics(Body(star_mass_Msun), Body(masses), frame, indices)
         inverse = tuple(order.index(i) for i in range(count))

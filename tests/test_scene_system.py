@@ -1052,6 +1052,20 @@ def test_scene_rejects_invalid_body_mapping(mapping):
         Scene(scene.star, scene.planets[:1], scene.dynamics)
 
 
+def test_a_planet_as_heavy_as_a_star_is_refused():
+    """Fails if a mass in Earth masses moves the star as a second star would.
+
+    A faint companion star is taken, and so is an empty slot with any mass.
+    """
+    star, planet = FlatStar(1.0), _make_planet(0.3, 1.0)
+    with pytest.raises(ValueError, match=r"and 1 is a star: the Earth has 3"):
+        _system(star, (planet,), planet_mass_Msun=[1.0])
+    dwarf = _system(star, (planet,), planet_mass_Msun=[0.1])
+    np.testing.assert_allclose(dwarf.planet_mass_Msun, 0.1, rtol=1e-6)
+    empty = _system(star, (planet,), planet_mass_Msun=[1.0], valid=[False])
+    assert empty.planet_mass_Msun == 0
+
+
 def test_empty_scene_and_reference_epoch():
     """Fails if the zero-body chain breaks or time_d is silently offset by epoch."""
     from hwoutils.epoch import Epoch
