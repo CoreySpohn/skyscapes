@@ -24,7 +24,11 @@ from skyscapes.disk import (
     from_augereau,
     from_exovista,
 )
-from skyscapes.disk._los import los_integrate_scattered
+from skyscapes.disk._los import (
+    _NODE_COUNTS,
+    los_integrate_scattered,
+    nodes_that_serve,
+)
 from tests.conftest import radiance, sky_grid
 
 _GRID = sky_grid(16, 16, 0.015)
@@ -319,6 +323,33 @@ def test_a_narrow_ring_chooses_its_nodes():
         eqx.filter_jit(ring)(slope)
     with pytest.raises(ValueError, match="Bring the radii closer"):
         ring(500.0)
+
+
+def test_the_chosen_nodes_are_the_least_that_serve():
+    """Sum the isotropic light of a ring seen edge-on with the chosen nodes, and fewer.
+
+    The ring at 50 AU has nothing within 45 AU, and the disk ends at 300 AU. The rays
+    lie in the midplane, one on the star and fifty from the inner edge outward.
+
+    Fails if the empty hole asks for nodes, so that a disk is twice as slow or refused,
+    or if nodes are chosen for light that does not get weaker with its distance.
+    Tolerance basis: 1024 nodes, and the 1e-3 of the brightest ray that decides.
+    """
+    density = TwoPowerLawRadialProfile(50.0, 40.0, -2.0, 45.0, 300.0, 1.0)
+    vertical = GaussianVerticalProfile(2.5, 1.0, 50.0)
+    phase, x = AnchoredHenyeyGreensteinPhase(g=jnp.array([0.0])), np.geomspace(45, 294)
+    x, nm = jnp.array(np.append(x, 0.0)), jnp.array(500.0)
+
+    def rays(count):
+        disk = ParametricDisk(density, vertical, phase, _UNIT, n_los_nodes=count)
+        tilt = jnp.array(90.0), jnp.array(0.0)
+        return np.asarray(disk._gray_integral(nm, jnp.zeros_like(x), x, *tilt))
+
+    chosen = nodes_that_serve(density, vertical)
+    fewer = _NODE_COUNTS[_NODE_COUNTS.index(chosen) - 1]
+    truth = rays(1024)
+    enough, too_few = (_peak_error(rays(n), truth) for n in (chosen, fewer))
+    assert enough <= 1e-3 < too_few, (chosen, enough, too_few)
 
 
 def test_a_thick_disk_needs_more_than_31_line_of_sight_nodes():
