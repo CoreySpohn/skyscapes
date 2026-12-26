@@ -13,7 +13,10 @@ import numpy as np
 import pytest
 
 from skyscapes.physical_model.exojax import EARTH_MODERN_VMRS, psg_xs
-from skyscapes.physical_model.exojax.components.species import MOLECULE_RECIPES
+from skyscapes.physical_model.exojax.components.species import (
+    BULK_GAS_RECIPES,
+    MOLECULE_RECIPES,
+)
 from skyscapes.physical_model.exojax.presets import (
     vmr_dict_to_earth_profile_dict,
     vmr_dict_to_mmr_dict,
@@ -161,6 +164,9 @@ def test_a_preset_holds_the_molecules_that_it_names():
     assert set(masses) == set(vmrs)
     molecules = np.array([mmrs[n] / masses[n] / vmrs[n] for n in vmrs])
     np.testing.assert_allclose(molecules, molecules.mean(), rtol=1e-4)
+    # The gas that fills the rest of an atmosphere brings its own.
+    for name, mass in {"N2": 28.014, "H2": 2.016, "He": 4.0026}.items():
+        np.testing.assert_allclose(BULK_GAS_RECIPES[name].molmass, mass, rtol=1e-4)
 
 
 def test_the_modern_earth_has_the_air_that_is_known():

@@ -207,8 +207,15 @@ def test_line_opacity_rejects_a_narrow_grid(tmp_path):
 
 @pytest.mark.parametrize("failure", [None, "no-lines", "activation", "opacity"])
 def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
-    """The lazy reader closes on success, empty selections, and build failures."""
+    """The lazy reader closes on success, empty selections, and build failures.
+
+    Fails too if it is asked for one isotopologue, if the opacity is not tabulated over
+    the stated temperatures, or if the partition sum is that of the strongest line and
+    not that of the isotopologue which holds most of the strength. Without lines a gas
+    still scatters.
+    """
     events = []
+    limits = {"nu_min": 13000.0, "nu_max": 13100.0, "crit": 1e-30}
     opacity = object()
 
     class Frame:
@@ -218,10 +225,12 @@ def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
     class Database:
         engine = "vaex"
         molmass = 32.0
-        isoid, line_strength_ref_original = np.array([1, 2]), np.array([1.0, 0.1])
+        isoid = np.array([3, 2, 2, 5])
+        line_strength_ref_original = np.array([1.0, 0.7, 0.6, 0.1])
 
-        def __init__(self, *args, activation, **kwargs):
-            assert activation is False
+        def __init__(self, path, *, nurange, isotope, crit, activation):
+            assert activation is False and isotope is None
+            assert (*nurange, crit) == tuple(limits.values())
             self.df = Frame()
 
         def activate(self, frame):
@@ -232,9 +241,9 @@ def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
             if failure == "activation":
                 raise RuntimeError("activation failed")
 
-    def build_opacity(*, mdb, **kwargs):
+    def build_opacity(*, mdb, nu_grid, auto_trange):
         assert events == ["extract", "close"]
-        assert mdb.isotope == 1
+        assert mdb.isotope == 2 and auto_trange == [150.0, 320.0]
         assert not hasattr(mdb, "df")
         if failure == "opacity":
             raise RuntimeError("opacity failed")
@@ -246,26 +255,56 @@ def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
     def build():
         return species_pm.build_species_prebuilt(
             name="O2",
-            nu_grid=jnp.array([13000.0, 13100.0]),
-            nu_min=13000.0,
-            nu_max=13100.0,
+            nu_grid=grid,
             databases_dir=".",
-            crit=0.0,
-            rayleigh=False,
+            temperature_range_K=(150.0, 320.0),
+            rayleigh=failure is not None,
+            **limits,
         )
 
+    grid = jnp.array([13000.0, 13100.0])
     if failure == "no-lines":
         with pytest.warns(UserWarning, match="has no HITRAN lines"):
-            _, opa, _ = build()
+            _, opa, scattered = build()
         assert opa is None
+        np.testing.assert_array_equal(
+            scattered, species_pm._build_rayleigh_xs(grid, "O2", None)
+        )
     elif failure is not None:
         with pytest.raises(RuntimeError, match=f"{failure} failed"):
             build()
     else:
-        molmass, opa, _ = build()
+        molmass, opa, scattered = build()
         assert molmass == 32.0
         assert opa.built is opacity
+        np.testing.assert_array_equal(scattered, 0.0)
     assert events == ["extract", "close"]
+
+
+def test_ozone_takes_its_lines_when_told_to(monkeypatch):
+    """Fails if a table without a band at 9.6 um stands in for the line list."""
+    read = []
+
+    def lines(**asked):
+        read.append((asked["name"], asked["nu_min"], asked["nu_max"]))
+        return object(), 47.998
+
+    def table(**asked):
+        raise AssertionError("opened the table of the visible")
+
+    monkeypatch.setattr(species_pm, "_read_premodit", lines)
+    monkeypatch.setattr(species_pm, "PsgCrossSectionOpacity", table)
+    species_pm.build_species_prebuilt(
+        name="O3",
+        nu_grid=jnp.array([1000.0, 1080.0]),
+        nu_min=1000.0,
+        nu_max=1080.0,
+        databases_dir=".",
+        crit=0.0,
+        use_line_lists=True,
+        rayleigh=False,
+    )
+    assert read == [("O3", 1000.0, 1080.0)]
 
 
 def test_default_grid_resolving_power():
