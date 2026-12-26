@@ -53,6 +53,7 @@ from exojax.database.hitran.api import MdbHitran
 from exojax.database.multimol import database_path_hitran12
 from exojax.opacity.opacont import OpaRayleigh
 from exojax.opacity.rayleigh import xsvector_rayleigh_gas_from_refractive_index
+from exojax.utils.constants import Tref_original
 from exojax.utils.grids import wavenumber_grid
 from exojax.utils.isotopes import molmass_hitran
 from hwoutils.conversions import nm_to_wavenumber_cm
@@ -343,6 +344,7 @@ def _read_lines(
         nurange=wavenumber_range(nu_grid),
         isotope=None,  # all, and the molar mass is then the mean one
         crit=crit,
+        Ttyp=Tref_original,  # the temperature of the strengths in the list
         activation=False,
     )
     try:
@@ -375,7 +377,7 @@ def build_species_prebuilt(
         name: Molecule name, a key of :data:`MOLECULE_RECIPES`.
         nu_grid: Wavenumber grid [cm^-1].
         databases_dir: Line-list and cross-section cache directory.
-        crit: HITRAN line-strength cutoff.
+        crit: Weakest line that is read, by its strength at 296 K [cm].
         use_line_lists: If True, always build the opacity from HITRAN
             lines, ignoring a recipe's PSG cross-section table. The PSG
             tables for O3 and SO2 cover the ultraviolet and visible only,

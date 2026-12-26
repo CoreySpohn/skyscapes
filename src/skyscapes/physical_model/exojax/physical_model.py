@@ -203,8 +203,8 @@ def build_exojax_engines(
         pressure_top_bar: Pressure at the top of the model [bar].
         pressure_btm_bar: Pressure at the bottom of the model [bar].
         databases_dir: ExoJAX line-list cache.
-        crit: Line-strength cutoff [cm^-1/(molecule cm^-2)] passed to
-            ``MdbHitran`` (default ``0.0`` = no filtering).
+        crit: Weakest line that is read, by its strength at 296 K
+            [cm^-1/(molecule cm^-2)]. The default takes all.
 
     Returns:
         Dict for :meth:`ExoJaxPhysicalModel.from_engines`.

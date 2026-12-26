@@ -172,7 +172,8 @@ def build_exojax_emission_engines(
         surface_pressure_bar: Surface pressure, the bottom of the model [bar].
         databases_dir: HITRAN line-list cache (never downloaded here unless
             the cache is empty).
-        crit: Line-strength cutoff passed to ``MdbHitran``.
+        crit: Weakest line that is read, by its strength at 296 K
+            [cm^-1/(molecule cm^-2)].
         cia_pairs: Optional HITRAN CIA pairs: N2-N2, O2-O2, O2-N2,
             CO2-CO2, N2-H2O. Empty by default, preserving line-only results.
         cia_dir: Local CIA cache, default ``~/.cache/skyscapes/cia``.
