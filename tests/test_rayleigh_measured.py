@@ -1,6 +1,7 @@
 """Rayleigh scattering of the gases of an atmosphere against measured numbers."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
@@ -79,8 +80,10 @@ def test_a_stated_polarizability_is_taken(monkeypatch):
         known = recipes.get("N2", species_pm.MoleculeRecipe("N2"))
         stated = replace(known, polarizability_override=alpha)
         monkeypatch.setitem(recipes, "N2", stated)
-    monkeypatch.setattr(species_pm, "_read_premodit", lambda **_: (None, 28.0))
-    lines = dict(nu_min=1.9e4, nu_max=2.1e4, databases_dir=".", crit=0.0)
+    monkeypatch.setattr(
+        species_pm, "_read_lines", lambda **_: SimpleNamespace(molmass=28.0)
+    )
+    lines = dict(databases_dir=".", crit=0.0)
     with pytest.warns(UserWarning, match="No King correction factor .* 'N2'"):
         *_, one = species_pm.build_species_prebuilt(name="N2", nu_grid=nu, **lines)
         _, other = species_pm.build_bulk_prebuilt(name="N2", nu_grid=nu)

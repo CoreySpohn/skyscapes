@@ -51,9 +51,9 @@ import numpy as np
 from exojax.database import molinfo
 from exojax.database.hitran.api import MdbHitran
 from exojax.database.multimol import database_path_hitran12
-from exojax.opacity import OpaPremodit
 from exojax.opacity.opacont import OpaRayleigh
 from exojax.opacity.rayleigh import xsvector_rayleigh_gas_from_refractive_index
+from exojax.utils.constants import Tref_original
 from exojax.utils.grids import wavenumber_grid
 from exojax.utils.isotopes import molmass_hitran
 from hwoutils.conversions import nm_to_wavenumber_cm
@@ -61,6 +61,7 @@ from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import require_float64
 from jaxtyping import Array
 
+from ..line_list import LineListOpacity, wavenumber_range
 from ..psg_xs import PsgCrossSectionOpacity
 from .mmr_profile import AbstractMmrProfile
 
@@ -118,8 +119,9 @@ class MolecularSpecies(eqx.Module):
             at read time.
         name: Molecule name, e.g. ``"H2O"``.
         molmass: Molar mass [g/mol], the mean over the isotopologues of the gas.
-        opa: Opacity engine. Either an ExoJAX ``OpaPremodit`` (for
-            HITRAN-backed line-list molecules; a file keeps how to make it, so
+        opa: Opacity engine, with ``xsmatrix(temperature, pressure, share)``. Either
+            :class:`~skyscapes.physical_model.exojax.line_list.LineListOpacity`
+            (for HITRAN-backed line-list molecules; a file keeps how to make it, so
             reading one needs the line list) or
             :class:`~skyscapes.physical_model.exojax.psg_xs.PsgCrossSectionOpacity`
             (for visible cross-section absorbers like O3). May be
@@ -326,39 +328,23 @@ def _build_rayleigh_xs(
     return ray.xsvector()
 
 
-def _lead_isotopologue(mdb: Any) -> int:
-    """HITRAN's number of the isotopologue with the largest share of the strength."""
-    numbers, strengths = np.asarray(mdb.isoid), mdb.line_strength_ref_original
-    kinds = np.unique(numbers)
-    return int(kinds[np.argmax([np.sum(strengths[numbers == k]) for k in kinds])])
-
-
-def _read_premodit(
+def _read_lines(
     *,
     name: str,
     databases_dir: str | None,
     nu_grid: Array,
-    nu_min: float,
-    nu_max: float,
     crit: float,
-    temperature_range_K: tuple[float, float],
-) -> tuple[Any, float]:
-    """Read the HITRAN lines of one molecule into (``OpaPremodit``, molar mass).
-
-    Every isotopologue is read, each line with its own strength, lower energy and
-    broadening by air. ExoJAX takes one partition sum and one molar mass for all of
-    them, here the sum of the leading one and the mean mass. From 150 to 320 K the
-    strengths of the others are then off by 0.7 percent at most, and the thermal widths
-    of their lines by 5 percent at most.
-    """
+) -> LineListOpacity:
+    """Read the HITRAN lines of one molecule, of every isotopologue."""
     if databases_dir is None:
         databases_dir = Path.home() / ".cache" / "skyscapes" / "exojax"
         databases_dir.mkdir(parents=True, exist_ok=True)
     mdb = MdbHitran(
         str(Path(databases_dir) / database_path_hitran12(name)),
-        nurange=[nu_min, nu_max],
+        nurange=wavenumber_range(nu_grid),
         isotope=None,  # all, and the molar mass is then the mean one
         crit=crit,
+        Ttyp=Tref_original,  # the temperature of the strengths in the list
         activation=False,
     )
     try:
@@ -369,26 +355,16 @@ def _read_premodit(
         if mdb.engine == "vaex":
             mdb.df.close()
         del mdb.df
-    mdb.isotope = _lead_isotopologue(mdb)
-    opa = OpaPremodit(mdb=mdb, nu_grid=nu_grid, auto_trange=list(temperature_range_K))
-    return opa, float(mdb.molmass)
-
-
-def _line_opacity(**lines) -> Any:
-    """The ``OpaPremodit`` of :func:`_read_premodit`."""
-    return _read_premodit(**lines)[0]
+    return LineListOpacity(mdb, nu_grid)
 
 
 def build_species_prebuilt(
     *,
     name: str,
     nu_grid: Array,
-    nu_min: float,
-    nu_max: float,
     databases_dir: str,
     crit: float,
     use_line_lists: bool = False,
-    temperature_range_K: tuple[float, float] = (100.0, 700.0),
     rayleigh: bool = True,
 ) -> tuple[float, Any, Array]:
     """Construct (molmass, opa, rayleigh_xs) for one molecule.
@@ -400,16 +376,12 @@ def build_species_prebuilt(
     Args:
         name: Molecule name, a key of :data:`MOLECULE_RECIPES`.
         nu_grid: Wavenumber grid [cm^-1].
-        nu_min: Lower edge of the HITRAN line selection [cm^-1].
-        nu_max: Upper edge of the HITRAN line selection [cm^-1].
         databases_dir: Line-list and cross-section cache directory.
-        crit: HITRAN line-strength cutoff.
+        crit: Weakest line that is read, by its strength at 296 K [cm].
         use_line_lists: If True, always build the opacity from HITRAN
             lines, ignoring a recipe's PSG cross-section table. The PSG
             tables for O3 and SO2 cover the ultraviolet and visible only,
             so mid-infrared work must set this.
-        temperature_range_K: Temperature range the line-list opacity is
-            tabulated over; must bracket the atmosphere's T-P profile.
         rayleigh: If False, skip the Rayleigh cross-section and return
             zeros (negligible in the thermal infrared).
 
@@ -450,20 +422,17 @@ def build_species_prebuilt(
         )
         molmass = recipe.psg_xs_molmass
     else:
-        require_float64("ExoJAX PreMODIT line opacity", jnp.asarray(nu_grid))
+        require_float64("ExoJAX line opacity", jnp.asarray(nu_grid))
         home = Path.home() / ".cache" / "skyscapes" / "exojax"
         lines = {
             "name": name,
             # None is the reader's own cache, wherever the file is read.
             "databases_dir": None if Path(databases_dir) == home else databases_dir,
             "nu_grid": nu_grid,
-            "nu_min": float(nu_min),
-            "nu_max": float(nu_max),
             "crit": crit,
-            "temperature_range_K": temperature_range_K,
         }
         try:
-            engine, molmass = _read_premodit(**lines)
+            engine = _read_lines(**lines)
         except ValueError as e:
             # HITRAN has no lines for this molecule in the requested
             # range (e.g. SO2 in the visible -- its strong bands are
@@ -471,9 +440,10 @@ def build_species_prebuilt(
             # catalog). The species still contributes Rayleigh
             # scattering; absorption simply contributes zero.
             if "No line found" in str(e):
+                low, high = wavenumber_range(nu_grid)
                 warnings.warn(
                     f"{name!r} has no HITRAN lines in "
-                    f"[{nu_min:.0f}, {nu_max:.0f}] cm^-1; "
+                    f"[{low:.0f}, {high:.0f}] cm^-1; "
                     f"using opa=None (zero absorption; Rayleigh "
                     f"contribution preserved).",
                     UserWarning,
@@ -482,8 +452,9 @@ def build_species_prebuilt(
                 molmass = recipe_default_molmass(name)
                 return molmass, None, _rayleigh()
             raise
-        opa = _WhenNeeded(_line_opacity, lines)
+        opa = _WhenNeeded(_read_lines, lines)
         opa.__dict__["built"] = engine  # made already, to read the molar mass
+        molmass = engine.molmass
 
     return molmass, opa, _rayleigh()
 
@@ -491,7 +462,7 @@ def build_species_prebuilt(
 def _wavenumbers(low_nm: float, high_nm: float, count: int) -> np.ndarray:
     """Return a grid [cm^-1] in even steps of the logarithm that ends at both limits.
 
-    ExoJAX premodit needs an even number of points, so an odd count takes one more.
+    ExoJAX's grids have an even number of points, so an odd count takes one more.
     """
     ends = nm_to_wavenumber_cm(high_nm), nm_to_wavenumber_cm(low_nm)
     grid, _, _ = wavenumber_grid(
@@ -513,6 +484,30 @@ def _prepare_species(names, **options) -> dict[str, dict[str, Any]]:
             "rayleigh_xs": rayleigh_xs,
         }
     return prepared
+
+
+def volume_shares(
+    species: tuple[MolecularSpecies, ...], pressure: Array, bulk: str | None
+) -> tuple[Array, ...]:
+    """Part of the molecules in every layer that each gas makes up.
+
+    Args:
+        species: Gases of one planet, with their mass-mixing-ratio profiles.
+        pressure: Layer pressures [bar], shape ``(n_layers,)``.
+        bulk: Name of the gas that fills the rest of the mass, a key of
+            :data:`BULK_GAS_RECIPES`, or None for no other gas.
+
+    Returns:
+        One array of shape ``(n_layers,)``, 0 to 1, for each gas.
+    """
+    mass = [s.profile.evaluate(pressure) for s in species]
+    moles = [m / s.molmass for s, m in zip(species, mass, strict=True)]
+    total = sum(moles)
+    if bulk is not None:
+        rest = jnp.maximum(1.0 - sum(mass), 0.0)
+        total = total + rest / BULK_GAS_RECIPES[bulk].molmass
+    total = jnp.where(total > 0, total, 1.0)
+    return tuple(m / total for m in moles)
 
 
 def _check_species_planet_axis(gases, n_planets: int, rt_engine) -> None:

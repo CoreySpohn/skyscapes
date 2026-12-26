@@ -129,14 +129,12 @@ air = Atmosphere(
 model = ExoJaxPhysicalModel.from_default_setup(
     air,
     directions=6,
-    low_nm=930.0,
-    high_nm=950.0,
-    resolving_power=1e5,
-    n_layers=25,
-    crit=1e-26,  # leave out the weakest lines
+    low_nm=870.0,
+    high_nm=990.0,
+    n_layers=50,
 )
 earth = PrecomputedPhysicalModel.from_physical_model(model)  # the slow part, once
-earth.save("earth_930_950.npz")
+earth.save("earth_870_990.npz")
 
 phase = jnp.radians(jnp.array([[60.0, 120.0]]))  # (planets, times)
 wavelengths_nm = np.linspace(935.0, 940.0, 501)
@@ -147,25 +145,24 @@ contrast = jax.lax.map(
 print(contrast.mean(axis=0))
 ```
 
-These 20 nm took 35 seconds on one core and 0.9 GB. Time and memory grow with the width of the band, so compute a wide
-band in pieces. The settings are coarser than the defaults. Twice the layers, weaker lines or a grid 1.5 times as fine changed
-the light in the middle of the band by less than 2 percent.
+The model takes 15 seconds on one core and 3.2 GB of memory. Both grow with the width of the band and the number of layers.
+Twice the layers change the light in the middle of the band by 2 parts per thousand, and a grid 1.7 times as fine by less than 1.
 
-Such pieces from 870 to 990 nm, averaged to a resolving power of 140, give this spectrum:
+Averaged to a resolving power of 140, the spectrum is:
 
 | Wavelength [nm] | 873 | 892 | 911 | 924 | 937 | 951 | 965 | 985 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Contrast at 60 degrees [1e-10] | 2.44 | 2.27 | 1.55 | 1.79 | 0.73 | 0.91 | 1.31 | 2.14 |
-| Contrast at 120 degrees [1e-10] | 0.83 | 0.78 | 0.57 | 0.64 | 0.33 | 0.39 | 0.51 | 0.74 |
+| Contrast at 60 degrees [1e-10] | 2.44 | 2.28 | 1.60 | 1.84 | 0.68 | 0.89 | 1.35 | 2.13 |
+| Contrast at 120 degrees [1e-10] | 0.83 | 0.78 | 0.60 | 0.66 | 0.32 | 0.39 | 0.53 | 0.74 |
 
-In the middle of the band 0.30 of the light beside it is left at 60 degrees, and 0.40 at 120 degrees. That is the other way
+From 936 to 940 nm 0.31 of the light beside the band is left at 60 degrees, and 0.42 at 120 degrees. That is the other way
 round than in the clear layer above, and the clouds do it:
 
 | Light left from 936 to 940 nm | 60 degrees | 120 degrees |
 |---|---:|---:|
-| No clouds | 0.18 | 0.12 |
-| Clouds over half of the planet | 0.31 | 0.42 |
-| Clouds everywhere | 0.36 | 0.47 |
+| No clouds | 0.17 | 0.12 |
+| Clouds over half of the planet | 0.31 | 0.41 |
+| Clouds everywhere | 0.35 | 0.46 |
 
 Each number is the light over that of the same planet without water, and the amount of water is the same in all
 three. So a depth says how much water there is only together with the clouds and the phase.

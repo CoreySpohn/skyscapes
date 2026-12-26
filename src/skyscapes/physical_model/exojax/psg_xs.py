@@ -2,14 +2,14 @@
 
 The PSG (NASA's Planetary Spectrum Generator) hosts pre-computed
 absorption cross-sections in a uniform ASCII format for many
-atmospheric gases that ExoJAX's line-by-line machinery
-(``MdbHitran``/``OpaPremodit``) cannot consume directly -- either
+atmospheric gases that have no lines to sum
+(:mod:`~skyscapes.physical_model.exojax.line_list`) -- either
 because the band is an electronic continuum (e.g. O3 Chappuis,
 SO2 in the UV) or because HITRAN has no entries in the desired
 wavelength range. This module ships an ``Opa``-shaped adapter that
 loads any such PSG cross-section file and exposes the same
-``xsmatrix(Tarr, pressure) -> (n_layers, n_nu)`` contract as
-ExoJAX's line-list opa engines.
+``xsmatrix(temperature, pressure, share) -> (n_layers, n_nu)`` contract as
+the opacity from lines.
 
 Format details (PSG xuv linelists):
     Header lines start with ``#``. The ``#TEMP:`` line lists one or
@@ -114,8 +114,9 @@ def _load_psg_xs_table(
 class PsgCrossSectionOpacity:
     """Cross-section-backed opacity from any PSG xs file.
 
-    Takes the place of ExoJAX's ``OpaPremodit``: exposes
-    ``xsmatrix(Tarr, pressure) -> (n_layers, n_nu)`` and a ``molmass``
+    Takes the place of a
+    :class:`~skyscapes.physical_model.exojax.line_list.LineListOpacity`: exposes
+    ``xsmatrix(Tarr, pressure, share) -> (n_layers, n_nu)`` and a ``molmass``
     attribute.
 
     The cross sections do not depend on pressure: the PSG files give none
@@ -198,16 +199,19 @@ class PsgCrossSectionOpacity:
         self._T_grid = jnp.asarray(T_grid)
         self._sigma_at_nu = jnp.asarray(sigma_at_nu)
 
-    def xsmatrix(self, Tarr: Array, pressure: Array) -> Array:
+    def xsmatrix(
+        self, Tarr: Array, pressure: Array, share: Array | None = None
+    ) -> Array:
         """Cross-section matrix at the requested layer temperatures.
 
-        ``pressure`` is accepted for interface parity with
-        ``OpaPremodit`` but is unused.
+        ``pressure`` and ``share`` are accepted because the opacity from lines
+        needs them, and are not used.
 
         Args:
             Tarr: Layer temperatures [K], shape ``(n_layers,)``.
             pressure: Layer pressures [bar], shape ``(n_layers,)``;
                 ignored.
+            share: Part of the molecules that are this gas; ignored.
 
         Returns:
             Cross-section matrix [cm^2/molecule], shape

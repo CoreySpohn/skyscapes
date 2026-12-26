@@ -18,8 +18,8 @@ coefficients and mass-mixing ratios below describe a cloud-free Earth twin
 Line opacities need float64. The line list of a gas is downloaded from HITRAN the first
 time that it is used, to `~/.cache/skyscapes/exojax`: a few minutes and 90 MB for water.
 All isotopologues of a gas are read, in the shares found on Earth.
-`from_engines` accepts prebuilt opacity implementations and uses their
-`xsmatrix` methods directly. External engines retain their own precision
+`from_engines` accepts prebuilt opacity implementations and calls their
+`xsmatrix(temperature, pressure, share)` directly, where `share` is the part of the molecules that are the gas. External engines retain their own precision
 requirements.
 
 ```python notest
@@ -62,6 +62,24 @@ tb = model.brightness_temperature()  # shape (K, n_nu), on model.nu_grid
 The 11 micron window sees the warm ground, the 15 micron CO2 band sees the
 cold tropopause, and the 9.6 micron ozone band sits in between. Plot `tb`
 against the wavelength grid to read those temperatures off the model.
+
+**The default grid is a sketch.** Its 6000 points stand 0.14 to 0.64 cm$^{-1}$ apart, and most lines are narrower than that. The
+flux is then too high where lines are dense. For this Earth, averaged at a resolution of 100, it is 46 percent too high in the band
+of water from 5.9 to 6.9 microns and 12 percent in that of CO2 from 13.8 to 16.5 microns, and at single places up to 75 and 26
+percent. For a number that counts, take one band at a time and a point for every 1/300000 of the wavelength:
+
+```python notest
+import numpy as np
+
+low_nm, high_nm = 5900.0, 6900.0
+band = ExoJaxEmissionModel.from_default_setup(
+    air,
+    surface_pressure_bar=10**0.006,
+    low_nm=low_nm,
+    high_nm=high_nm,
+    n_wavenumbers=int(3e5 * np.log(high_nm / low_nm)),
+)
+```
 
 ## One atmosphere for reflected and thermal light
 

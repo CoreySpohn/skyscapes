@@ -75,17 +75,28 @@ from .components import (
     build_bulk_prebuilt,
 )
 from .components.base import of_planet
-from .components.species import _prepare_species, _wavenumbers, _WhenNeeded
+from .components.species import (
+    _prepare_species,
+    _wavenumbers,
+    _WhenNeeded,
+    volume_shares,
+)
 
 # Default molecule set. Replace via ``molecules=...``.
 DEFAULT_MOLECULES: tuple[str, ...] = ("H2O", "CO2", "CH4", "O2", "O3")
+
+# Sampling resolving power at which the step of the grid is 2.4 Doppler widths (standard
+# deviations) of CO2 at 220 K. A line shared by two points then keeps its width.
+DEFAULT_RESOLVING_POWER = 6.0e5
+# Below this the light at a resolution of 140 is off by more than 3 parts per thousand.
+_COARSE_RESOLVING_POWER = 3.0e5
 
 
 def grid_resolving_power(nu_grid: Array) -> float:
     """Sampling resolving power of an ascending logarithmic wavenumber grid.
 
-    Returns ``N / ln(nu_max / nu_min)`` for the ESLOG grid used by
-    premodit (Kawahara et al. 2022, ApJS 258, 31, Sec. 2.1.2). This uses
+    Returns ``N / ln(nu_max / nu_min)`` for the ESLOG grid of the line
+    opacity (Kawahara et al. 2022, ApJS 258, 31, Sec. 2.1.2). This uses
     the point-count convention; the interval-count value is smaller by
     a relative fraction 1/N.
     Intended for setup diagnostics, outside JIT.
@@ -153,7 +164,7 @@ def build_exojax_engines(
     low_nm: float = 400.0,
     high_nm: float = 1000.0,
     n_wavenumbers: int | None = None,
-    resolving_power: float | None = 1.5e5,
+    resolving_power: float | None = DEFAULT_RESOLVING_POWER,
     n_layers: int = 100,
     pressure_top_bar: float = 1.0e-5,
     pressure_btm_bar: float = 1.0e0,
@@ -181,18 +192,19 @@ def build_exojax_engines(
         low_nm: Short-wavelength end of the spectral range [nm].
         high_nm: Long-wavelength end of the spectral range [nm].
         n_wavenumbers: Explicit grid point count, overriding
-            ``resolving_power``. Rounded up to even for ExoJAX premodit.
-        resolving_power: Grid sampling resolving power, default 150000.
+            ``resolving_power``. Rounded up to even.
+        resolving_power: Grid sampling resolving power, default 600000.
             When ``n_wavenumbers`` is None, use
             ``ceil(resolving_power * ln(nu_max / nu_min))``, rounded up
-            to even. See :func:`grid_resolving_power`. Coarse line-list
-            grids (R_grid < 100000) warn about biased band depths.
+            to even. See :func:`grid_resolving_power`. Bands of lines come
+            out too dark on a coarse grid, by 2 percent at 150000 for water at
+            940 nm, so line-list grids below 300000 warn.
         n_layers: Number of layers in the plane-parallel RT solver.
         pressure_top_bar: Pressure at the top of the model [bar].
         pressure_btm_bar: Pressure at the bottom of the model [bar].
         databases_dir: ExoJAX line-list cache.
-        crit: Line-strength cutoff [cm^-1/(molecule cm^-2)] passed to
-            ``MdbHitran`` (default ``0.0`` = no filtering).
+        crit: Weakest line that is read, by its strength at 296 K
+            [cm^-1/(molecule cm^-2)]. The default takes all.
 
     Returns:
         Dict for :meth:`ExoJaxPhysicalModel.from_engines`.
@@ -206,7 +218,7 @@ def build_exojax_engines(
         for name in molecules
     )
     if uses_line_lists:
-        require_float64("ExoJAX PreMODIT line opacity")
+        require_float64("ExoJAX line opacity")
     if databases_dir is None:
         databases_dir = str(Path.home() / ".cache" / "skyscapes" / "exojax")
     Path(databases_dir).mkdir(parents=True, exist_ok=True)
@@ -233,12 +245,13 @@ def build_exojax_engines(
         )
         nu_grid = _wavenumbers(low_nm, high_nm, n_wavenumbers)
     R_grid = grid_resolving_power(nu_grid)
-    if R_grid < 1.0e5 and uses_line_lists:
+    if R_grid < _COARSE_RESOLVING_POWER and uses_line_lists:
         warnings.warn(
             f"R_grid={R_grid:.0f}: line-resolved band depths are biased deep "
-            "at coarse grids (R_grid < 100000). See Spectral grid resolution: "
+            f"at coarse grids (R_grid < {_COARSE_RESOLVING_POWER:.0f}), by 2 percent "
+            "at 150000 for water at 940 nm. See ExoJAX spectral grid notes: "
             "https://skyscapes.readthedocs.io/en/latest/explanation/"
-            "physical_models.html#spectral-grid-resolution",
+            "physical_models.html#exojax-spectral-grid-notes",
             UserWarning,
             stacklevel=2,
         )
@@ -256,8 +269,6 @@ def build_exojax_engines(
     species_prebuilt = _prepare_species(
         molecules,
         nu_grid=nu_grid,
-        nu_min=float(nu_grid[0]),
-        nu_max=float(nu_grid[-1]),
         databases_dir=databases_dir,
         crit=crit,
     )
@@ -298,7 +309,7 @@ def _assemble_bulk(
 
 # Raise it when a setting of from_default_setup changes its meaning, so that no older
 # file is read again.
-_CACHE_KEY_VERSION = 7
+_CACHE_KEY_VERSION = 8
 
 
 def _cache_key(**settings: Any) -> str:
@@ -310,7 +321,7 @@ def _cache_key(**settings: Any) -> str:
 def _precompute_absorption_model(model: ExoJaxPhysicalModel) -> ExoJaxPhysicalModel:
     """Swap a model's Absorption for a PrecomputedAbsorption (fixed-TP opacity).
 
-    Computes each absorbing species' ``xsmatrix`` once at the model's fixed
+    Computes each absorbing species' ``xsmatrix`` at the model's fixed
     temperature-pressure structure and replaces the ``Absorption`` component with a
     ``PrecomputedAbsorption``. Single planet only (``K == 1``): the precomputed
     cross-sections are planet-specific.
@@ -321,14 +332,12 @@ def _precompute_absorption_model(model: ExoJaxPhysicalModel) -> ExoJaxPhysicalMo
             f"for_retrieval supports a single planet (K=1); got K={air.planets}. "
             "Multi-planet precompute is not yet implemented."
         )
-    pressure = model.rt_engine.pressure
-    Tarr = air.tp_profile.compute_Tarr(model.rt_engine, 0)
-    xsm = tuple(
-        s.opa.xsmatrix(Tarr, pressure) for s in model.opacities if s.opa is not None
+    kept = PrecomputedAbsorption.at_state(
+        model.opacities,
+        air.tp_profile.compute_Tarr(model.rt_engine, 0),
+        model.rt_engine.pressure,
     )
-    return eqx.tree_at(
-        lambda m: m.absorption, model, PrecomputedAbsorption(xsmatrix_per_species=xsm)
-    )
+    return eqx.tree_at(lambda m: m.absorption, model, kept)
 
 
 def _first_moment(part):
@@ -439,7 +448,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         low_nm: float = 400.0,
         high_nm: float = 1000.0,
         n_wavenumbers: int | None = None,
-        resolving_power: float | None = 1.5e5,
+        resolving_power: float | None = DEFAULT_RESOLVING_POWER,
         n_layers: int = 100,
         pressure_top_bar: float = 1.0e-5,
         pressure_btm_bar: float = 1.0e0,
@@ -520,7 +529,8 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
 
         Same arguments as :meth:`from_default_setup`. The returned model's
         ``contrast`` / ``contrast_cube`` are differentiable in ABUNDANCE (per-species
-        ``log_mmr``), surface albedo, and clouds, but **INERT IN TEMPERATURE** -- the
+        ``log_mmr``, which also widens the lines of the gas), surface albedo, and
+        clouds, but **INERT IN TEMPERATURE** -- the
         ``xsmatrix`` is precomputed at the atmosphere's temperatures, so changing
         ``tp_profile`` no longer changes the spectrum. To fit temperature, use
         :meth:`from_default_setup` (the full per-eval recompute) instead. Single
@@ -607,7 +617,10 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         Tarr = air.tp_profile.compute_Tarr(self.rt_engine, k)
         gases = self._gases_at(k)
 
-        abs_c = self.absorption.compute(gases, Tarr, pressure, gravity, self.rt_engine)
+        shares = volume_shares(gases, pressure, air.bulk)
+        abs_c = self.absorption.compute(
+            gases, shares, Tarr, pressure, gravity, self.rt_engine
+        )
         scat_c = self.scattering.compute(
             gases, self.bulk, gravity, self.rt_engine, n_layers, self.n_nu
         )

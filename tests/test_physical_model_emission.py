@@ -18,7 +18,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from exojax.database.multimol import database_path_hitran12
-from exojax.opacity import OpaPremodit
 from hwoutils import constants as const
 from hwoutils.testing import ulps
 from scipy.special import expn
@@ -33,7 +32,9 @@ from skyscapes.physical_model.exojax import (
     build_exojax_emission_engines,
     log_gravity_cgs_from_mass_radius,
 )
+from skyscapes.physical_model.exojax.components.species import volume_shares
 from skyscapes.physical_model.exojax.emission import _escaping_flux
+from skyscapes.physical_model.exojax.line_list import LineListOpacity
 from skyscapes.scene import FlatStar
 
 # Constants typed once, independently of hwoutils (parity asserted below).
@@ -94,7 +95,7 @@ class _ConstantOpa:
     def __init__(self, xs):
         self.xs = xs
 
-    def xsmatrix(self, Tarr, pressure):
+    def xsmatrix(self, Tarr, pressure, share):
         return self.xs * jnp.ones((pressure.shape[0], N_NU))
 
 
@@ -418,8 +419,10 @@ def test_gray_species_column_opacity_has_independent_cgs_normalization():
         molecules=(), n_wavenumbers=N_NU, pressure_top_bar=1.0e-12
     )
     model = _model(built, (250.0,), species=_species(1.0e-24))
+    gases = model._gases_at(0)
     dtau = model.absorption.compute(
-        model._gases_at(0),
+        gases,
+        volume_shares(gases, model.rt_engine.pressure, "N2"),
         model.layer_temperature(),
         model.rt_engine.pressure,
         10**2.99,
@@ -664,7 +667,7 @@ def test_earth_twin_ozone_and_water_bands_are_cooler_than_the_window(earth_twin)
 def test_ozone_uses_line_lists_in_the_infrared(earth_twin):
     """The thermal builder gives O3 a HITRAN opacity, not the PSG table."""
     o3 = next(s for s in earth_twin.opacities if s.name == "O3")
-    assert isinstance(o3.opa.built, OpaPremodit)
+    assert isinstance(o3.opa.built, LineListOpacity)
 
 
 @pytest.mark.slow
