@@ -27,7 +27,6 @@ from hwoutils.files import difference, load, save
 from hwoutils.precision import PrecisionError
 
 import skyscapes.physical_model.exojax.components.species as species_pm
-import skyscapes.physical_model.exojax.physical_model as exojax_pm
 from skyscapes.physical_model import (
     ExoJaxPhysicalModel,
     LambertianPhysicalModel,
@@ -39,7 +38,9 @@ from skyscapes.physical_model.exojax import (
     Atmosphere,
     ExoJaxEmissionModel,
     Gas,
+    build_exojax_emission_engines,
     build_exojax_engines,
+    grid_resolving_power,
     vmr_dict_to_log_mmr_dict,
 )
 from skyscapes.physical_model.exojax.components import (
@@ -108,7 +109,7 @@ class _FakeOpa:
         # Returns (n_layers, n_nu) cross-section matrix. We just emit
         # a flat baseline so the adapter math is exercised; the
         # absolute value doesn't matter for shape tests.
-        return self.peak_xs * jnp.ones((self.n_layers, len(self.nu_grid)))
+        return self.peak_xs * jnp.ones((len(pressure), len(self.nu_grid)))
 
 
 _FAKE_MOL_NAMES = ("H2O", "CO2", "CH4", "O2", "O3")
@@ -310,7 +311,7 @@ def test_default_grid_resolving_power():
     expected_n += expected_n % 2
     assert engines["n_nu"] == expected_n
     assert len(grid) % 2 == 0
-    assert exojax_pm.grid_resolving_power(grid) == pytest.approx(6e5, rel=0.01)
+    assert grid_resolving_power(grid) == pytest.approx(6e5, rel=0.01)
 
 
 @pytest.mark.parametrize("resolving_power", [None, 3.0e5, -1.0])
@@ -369,8 +370,38 @@ def test_coarse_grid_warning_only_for_line_lists(
         message = str(grid_warnings[0].message)
         assert grid_warnings[0].category is UserWarning
         assert "biased deep" in message
-        assert f"{exojax_pm.grid_resolving_power(engines['nu_grid']):.0f}" in message
+        assert f"{grid_resolving_power(engines['nu_grid']):.0f}" in message
         assert "physical_models" in message
+
+
+@pytest.mark.parametrize(
+    ("molecules", "grid", "warns"),
+    [
+        (("O2",), {}, False),
+        (("O2",), {"resolving_power": 5.0e5}, False),
+        (("O2",), {"resolving_power": 4.9e5}, True),
+        (("O3",), {"resolving_power": 2000.0}, True),  # lines, and no table
+        (("O2",), {"n_wavenumbers": 6000}, True),
+        ((), {"n_wavenumbers": 6000}, False),
+    ],
+)
+def test_thermal_grid_follows_the_same_rule(monkeypatch, molecules, grid, warns):
+    """The thermal builder samples at 600000 by itself, and says so below 500000."""
+    monkeypatch.setattr(
+        species_pm,
+        "build_species_prebuilt",
+        lambda **kw: (32.0, None, jnp.zeros_like(kw["nu_grid"])),
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", UserWarning)
+        engines = build_exojax_emission_engines(molecules=molecules, n_layers=2, **grid)
+    found = grid_resolving_power(engines["nu_grid"])
+    if not grid:
+        assert found == pytest.approx(6e5, rel=1e-5)
+    assert len(caught) == warns
+    for warning in caught:
+        assert f"R_grid={found:.0f} " in str(warning.message)
+        assert "thermal_emission" in str(warning.message)
 
 
 @pytest.mark.parametrize("cached", [False, True])
@@ -567,7 +598,7 @@ class _FakeOpaAbsorbing(_FakeOpa):
         # As in the wing of a line, which is five times as strong in the pure gas.
         scale = jnp.mean(Tarr) / 288.0 if self.t_sensitive else 1.0
         wing = self.peak_xs * scale * (1.0 + 4.0 * share)
-        return wing[:, None] * jnp.ones((self.n_layers, len(self.nu_grid)))
+        return wing[:, None] * jnp.ones(len(self.nu_grid))
 
 
 def _absorbing_model(t_sensitive: bool = False):

@@ -30,21 +30,24 @@ Example::
         surface=FlatSurface(log_albedo=jnp.array([-jnp.inf])),  # black ground
         log_gravity_cgs=jnp.array([2.99]),
     )
-    model = ExoJaxEmissionModel.from_default_setup(air)
+    # The band of ozone at 9.6 um. All from 4 to 18.5 um takes minutes.
+    model = ExoJaxEmissionModel.from_default_setup(air, low_nm=9300, high_nm=10100)
     flux_jy = model.flux_density_jy(
-        wavelength_nm=jnp.linspace(4000.0, 18500.0, 500),
+        wavelength_nm=1e7 / model.nu_grid.values,
         Rp_Rearth=jnp.array([1.0]),
         distance_pc=10.0,
-    )  # shape (500, 1)
+    )  # shape (n_nu, 1), every line on its own
 """
 
 from __future__ import annotations
 
+from math import ceil
 from pathlib import Path
 from typing import Any
 
 import equinox as eqx
 import interpax
+import jax
 import jax.numpy as jnp
 import numpy as np
 from exojax.rt import ArtEmisPure
@@ -73,8 +76,9 @@ from .cia import TabulatedCIA, cia_path, load_cia
 from .components import Absorption, MolecularSpecies
 from .components.base import of_planet
 from .components.species import (
+    DEFAULT_RESOLVING_POWER,
     _prepare_species,
-    _wavenumbers,
+    _spectral_grid,
     _WhenNeeded,
     volume_shares,
 )
@@ -82,6 +86,13 @@ from .components.species import (
 # Optical depth of the opaque ground layer; exp(-tau / mu) underflows to
 # exactly zero for every quadrature angle.
 _GROUND_OPTICAL_DEPTH = 1.0e3
+# Most wavenumbers whose light is followed through the layers at the same time. All at
+# once they would take the memory of the cross-sections times the number of angles.
+_PIECE = 4096
+
+# Below this the flux of an Earth at a resolution of 100 is off by more than 1 percent
+# in the band of CO2 at 4.3 um, whose light comes from the thinnest air.
+_COARSE_RESOLVING_POWER = 5.0e5
 
 DEFAULT_EMISSION_MOLECULES: tuple[str, ...] = ("H2O", "CO2", "O3", "CH4", "N2O")
 
@@ -142,7 +153,8 @@ def build_exojax_emission_engines(
     molecules: tuple[str, ...] = DEFAULT_EMISSION_MOLECULES,
     low_nm: float = 4000.0,
     high_nm: float = 18500.0,
-    n_wavenumbers: int = 6000,
+    n_wavenumbers: int | None = None,
+    resolving_power: float | None = DEFAULT_RESOLVING_POWER,
     n_layers: int = 100,
     pressure_top_bar: float = 1.0e-4,
     surface_pressure_bar: float = 1.0,
@@ -166,10 +178,14 @@ def build_exojax_emission_engines(
         molecules: Molecule names, keys of ``MOLECULE_RECIPES``.
         low_nm: Short-wavelength end of the range [nm].
         high_nm: Long-wavelength end of the range [nm].
-        n_wavenumbers: Points in the wavenumber grid, rounded up to even. The
-            default is a sketch: over the default range it makes the flux of an
-            Earth at 6.3 um 46 percent too high. Take 300000 times
-            ``ln(high_nm / low_nm)`` for one band at a time.
+        n_wavenumbers: Explicit grid point count, overriding
+            ``resolving_power``. Rounded up to even.
+        resolving_power: Grid sampling resolving power, default 600000, as for
+            reflected light. See :func:`grid_resolving_power`. On a coarser grid
+            the lines of thin air are too wide, and the flux in their bands is
+            wrong. Line-list grids below 500000 warn. Time and memory grow with
+            it and with ``ln(high_nm / low_nm)``, so take no more of the spectrum
+            than you need.
         n_layers: Number of atmospheric layers.
         pressure_top_bar: Pressure at the top of the model [bar].
         surface_pressure_bar: Surface pressure, the bottom of the model [bar].
@@ -199,7 +215,16 @@ def build_exojax_emission_engines(
         databases_dir = str(Path.home() / ".cache" / "skyscapes" / "exojax")
     Path(databases_dir).mkdir(parents=True, exist_ok=True)
 
-    nu_grid = _wavenumbers(low_nm, high_nm, n_wavenumbers)
+    nu_grid = _spectral_grid(
+        low_nm,
+        high_nm,
+        n_wavenumbers,
+        resolving_power,
+        coarsest=_COARSE_RESOLVING_POWER if molecules else 0.0,
+        harm="the lines of thin air are too wide, and the flux of an Earth in the band "
+        "of CO2 at 4.3 um is off by 6 percent at 300000 and by 57 at 50000",
+        page="how-to/thermal_emission.html#thermal-spectral-grid",
+    )
     rt_engine = _WhenNeeded(
         _emission_rt,
         {
@@ -280,7 +305,8 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
         *,
         low_nm: float = 4000.0,
         high_nm: float = 18500.0,
-        n_wavenumbers: int = 6000,
+        n_wavenumbers: int | None = None,
+        resolving_power: float | None = DEFAULT_RESOLVING_POWER,
         n_layers: int = 100,
         pressure_top_bar: float = 1.0e-4,
         surface_pressure_bar: float = 1.0,
@@ -296,6 +322,7 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
             low_nm: See :func:`build_exojax_emission_engines`.
             high_nm: See :func:`build_exojax_emission_engines`.
             n_wavenumbers: See :func:`build_exojax_emission_engines`.
+            resolving_power: See :func:`build_exojax_emission_engines`.
             n_layers: See :func:`build_exojax_emission_engines`.
             pressure_top_bar: See :func:`build_exojax_emission_engines`.
             surface_pressure_bar: See :func:`build_exojax_emission_engines`.
@@ -312,6 +339,7 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
             low_nm=low_nm,
             high_nm=high_nm,
             n_wavenumbers=n_wavenumbers,
+            resolving_power=resolving_power,
             n_layers=n_layers,
             pressure_top_bar=pressure_top_bar,
             surface_pressure_bar=surface_pressure_bar,
@@ -349,7 +377,7 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
             cia=engines.get("cia_prebuilt", ()),
         )
 
-    def _cia_optical_depth(self, k: int) -> Array:
+    def _cia_optical_depth(self, k: int, cia: tuple[TabulatedCIA, ...]) -> Array:
         """CIA layer depth: k_CIA n_a n_b dz, with lengths in nanometers.
 
         Hydrostatic dz = k_B T / (mean_mass m_u g) * Delta P / P.
@@ -379,8 +407,8 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
                 * air.mean_molecular_weight
                 / species.molmass
             )
-        dtau = jnp.zeros((pressure.shape[0], self.n_nu), dtype=dtype)
-        for continuum in self.cia:
+        dtau = 0.0
+        for continuum in cia:
             a, b = continuum.partners
             column = vmrs[a] * vmrs[b] * density_per_nm3**2 * dz_nm
             dtau = (
@@ -423,27 +451,51 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
             self.rt_engine,
         ).dtau_total
 
-        if self.cia:
-            dtau = dtau + self._cia_optical_depth(k)
-
-        wavelength_nm = wavenumber_cm_to_nm(self.nu_grid.array(dtype))
         # The ground is an extra optically thick emitting bottom layer.
-        temperatures = jnp.concatenate([temperature, jnp.atleast_1d(ground_K)])
-        photons = planck_photon_radiance(wavelength_nm, temperatures[..., None])
-        source = jnp.pi * w_per_nm_per_m2_to_cgs_per_wavenumber(
-            photons_per_nm_per_m2_to_w_per_nm_per_m2(photons, wavelength_nm),
-            wavelength_nm,
-        )
-        mus = jnp.asarray(np.asarray(self.rt_engine.mus), dtype=source.dtype)
-        weights = jnp.asarray(np.asarray(self.rt_engine.weights), dtype=source.dtype)
-        # What the air sends down is what it would send up if it stood on its head.
-        # Kirchhoff: the ground reflects its share of that, and emits the rest.
-        down = _escaping_flux(dtau[::-1], source[-2::-1], mus, weights)
-        source = source.at[-1].set((1.0 - albedo) * source[-1] + albedo * down)
-        ground = jnp.full((1, self.n_nu), _GROUND_OPTICAL_DEPTH, dtype=dtau.dtype)
-        dtau = jnp.concatenate([dtau, ground])
-        return _escaping_flux(dtau, source, mus, weights)
+        temperatures = jnp.append(temperature, ground_K)
+        mus = jnp.asarray(np.asarray(self.rt_engine.mus), dtype=dtype)
+        weights = jnp.asarray(np.asarray(self.rt_engine.weights), dtype=dtype)
 
+        # The reverse slope follows a piece again and keeps nothing of it.
+        @jax.checkpoint
+        def leaving(piece):
+            dtau, wavelength_nm, reflected, tables = piece
+            n_nu = len(wavelength_nm)
+            cia = [c.part(t, n_nu) for c, t in zip(self.cia, tables, strict=True)]
+            dtau = dtau + self._cia_optical_depth(k, cia)
+            photons = planck_photon_radiance(wavelength_nm, temperatures[:, None])
+            source = jnp.pi * w_per_nm_per_m2_to_cgs_per_wavenumber(
+                photons_per_nm_per_m2_to_w_per_nm_per_m2(photons, wavelength_nm),
+                wavelength_nm,
+            )
+            # What the air sends down is what it would send up if it stood on its head.
+            # Kirchhoff: the ground reflects its share of that, and emits the rest.
+            down = _escaping_flux(dtau[::-1], source[-2::-1], mus, weights)
+            source = source.at[-1].set(
+                (1.0 - reflected) * source[-1] + reflected * down
+            )
+            ground = jnp.full_like(dtau[:1], _GROUND_OPTICAL_DEPTH)
+            return _escaping_flux(jnp.concatenate([dtau, ground]), source, mus, weights)
+
+        n_pieces = ceil(self.n_nu / _PIECE)
+        missing = -self.n_nu % n_pieces
+
+        def cut(values):
+            """Put the pieces first, the last one filled up with its last value."""
+            ends = [(0, 0)] * (values.ndim - 1) + [(0, missing)]
+            filled = jnp.pad(values, ends, mode="edge")
+            return jnp.moveaxis(filled.reshape(*values.shape[:-1], n_pieces, -1), -2, 0)
+
+        wavelengths_nm = wavenumber_cm_to_nm(self.nu_grid.array(dtype))
+        whole = (
+            dtau,
+            wavelengths_nm,
+            jnp.broadcast_to(albedo, wavelengths_nm.shape),
+            [continuum.coefficients_nm5 for continuum in self.cia],
+        )
+        return jax.lax.map(leaving, jax.tree.map(cut, whole)).ravel()[: self.n_nu]
+
+    @eqx.filter_jit
     def emergent_flux(self) -> Array:
         """Flux leaving the top of the atmosphere, shape ``(K, n_nu)``.
 

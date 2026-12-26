@@ -20,7 +20,6 @@ import jax.numpy as jnp
 import numpy as np
 from exojax.database.core.broadening import gamma_hitran, normalized_doppler_sigma
 from exojax.database.core.line_strength import line_strength
-from exojax.opacity._common.lsd import inc2D_givenx
 from exojax.utils.constants import Patm, Tref_original
 from exojax.utils.instfunc import resolution_eslog
 from jaxtyping import Array
@@ -177,11 +176,9 @@ class LineListOpacity(eqx.Module):
         Returns:
             Cross-section [cm^2/molecule], shape ``(n_layers, n_nu)``.
         """
-        # One layer at a time, or the memory grows by the number of layers. The reverse
-        # slope sums a layer again and keeps nothing of it.
+        # One layer at a time, or the memory grows by the number of layers.
         return jax.lax.map(
-            jax.checkpoint(lambda layer: self._layer(*layer)),
-            (temperature, pressure, share),
+            lambda layer: self._layer(*layer), (temperature, pressure, share)
         )
 
     def _layer(self, temperature, pressure, share):
@@ -212,15 +209,18 @@ class LineListOpacity(eqx.Module):
         n_wide = self.wide_grid.shape[0]
         place = self.place + self.steps_per_bar * pressure
         index = jnp.clip(jnp.floor(place), 0, n_wide - 2).astype(int)
+        after = jnp.clip(place - index, 0.0, 1.0)
         widths = jnp.geomspace(jnp.min(width), jnp.max(width), self.n_widths)
-        density = inc2D_givenx(
-            jnp.zeros((n_wide, self.n_widths)),
-            strength,
-            jnp.clip(place - index, 0.0, 1.0),
-            index,
-            width,
-            widths,
-        )
+        below = jnp.clip(jnp.searchsorted(widths, width) - 1, 0, self.n_widths - 2)
+        step = widths[below + 1] - widths[below]
+        # Lines that are all as wide leave no step between the widths.
+        wider = (width - widths[below]) / jnp.where(step > 0, step, 1.0)
+
+        def wave(of_lines):
+            """Fourier transform of a sum over lines, shared between the points."""
+            points = jnp.zeros(n_wide).at[index].add(of_lines * (1.0 - after))
+            points = points.at[index + 1].add(of_lines * after)
+            return jnp.fft.rfft(points, 2 * n_wide)
 
         # A Voigt profile has the Fourier transform exp(-width q - variance q**2 / 2).
         # Cut at the highest frequency of the grid it rings, and a narrow line is
@@ -228,13 +228,15 @@ class LineListOpacity(eqx.Module):
         # points and keeps its area, its variance and its far wings.
         q = 2.0 * jnp.sin(jnp.pi * jnp.fft.rfftfreq(2 * n_wide))
 
-        def add(total, lines_of_one_width):
-            strengths, one_width = lines_of_one_width
-            wave = jnp.fft.rfft(strengths, 2 * n_wide)
-            return total + wave * jnp.exp(-one_width * q), None
+        # One width at a time, and the reverse slope sums it again, so that neither
+        # keeps an array for each width.
+        @jax.checkpoint
+        def add(total, one):
+            here = (below == one) * (1.0 - wider) + (below + 1 == one) * wider
+            return total + wave(strength * here) * jnp.exp(-widths[one] * q), None
 
-        total, _ = jax.lax.scan(add, jnp.zeros_like(q) * 1j, (density.T, widths))
-        total = total - jnp.fft.rfft(density @ widths, 2 * n_wide) * self.repeats
+        total, _ = jax.lax.scan(add, jnp.zeros_like(q) * 1j, jnp.arange(self.n_widths))
+        total = total - wave(strength * width) * self.repeats
         profile = jnp.fft.irfft(total * jnp.exp(-variance * q**2 / 2), 2 * n_wide)
         wide = jnp.maximum(profile[:n_wide], 0.0) * self.resolution / self.wide_grid
         return wide[self.n_before : self.n_before + self.n_nu]

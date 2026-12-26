@@ -19,11 +19,12 @@ Line opacities need float64. The line list of a gas is downloaded from HITRAN th
 time that it is used, to `~/.cache/skyscapes/exojax`: a few minutes and 90 MB for water.
 All isotopologues of a gas are read, in the shares found on Earth.
 `from_engines` accepts prebuilt opacity implementations and calls their
-`xsmatrix(temperature, pressure, share)` directly, where `share` is the part of the molecules that are the gas. External engines retain their own precision
-requirements.
+`xsmatrix(temperature, pressure, share)` for one layer at a time, with arrays of one number, where `share` is the part of the
+molecules that are the gas. It returns an array of shape `(1, n_nu)`. External engines retain their own precision requirements.
 
 ```python notest
 import jax.numpy as jnp
+import numpy as np
 from hwoutils.precision import enable_x64
 from skyscapes.physical_model import ExoJaxEmissionModel
 from skyscapes.physical_model.exojax import (
@@ -52,34 +53,73 @@ model = ExoJaxEmissionModel.from_default_setup(
     air, surface_pressure_bar=10**0.006
 )
 
-wavelength_nm = jnp.linspace(4000.0, 18500.0, 1000)
+nu = np.asarray(model.nu_grid.values)  # wavenumbers [cm^-1], ascending
 flux_jy = model.flux_density_jy(
-    wavelength_nm, Rp_Rearth=jnp.array([1.0]), distance_pc=10.0
-)  # shape (W, K)
-tb = model.brightness_temperature()  # shape (K, n_nu), on model.nu_grid
+    1e7 / nu, Rp_Rearth=jnp.array([1.0]), distance_pc=10.0
+)  # shape (n_nu, K)
 ```
 
-The 11 micron window sees the warm ground, the 15 micron CO2 band sees the
-cold tropopause, and the 9.6 micron ozone band sits in between. Plot `tb`
-against the wavelength grid to read those temperatures off the model.
-
-**The default grid is a sketch.** Its 6000 points stand 0.14 to 0.64 cm$^{-1}$ apart, and most lines are narrower than that. The
-flux is then too high where lines are dense. For this Earth, averaged at a resolution of 100, it is 46 percent too high in the band
-of water from 5.9 to 6.9 microns and 12 percent in that of CO2 from 13.8 to 16.5 microns, and at single places up to 75 and 26
-percent. For a number that counts, take one band at a time and a point for every 1/300000 of the wavelength:
+That is every line on its own: 919000 points. An instrument sees means over its bins. For a resolution of 100:
 
 ```python notest
-import numpy as np
+def in_bins(values, nu, edges_nm):
+    """Mean of a spectrum over each bin, by the trapezium rule."""
+    steps = (values[1:] + values[:-1]) / 2 * np.diff(nu)
+    area = np.concatenate([[0.0], np.cumsum(steps)])
+    at = 1e7 / edges_nm
+    return np.diff(np.interp(at, nu, area)) / np.diff(at)
 
-low_nm, high_nm = 5900.0, 6900.0
-band = ExoJaxEmissionModel.from_default_setup(
-    air,
-    surface_pressure_bar=10**0.006,
-    low_nm=low_nm,
-    high_nm=high_nm,
-    n_wavenumbers=int(3e5 * np.log(high_nm / low_nm)),
+
+edges_nm = np.geomspace(4000.0, 18500.0, 154)
+seen_jy = in_bins(np.asarray(flux_jy[:, 0]), nu, edges_nm)
+```
+
+The window at 11 microns sees the warm ground, the band of CO2 at 15 microns sees the cold tropopause, and the band of ozone
+at 9.6 microns sits in between. `model.brightness_temperature()`, of shape `(K, n_nu)`, gives the temperature that each point of the
+grid sees.
+
+(thermal-spectral-grid)=
+## Thermal spectral grid
+
+How fine must the grid be, and what does it cost?
+
+`resolving_power` says how close the points stand: a wavelength over the step between two of them. The default is 600000, as for
+reflected light and for the same reason. High up, where the air is thin, a line is no wider than the motion of its molecules makes
+it, and [the grid must follow that](../explanation/physical_models.md#exojax-spectral-grid-notes). A coarser grid makes such lines too
+wide.
+
+This is the largest error of the flux of the Earth above, averaged at a resolution of 100, in percent. It is measured against a grid of
+2000000 or more:
+
+| `resolving_power` | H2O 6.3 um | CO2 15 um | O3 9.6 um | CH4 7.7 um | CO2 4.3 um | window at 11 um |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 50000 | +9.5 | +5.1 | -0.8 | +3.0 | +57 | 0.0 |
+| 100000 | +4.2 | +2.6 | -0.2 | +1.8 | +28 | 0.0 |
+| 300000 | +0.3 | +0.5 | +0.1 | +0.2 | +5.5 | 0.0 |
+| 500000 | +0.1 | +0.1 | 0.0 | 0.0 | +0.6 | 0.0 |
+| **600000** | +0.1 | 0.0 | 0.0 | 0.0 | -0.3 | 0.0 |
+
+The light at 4.3 microns comes from the thinnest air, so that band is the hardest. Below 500000 it is off by more than 1 percent, and
+the library warns. At a resolution of 1000 the default is within 0.8 percent. For 6 mbar of CO2, as on Mars, it is within 0.4 percent at 100
+and 0.9 at 1000, and 300000 gives 7 and 10 percent too little. Next to a complete sum of Voigt functions over the same lines, the
+default is within 0.1 percent in each of the five bands.
+
+The other choices matter less. The four angles of the engine give the flux within 0.07 percent of what 32 give, and 100 layers
+within 0.14 percent of 200. 25 layers are off by up to 3 percent.
+
+A right spectrum takes time. The model above, with its five gases and 100 layers, takes about five minutes on one core of a laptop and
+2.4 GB. Its reverse slope takes some four times as long and 3 to 4.5 GB. The time grows with the number of
+points, layers and gases, so take only the part of the spectrum that you need. Lines up to 600 cm$^{-1}$ beyond the ends are
+summed too, for their wings, so half the range takes more than half the time:
+
+```python notest
+window = ExoJaxEmissionModel.from_default_setup(
+    air, surface_pressure_bar=10**0.006, low_nm=10000.0, high_nm=11000.0
 )
 ```
+
+For a look at a whole spectrum, `resolving_power=5e4, n_layers=25` takes ten seconds. The table says how wrong it is, and the library
+warns. `n_wavenumbers` sets the number of points itself and overrides `resolving_power`.
 
 ## One atmosphere for reflected and thermal light
 

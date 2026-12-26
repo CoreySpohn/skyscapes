@@ -46,6 +46,11 @@ def _absorption(pairs, temperature, pressure, gravity, rt_engine):
     if total is None:
         shape = (pressure.shape[0], rt_engine.nu_grid.shape[0])
         total = jnp.zeros(shape, dtype=temperature.dtype)
+    return _only_absorbs(total)
+
+
+def _only_absorbs(total):
+    """Return the contribution of an optical depth that scatters nothing."""
     zeros = jnp.zeros_like(total)
     return Contribution(dtau_total=total, dtau_scatter=zeros, moments=jnp.ones(1))
 
@@ -84,12 +89,31 @@ class Absorption(AbstractAbsorption):
             absorption optical depth, shape ``(n_layers, n_nu)``; the
             scattering fields are zero.
         """
-        pairs = (
-            (s, s.opa.xsmatrix(Tarr, pressure, share))
-            for s, share in zip(species, shares, strict=True)
-            if s.opa is not None
+        absorbing = [
+            (s, x) for s, x in zip(species, shares, strict=True) if s.opa is not None
+        ]
+        if not absorbing:
+            return _absorption((), Tarr, pressure, gravity, rt_engine)
+        gases, shares = zip(*absorbing, strict=True)
+        # Optical depth of each gas and layer for a cross-section of 1 cm^2.
+        one = jnp.ones((len(Tarr), 1), dtype=Tarr.dtype)
+        columns = tuple(
+            gas_depth([(s, one)], pressure, gravity, rt_engine) for s in gases
         )
-        return _absorption(pairs, Tarr, pressure, gravity, rt_engine)
+
+        # The gases of a layer are added up before the next layer, or each gas would
+        # hold a matrix. The reverse slope sums a layer again and keeps nothing of it.
+        @jax.checkpoint
+        def of_layer(layer):
+            temperature, at, parts, amounts = layer
+            total = jnp.zeros((), dtype=Tarr.dtype)
+            for s, part, amount in zip(gases, parts, amounts, strict=True):
+                xs = s.opa.xsmatrix(temperature[None], at[None], part[None])
+                total = total + amount * jnp.squeeze(xs, axis=0)
+            return total
+
+        layers = Tarr, jnp.asarray(pressure), shares, columns
+        return _only_absorbs(jax.lax.map(of_layer, layers))
 
 
 # Shares of a gas at which a fit keeps its cross-sections. Between them they are read on

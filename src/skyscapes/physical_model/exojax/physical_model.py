@@ -40,15 +40,12 @@ References:
 from __future__ import annotations
 
 import inspect
-import warnings
-from math import ceil, log
 from pathlib import Path
 from typing import Any
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-import numpy as np
 from exojax.rt import ArtReflectPure
 from exojax.rt.toon import params_hemispheric_mean
 from exojax.rt.twostream import solve_fluxadding_twostream
@@ -76,8 +73,9 @@ from .components import (
 )
 from .components.base import of_planet
 from .components.species import (
+    DEFAULT_RESOLVING_POWER,
     _prepare_species,
-    _wavenumbers,
+    _spectral_grid,
     _WhenNeeded,
     volume_shares,
 )
@@ -85,30 +83,8 @@ from .components.species import (
 # Default molecule set. Replace via ``molecules=...``.
 DEFAULT_MOLECULES: tuple[str, ...] = ("H2O", "CO2", "CH4", "O2", "O3")
 
-# Sampling resolving power at which the step of the grid is 2.4 Doppler widths (standard
-# deviations) of CO2 at 220 K. A line shared by two points then keeps its width.
-DEFAULT_RESOLVING_POWER = 6.0e5
 # Below this the light at a resolution of 140 is off by more than 3 parts per thousand.
 _COARSE_RESOLVING_POWER = 3.0e5
-
-
-def grid_resolving_power(nu_grid: Array) -> float:
-    """Sampling resolving power of an ascending logarithmic wavenumber grid.
-
-    Returns ``N / ln(nu_max / nu_min)`` for the ESLOG grid of the line
-    opacity (Kawahara et al. 2022, ApJS 258, 31, Sec. 2.1.2). This uses
-    the point-count convention; the interval-count value is smaller by
-    a relative fraction 1/N.
-    Intended for setup diagnostics, outside JIT.
-
-    Args:
-        nu_grid: Ascending logarithmic wavenumber grid [cm^-1], shape
-            ``(N,)``.
-
-    Returns:
-        Resolving power (dimensionless) of the grid sampling.
-    """
-    return len(nu_grid) / log(float(nu_grid[-1]) / float(nu_grid[0]))
 
 
 class _ReflectPure(ArtReflectPure):
@@ -223,38 +199,16 @@ def build_exojax_engines(
         databases_dir = str(Path.home() / ".cache" / "skyscapes" / "exojax")
     Path(databases_dir).mkdir(parents=True, exist_ok=True)
 
-    if n_wavenumbers is None:
-        if (
-            resolving_power is None
-            or not np.isfinite(resolving_power)
-            or resolving_power <= 0
-        ):
-            raise ValueError(
-                "resolving_power must be positive and finite when "
-                "n_wavenumbers is None."
-            )
-        n_wavenumbers = ceil(resolving_power * log(high_nm / low_nm))
-    # Replace ExoJAX's generic R < 700000 warning with the reflected-band
-    # criterion below, which also distinguishes line lists from PSG tables.
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message=r"Resolution may be too small\. R=",
-            category=UserWarning,
-            module=r"exojax\.utils\.grids",
-        )
-        nu_grid = _wavenumbers(low_nm, high_nm, n_wavenumbers)
-    R_grid = grid_resolving_power(nu_grid)
-    if R_grid < _COARSE_RESOLVING_POWER and uses_line_lists:
-        warnings.warn(
-            f"R_grid={R_grid:.0f}: line-resolved band depths are biased deep "
-            f"at coarse grids (R_grid < {_COARSE_RESOLVING_POWER:.0f}), by 2 percent "
-            "at 150000 for water at 940 nm. See ExoJAX spectral grid notes: "
-            "https://skyscapes.readthedocs.io/en/latest/explanation/"
-            "physical_models.html#exojax-spectral-grid-notes",
-            UserWarning,
-            stacklevel=2,
-        )
+    nu_grid = _spectral_grid(
+        low_nm,
+        high_nm,
+        n_wavenumbers,
+        resolving_power,
+        coarsest=_COARSE_RESOLVING_POWER if uses_line_lists else 0.0,
+        harm="line-resolved band depths are biased deep, by 2 percent at 150000 "
+        "for water at 940 nm",
+        page="explanation/physical_models.html#exojax-spectral-grid-notes",
+    )
 
     rt_engine = _WhenNeeded(
         _reflection_rt,

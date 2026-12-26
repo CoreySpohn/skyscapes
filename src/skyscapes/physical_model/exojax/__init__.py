@@ -42,6 +42,7 @@ from .components import (
     build_bulk_prebuilt,
     build_species_prebuilt,
 )
+from .components.species import grid_resolving_power
 from .emission import (
     DEFAULT_EMISSION_MOLECULES,
     ExoJaxEmissionModel,
@@ -52,7 +53,6 @@ from .physical_model import (
     DEFAULT_MOLECULES,
     ExoJaxPhysicalModel,
     build_exojax_engines,
-    grid_resolving_power,
 )
 from .presets import (
     EARTH_ARCHEAN_VMRS,
