@@ -39,7 +39,12 @@ from jaxtyping import Array
 from optixstuff.spectral import Band, spectral_breaks
 from zodi import AbstractDustAmplitude, DensityDust, SurfaceBrightnessDust
 
-from ._los import DiskFrameSample, _sincos_deg, los_integrate_scattered
+from ._los import (
+    DiskFrameSample,
+    _sincos_deg,
+    los_integrate_scattered,
+    nodes_that_serve,
+)
 from ._phase import henyey_greenstein
 from .amplitude import (
     as_leaf_amplitude,
@@ -109,16 +114,15 @@ class ParametricDisk(AbstractDisk):
         spectrum: Relative scattering spectrum, one at its reference
             wavelength; ``None`` is gray.
         n_los_nodes: Static number of Gauss-Legendre nodes per line of sight.
-            Seen from above they lie evenly in depth. Along a ray that crosses the
-            disk at a slant they lie evenly in the logarithm of the radius, outside
-            the inner radius. So 64 serve at every tilt: they reach 1e-8 of the peak
-            face-on, and 0.003 for an ExoVista-like ring of ``dror`` 0.05 at 88.5
-            deg. A ring much narrower than the disk that holds it needs more when it
-            is seen nearly edge-on, about 2.5 ln(outer / inner radius) times its
-            steeper slope, or radii that lie closer to it: slopes of 20 between 0.5
-            and 12 AU are wrong by 0.2 at 64 nodes and by 0.003 at 192. Float64
-            images converge to about 1e-7 of their peak, the vertical tail the window
-            drops (``TAIL_TOLERANCE``).
+            ``None`` chooses it when the disk is built, 64 to 512, from the widths of
+            its surface density: rings are then right to a few 1e-3 of their peak at
+            every tilt. The number stays when a value of the finished disk is changed,
+            so a fit that may narrow the ring, and a disk built from traced values,
+            state the number: about 2.5 ln(outer / inner radius) times the steeper
+            slope of the narrowest ring, at least 64. Slopes of 20 between 0.5 and 12
+            AU are wrong by 0.2 at 64 nodes and by 0.003 at 192. Float64 images
+            converge to about 1e-7 of their peak, the vertical tail the window drops
+            (``TAIL_TOLERANCE``).
         flux_scale: Dimensionless factor on the radiance, default one; exactly
             degenerate with ``amplitude.level``.
         zero_point_jy: Optional monochromatic flux zero point of the calibration
@@ -134,12 +138,17 @@ class ParametricDisk(AbstractDisk):
     phase: AbstractPhaseFunction
     amplitude: AbstractDustAmplitude = eqx.field(converter=as_leaf_amplitude)
     spectrum: AbstractScatteringSpectrum | None = eqx.field(default=None, kw_only=True)
-    n_los_nodes: int = eqx.field(static=True, kw_only=True)
+    n_los_nodes: int | None = eqx.field(static=True, default=None, kw_only=True)
     flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
     zero_point_jy: float | None = eqx.field(static=True, default=None, kw_only=True)
     calibration_band: Band | None = eqx.field(static=True, default=None, kw_only=True)
 
     profile_id: ClassVar[str] = "parametric-disk"
+
+    def __post_init__(self):
+        """Choose the number of nodes where none is given."""
+        if self.n_los_nodes is None:
+            self.n_los_nodes = nodes_that_serve(self.surface_density, self.vertical)
 
     def __check_init__(self):
         """Validate the node count and the amplitude."""
@@ -392,7 +401,7 @@ def from_augereau(
     Ag_grid,
     amplitude,
     reference_wavelength_nm,
-    n_los_nodes,
+    n_los_nodes=None,
     flux_scale=1.0,
     zero_point_jy=None,
     calibration_band=None,
@@ -430,7 +439,8 @@ def from_augereau(
         amplitude: ``DensityDust`` of profile ``"parametric-disk"`` or a
             ``SurfaceBrightnessDust``.
         reference_wavelength_nm: Wavelength at which the spectrum is one [nm].
-        n_los_nodes: Gauss-Legendre nodes per line of sight.
+        n_los_nodes: Gauss-Legendre nodes per line of sight; ``None`` chooses them
+            as :class:`ParametricDisk` does.
         flux_scale: Dimensionless factor on the radiance, default one.
         zero_point_jy: Optional calibration zero point [Jy].
         calibration_band: Optional calibration ``Band``.
@@ -527,7 +537,7 @@ def from_exovista(
     Ag_grid,
     amplitude,
     reference_wavelength_nm,
-    n_los_nodes,
+    n_los_nodes=None,
     flux_scale=1.0,
     zero_point_jy=None,
     calibration_band=None,
@@ -563,7 +573,8 @@ def from_exovista(
         amplitude: ``DensityDust`` of profile ``"parametric-disk"`` or a
             ``SurfaceBrightnessDust``.
         reference_wavelength_nm: Wavelength at which the spectrum is one [nm].
-        n_los_nodes: Gauss-Legendre nodes per line of sight.
+        n_los_nodes: Gauss-Legendre nodes per line of sight; ``None`` chooses them
+            as :class:`ParametricDisk` does.
         flux_scale: Dimensionless factor on the radiance, default one.
         zero_point_jy: Optional calibration zero point [Jy].
         calibration_band: Optional calibration ``Band``.

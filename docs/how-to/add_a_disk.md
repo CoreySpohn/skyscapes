@@ -56,12 +56,13 @@ one leaves the others alone.
 - `amplitude`: `SurfaceBrightnessDust(level=3, reference_radius_au=3.0)` fixes the
   level by the brightness at the reference radius, as in
   [disk calibration](../explanation/disk_calibration.md).
-- `n_los_nodes`: how many Gauss-Legendre nodes the line-of-sight integral uses.
-  A thin disk like this one is right to 0.001 of its peak with 64 at every tilt, and so
-  is one with an e-folding height of 3 AU. A ring that is much narrower than the space
-  between `inner_radius_AU` and `outer_radius_AU` needs more when it is seen nearly
-  edge-on: about 2.5 times its steeper slope times the logarithm of the ratio of the two
-  radii.
+- `n_los_nodes`: how many Gauss-Legendre nodes the line-of-sight integral uses. Leave it
+  out and the disk chooses the number from the width of its ring, so that its image is
+  right to a few thousandths of the peak at every tilt: 64 for this one, more for a ring
+  that is much narrower than the space between `inner_radius_AU` and `outer_radius_AU`.
+  The number stays with the finished disk. For a fit that may make the ring narrower, and
+  for a disk built inside a compiled function, state it: about 2.5 times the steeper slope
+  of the narrowest ring times the logarithm of the ratio of the two radii, and at least 64.
 
 ```{code-cell} ipython3
 disk = ParametricDisk(
@@ -78,8 +79,8 @@ disk = ParametricDisk(
     ),
     phase=AnchoredHenyeyGreensteinPhase(g=jnp.array([0.4])),
     amplitude=SurfaceBrightnessDust(level=3, reference_radius_au=3.0),
-    n_los_nodes=64,
 )
+print(disk.n_los_nodes)
 ```
 
 To fit a scattered-light disk in the literature's parametrization (Augereau et

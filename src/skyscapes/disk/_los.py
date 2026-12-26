@@ -16,9 +16,11 @@ import math
 from collections.abc import Callable
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import deg2rad
+from hwoutils.leaves import is_concrete
 from hwoutils.numerics import eps, safe_sqrt
 from hwoutils.precision import like
 from hwoutils.quadrature import gauss_legendre_rule
@@ -39,6 +41,11 @@ _SLANTED = 0.1
 # Radius, over the outer one, inside which nodes are even in y and not in ln r.
 _CORE = 1e-3
 
+# Node counts to choose from, and the error that decides, over the brightest ray of a
+# disk seen edge-on. 64 is the least that resolves a thick layer at every tilt.
+_NODE_COUNTS = (64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512)
+_EDGE_ON_ERROR = 1e-3  # tol: algorithm, fraction of the brightest ray
+
 HeightBounds = Callable[[Array, Array, float], Array]
 
 
@@ -54,6 +61,67 @@ def _sincos_deg(degrees, xp):
         xp.where(quarter < 2, one, -one) * xp.where(odd, cosine, sine),
         xp.where((quarter == 0) | (quarter == 3), one, -one)
         * xp.where(odd, sine, cosine),
+    )
+
+
+def nodes_that_serve(surface_density, vertical) -> int:
+    """Return the least node count that resolves a disk seen edge-on.
+
+    The rays of :func:`los_integrate_scattered` lie in the midplane there and cross the
+    whole disk, so a narrow ring is the shortest piece of them. Their light is summed on
+    the host, isotropic and from the density along the line of nodes, with each count
+    and with 8192 even steps. Tilted images of rings are then right to a few 1e-3 of
+    their peak: the phase function and the layer cost a factor of up to about five.
+
+    Args:
+        surface_density: The ``AbstractSurfaceDensity`` of the disk.
+        vertical: Its ``AbstractVerticalProfile``.
+
+    Returns:
+        The number of nodes, 64 to 512.
+
+    Raises:
+        ValueError: If a number of the disk is traced, or 512 nodes are too few.
+    """
+    if not is_concrete(surface_density, vertical):
+        raise ValueError(
+            "the number of nodes along a line of sight follows from the numbers of the "
+            "disk, which a compiled function does not know: give n_los_nodes, or build "
+            "the disk outside of it"
+        )
+    with jax.ensure_compile_time_eval():
+        inner = float(surface_density.inner_radius_AU)
+        outer = float(surface_density.outer_radius_AU)
+        first = inner if inner > 0 else _CORE * outer
+        log_r = np.linspace(math.log(first), math.log(outer), 8193)
+        r = jnp.asarray(np.exp(log_r))
+        light = surface_density(r, jnp.zeros_like(r)) / (vertical.height_AU(r) * r**2)
+        light = np.abs(np.asarray(light))
+
+    # The chart of los_integrate_scattered at 90 degrees, one row for each ray.
+    x = np.concatenate([[0.0], np.exp(log_r[:-1:128])])[:, None]
+    core = np.hypot(x, _CORE * outer)
+    rim_t = np.arcsinh(np.sqrt(np.maximum(inner**2 - x**2, 0)) / core)
+    reach = np.arcsinh(np.sqrt(outer**2 - x**2) / core) - rim_t
+
+    def rays(nodes, weights):
+        t = np.abs(nodes) * reach + rim_t
+        there = np.interp(np.log(np.hypot(x, core * np.sinh(t))), log_r, light)
+        return (there * core * np.cosh(t) * reach) @ weights
+
+    steps = 8192
+    truth = rays((2 * np.arange(steps) + 1) / steps - 1, np.full(steps, 2 / steps))
+    most = _EDGE_ON_ERROR * truth.max()
+    for n in _NODE_COUNTS:
+        worst = np.abs(rays(*gauss_legendre_rule(-1, 1, n)) - truth).max()
+        if worst <= most:
+            return n
+    raise ValueError(
+        f"{n} nodes along a line of sight leave an error of "
+        f"{worst / truth.max():.2g} of the brightest ray of this disk seen edge-on: "
+        "its ring or a taper is too narrow for the space between inner_radius_AU and "
+        "outer_radius_AU. Bring the radii closer to the ring, widen the taper, or give "
+        "n_los_nodes to accept a number"
     )
 
 

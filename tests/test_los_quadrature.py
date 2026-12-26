@@ -279,6 +279,48 @@ def test_a_flat_ring_at_every_tilt(incl, vertical):
     np.testing.assert_allclose(image, truth, rtol=0, atol=most * truth.max())
 
 
+def test_a_narrow_ring_chooses_its_nodes():
+    """Fails if a ring that is narrow beside its disk is built with too few nodes.
+
+    Slopes of 20 at 2.5 AU between 0.5 and 12 AU, seen at 85 and 90 degrees at the star
+    and at the tip of the ring. 64 nodes are wrong by 0.2 of the brightest ray there.
+    The components give the same number inside a compiled function, the finished disk
+    keeps it there when a slope is traced, and a disk built from a traced slope is
+    refused with the way out. Tolerance basis: 1024 nodes, and the few 1e-3 that the
+    docstring states.
+    """
+
+    def ring(slope, **nodes):
+        return ParametricDisk(
+            surface_density=TwoPowerLawRadialProfile(2.5, slope, -20, 0.5, 12, 0.05),
+            vertical=GaussianVerticalProfile(0.05, 1.0, 2.5),
+            phase=AnchoredHenyeyGreensteinPhase(g=jnp.array([0.4])),
+            amplitude=_UNIT,
+            **nodes,
+        )
+
+    @eqx.filter_jit
+    def image(disk, slope):
+        parts = known.surface_density, known.vertical, known.phase, known.amplitude
+        assert ParametricDisk(*parts).n_los_nodes == known.n_los_nodes
+        disk = eqx.tree_at(lambda d: d.surface_density.inner_slope, disk, slope)
+        x, incl = jnp.array([0.0, 2.4, 0.0, 2.4]), jnp.array([85.0, 85.0, 90.0, 90.0])
+        return jax.vmap(
+            lambda x, i: disk._gray_integral(
+                jnp.array(500.0), jnp.array(0.0), x, i, jnp.array(0.0)
+            )
+        )(x, incl)
+
+    known, slope = ring(20.0), jnp.array(20.0)
+    truth = image(ring(20.0, n_los_nodes=1024), slope)
+    atol = 5e-3 * float(truth.max())
+    np.testing.assert_allclose(image(known, slope), truth, rtol=0, atol=atol)
+    with pytest.raises(ValueError, match="give n_los_nodes"):
+        eqx.filter_jit(ring)(slope)
+    with pytest.raises(ValueError, match="Bring the radii closer"):
+        ring(500.0)
+
+
 def test_a_thick_disk_needs_more_than_31_line_of_sight_nodes():
     """Fails if 31 nodes stop under-resolving a thick disk, or 64 stop resolving it.
 
