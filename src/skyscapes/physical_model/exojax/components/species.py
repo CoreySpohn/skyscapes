@@ -26,6 +26,13 @@ formulas are those of He et al. (2021), Atmos. Chem. Phys. 21, 14927, CC BY 4.0.
 
 Every other gas takes one polarizability for all light from ExoJAX, which warns if it
 knows no King factor and takes 1, as for H2, He and H2O.
+
+**Isotopologues.** A gas is the mixture found on Earth. Its line list is read with every
+isotopologue, and the strengths of HITRAN hold their terrestrial shares already, so a
+cross-section is that of the mean molecule and the molar mass is the mean one too. The
+rare ones matter more than their share, because their lines still absorb more where
+those of the main one are black. They have 0.5 percent of the strength of the O2 band at
+760 nm, and take away 7.5 percent of the light that an Earth reflects at its bottom.
 """
 
 from __future__ import annotations
@@ -48,6 +55,7 @@ from exojax.opacity import OpaPremodit
 from exojax.opacity.opacont import OpaRayleigh
 from exojax.opacity.rayleigh import xsvector_rayleigh_gas_from_refractive_index
 from exojax.utils.grids import wavenumber_grid
+from exojax.utils.isotopes import molmass_hitran
 from hwoutils.conversions import nm_to_wavenumber_cm
 from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import require_float64
@@ -109,7 +117,7 @@ class MolecularSpecies(eqx.Module):
             record a model keeps; it is filled from the model's atmosphere
             at read time.
         name: Molecule name, e.g. ``"H2O"``.
-        molmass: Molar mass [g/mol].
+        molmass: Molar mass [g/mol], the mean over the isotopologues of the gas.
         opa: Opacity engine. Either an ExoJAX ``OpaPremodit`` (for
             HITRAN-backed line-list molecules; a file keeps how to make it, so
             reading one needs the line list) or
@@ -318,6 +326,13 @@ def _build_rayleigh_xs(
     return ray.xsvector()
 
 
+def _lead_isotopologue(mdb: Any) -> int:
+    """HITRAN's number of the isotopologue with the largest share of the strength."""
+    numbers, strengths = np.asarray(mdb.isoid), mdb.line_strength_ref_original
+    kinds = np.unique(numbers)
+    return int(kinds[np.argmax([np.sum(strengths[numbers == k]) for k in kinds])])
+
+
 def _read_premodit(
     *,
     name: str,
@@ -328,14 +343,21 @@ def _read_premodit(
     crit: float,
     temperature_range_K: tuple[float, float],
 ) -> tuple[Any, float]:
-    """Read the HITRAN lines of one molecule into (``OpaPremodit``, molar mass)."""
+    """Read the HITRAN lines of one molecule into (``OpaPremodit``, molar mass).
+
+    Every isotopologue is read, each line with its own strength, lower energy and
+    broadening by air. ExoJAX takes one partition sum and one molar mass for all of
+    them, here the sum of the leading one and the mean mass. From 150 to 320 K the
+    strengths of the others are then off by 0.7 percent at most, and the thermal widths
+    of their lines by 5 percent at most.
+    """
     if databases_dir is None:
         databases_dir = Path.home() / ".cache" / "skyscapes" / "exojax"
         databases_dir.mkdir(parents=True, exist_ok=True)
     mdb = MdbHitran(
         str(Path(databases_dir) / database_path_hitran12(name)),
         nurange=[nu_min, nu_max],
-        isotope=1,
+        isotope=None,  # all, and the molar mass is then the mean one
         crit=crit,
         activation=False,
     )
@@ -347,6 +369,7 @@ def _read_premodit(
         if mdb.engine == "vaex":
             mdb.df.close()
         del mdb.df
+    mdb.isotope = _lead_isotopologue(mdb)
     opa = OpaPremodit(mdb=mdb, nu_grid=nu_grid, auto_trange=list(temperature_range_K))
     return opa, float(mdb.molmass)
 
@@ -391,7 +414,7 @@ def build_species_prebuilt(
             zeros (negligible in the thermal infrared).
 
     Returns:
-        Tuple ``(molmass, opa, rayleigh_xs)``: molar mass [g/mol], the
+        Tuple ``(molmass, opa, rayleigh_xs)``: mean molar mass [g/mol], the
         opacity engine (``None`` when HITRAN has no lines in the range), and
         the Rayleigh cross-section [cm^2/molecule] on ``nu_grid``.
 
@@ -529,13 +552,13 @@ def _check_species_planet_axis(gases, n_planets: int, rt_engine) -> None:
 def recipe_default_molmass(name: str) -> float:
     """Molar mass [g/mol] that the opacity of a molecule carries.
 
-    It is that of the recipe for tabulated cross sections, and otherwise
-    ExoJAX's ``molinfo.molmass``, the mass of the main isotope, which the
-    line list gives too. So it also serves where a molecule has no HITRAN
+    It is that of the recipe for tabulated cross sections, and otherwise the
+    mean over the isotopologues of HITRAN in their terrestrial shares, which
+    the line list gives too. So it also serves where a molecule has no HITRAN
     lines in the configured wavenumber range.
 
     Args:
-        name: Molecule name known to ExoJAX's ``molinfo``.
+        name: Molecule name known to HITRAN or to ExoJAX's ``molinfo``.
 
     Returns:
         Molar mass [g/mol].
@@ -543,6 +566,9 @@ def recipe_default_molmass(name: str) -> float:
     recipe = MOLECULE_RECIPES.get(name)
     if recipe is not None and recipe.psg_xs_molmass is not None:
         return recipe.psg_xs_molmass
+    masses, _ = molmass_hitran()
+    if name in masses:
+        return float(masses[name][0])
     try:
         return float(molinfo.molmass(name))
     except KeyError:

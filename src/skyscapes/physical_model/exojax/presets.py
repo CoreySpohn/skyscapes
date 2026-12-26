@@ -113,10 +113,10 @@ def vmr_dict_to_mmr_dict(
     """Convert volume-mixing-ratio dict to mass-mixing-ratio dict.
 
     The bulk gas has the VMR that is left, ``1 - sum(vmrs)``, and
-    ``MMR = VMR * molmass / mean molmass``. The molar masses are those of the
-    tabulated cross sections, so a column of gas holds the VMR that was asked for. A
-    line list has the mass of the main isotope: with one, a column holds 0.16 percent
-    more SO2 and 0.03 percent more O3. Used internally by
+    ``MMR = VMR * molmass / mean molmass``. The molar masses are those that the
+    cross-sections carry, so a column of gas holds the VMR that was asked for. Each is
+    the mean over the isotopologues of the gas. For O3 and SO2, which come from tables,
+    line lists give the same to 4 parts in 100,000. Used internally by
     :func:`vmr_dict_to_log_mmr_dict`; exposed here for inspection.
 
     Args:

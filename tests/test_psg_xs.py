@@ -141,17 +141,26 @@ def test_a_preset_holds_the_molecules_that_it_names():
     """Fails if a preset takes another molar mass than the opacity of a gas does.
 
     An atmosphere divides the mass of a gas by the molar mass of its opacity, so the
-    numbers of molecules are in the ratio of the volume mixing ratios. The masses are
-    the tabulated ones of the two PSG cross sections and that of H2(16)O by hand.
+    numbers of molecules are in the ratio of the volume mixing ratios. The masses are by
+    hand from the standard atomic weights of the IUPAC (H 1.008, C 12.011, N 14.007,
+    O 15.999, S 32.06), which are means over isotopes, and agree with those of HITRAN to
+    5 parts in 100,000 (literature). The main isotopologues are 26 to 155 lighter.
     """
     vmrs = EARTH_MODERN_VMRS
     mmrs = vmr_dict_to_mmr_dict(vmrs)
-    molecules = {
-        name: mmrs[name] / mass / vmrs[name]
-        for name, mass in (("O3", 47.9982), ("SO2", 64.063), ("H2O", 18.010565))
+    masses = {
+        "H2O": 18.015,
+        "CO2": 44.009,
+        "CH4": 16.043,
+        "O2": 31.998,
+        "O3": 47.997,
+        "CO": 28.010,
+        "N2O": 44.013,
+        "SO2": 64.058,
     }
-    for name in ("O3", "SO2"):
-        np.testing.assert_allclose(molecules[name], molecules["H2O"], rtol=1e-6)
+    assert set(masses) == set(vmrs)
+    molecules = np.array([mmrs[n] / masses[n] / vmrs[n] for n in vmrs])
+    np.testing.assert_allclose(molecules, molecules.mean(), rtol=1e-4)
 
 
 def test_the_modern_earth_has_the_air_that_is_known():

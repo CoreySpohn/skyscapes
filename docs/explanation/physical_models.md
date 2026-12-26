@@ -474,6 +474,14 @@ Line opacities need float64. The line list of a gas is downloaded from HITRAN, a
 the first time that it is used, to `~/.cache/skyscapes/exojax`. A model using only tabulated cross sections supports either
 precision.
 
+A gas is the mixture of isotopologues found on Earth, molecules with other isotopes of the same elements. All of them are read, and
+HITRAN's line strengths hold their terrestrial shares already. The rare ones count for more than their share: in the band of oxygen at
+760 nm they have 0.5 percent of the strength, but an Earth would be 8 percent brighter at the bottom of the band without them,
+in a bin at a resolution of 140. The lines of $^{16}$O$_2$ are black there, and those of $^{16}$O$^{18}$O lie between them.
+Lines are broadened by air. Left out are the broadening by the gas itself, the shift of a line by pressure and the mixing
+of close lines. Against a sum over all lines with the first two in it, the light of a clear Earth on the default grid is off by at most
+0.4 percent in the band of oxygen at 760 nm and 1.3 percent in that of water at 940 nm, in bins at a resolution of 140.
+
 ```python notest
 import jax.numpy as jnp
 from hwoutils.precision import enable_x64

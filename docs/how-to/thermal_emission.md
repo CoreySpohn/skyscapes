@@ -17,6 +17,7 @@ coefficients and mass-mixing ratios below describe a cloud-free Earth twin
 
 Line opacities need float64. The line list of a gas is downloaded from HITRAN the first
 time that it is used, to `~/.cache/skyscapes/exojax`: a few minutes and 90 MB for water.
+All isotopologues of a gas are read, in the shares found on Earth.
 `from_engines` accepts prebuilt opacity implementations and uses their
 `xsmatrix` methods directly. External engines retain their own precision
 requirements.

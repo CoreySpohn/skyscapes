@@ -218,6 +218,7 @@ def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
     class Database:
         engine = "vaex"
         molmass = 32.0
+        isoid, line_strength_ref_original = np.array([1, 2]), np.array([1.0, 0.1])
 
         def __init__(self, *args, activation, **kwargs):
             assert activation is False
@@ -233,6 +234,7 @@ def test_hitran_reader_closes_after_extraction(monkeypatch, failure):
 
     def build_opacity(*, mdb, **kwargs):
         assert events == ["extract", "close"]
+        assert mdb.isotope == 1
         assert not hasattr(mdb, "df")
         if failure == "opacity":
             raise RuntimeError("opacity failed")
@@ -983,6 +985,7 @@ class _Lines:
 
     engine = "vaex"
     molmass = 18.0
+    isoid, line_strength_ref_original = np.array([1]), np.array([1.0])
 
     def __init__(self, *args, **kwargs):
         self.df = type("Frame", (), {"close": lambda self: None})()

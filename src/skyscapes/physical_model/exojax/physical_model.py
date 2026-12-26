@@ -298,7 +298,7 @@ def _assemble_bulk(
 
 # Raise it when a setting of from_default_setup changes its meaning, so that no older
 # file is read again.
-_CACHE_KEY_VERSION = 6
+_CACHE_KEY_VERSION = 7
 
 
 def _cache_key(**settings: Any) -> str:
