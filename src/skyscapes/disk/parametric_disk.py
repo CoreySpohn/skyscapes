@@ -262,7 +262,7 @@ class ParametricDisk(AbstractDisk):
             east_AU=east_AU,
             north_AU=north_AU,
             outer_radius_AU=self.surface_density.outer_radius_AU,
-            height_bounds=self.vertical.height_bounds,
+            height_bound=self.vertical.height_bound,
             n_nodes=self.n_los_nodes,
             inner_radius_AU=self.surface_density.inner_radius_AU,
             split=not self.vertical.smooth,

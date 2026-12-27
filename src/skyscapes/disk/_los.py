@@ -46,7 +46,7 @@ _CORE = 1e-3
 _NODE_COUNTS = (64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512)
 _EDGE_ON_ERROR = 1e-3  # tol: algorithm, fraction of the brightest ray
 
-HeightBounds = Callable[[Array, Array, float], Array]
+HeightBound = Callable[[Array, float], Array]
 
 
 def _sincos_deg(degrees, xp):
@@ -160,7 +160,7 @@ def los_integrate_scattered(
     east_AU,
     north_AU,
     outer_radius_AU,
-    height_bounds: HeightBounds,
+    height_bound: HeightBound,
     n_nodes: int,
     inner_radius_AU=0.0,
     split: bool = False,
@@ -177,8 +177,8 @@ def los_integrate_scattered(
     Coverage. The emitting region of a ray is the intersection of the slab
     ``|z| <= H`` with the cylinder ``x^2 + y^2 <= R^2`` of the surface
     density's outer radius ``R``. ``H`` comes from
-    ``height_bounds(r_lo, r_hi, TAIL_TOLERANCE)``, conservative over the radii
-    ``[r_lo, r_hi]`` the current window reaches: it starts from the whole
+    ``height_bound(r, TAIL_TOLERANCE)`` at the largest radius ``r`` that the
+    current window reaches, where a layer is thickest: it starts from the whole
     chord and shrinks for a fixed number of passes, each conservative because
     the previous window holds every emitting point. Slab and chord are
     intersected in depth without dividing by a vanishing ``cos(i)`` or
@@ -203,8 +203,8 @@ def los_integrate_scattered(
         north_AU: North offsets in AU, broadcastable with east_AU.
         outer_radius_AU: Outer radius of the surface density [AU]; nothing
             emits beyond it.
-        height_bounds: Conservative height bound of the vertical law,
-            ``(r_lo_AU, r_hi_AU, tail_tolerance) -> H_AU``.
+        height_bound: Conservative height bound of the vertical law at a radius and
+            everywhere inside it, ``(r_AU, tail_tolerance) -> H_AU``.
         n_nodes: Number of Gauss-Legendre nodes (static).
         inner_radius_AU: Inner radius of the surface density [AU]; nothing emits
             inside it.
@@ -252,22 +252,12 @@ def los_integrate_scattered(
         )
         return lo, hi
 
-    def reached_radii(lo, hi):
-        y_lo, y_hi = y0 * cos_i + lo * sin_i, y0 * cos_i + hi * sin_i
-        nearest = jnp.where(
-            y_lo * y_hi <= 0,
-            jnp.zeros_like(y_lo),
-            jnp.minimum(jnp.abs(y_lo), jnp.abs(y_hi)),
-        )
-        farthest = jnp.maximum(jnp.abs(y_lo), jnp.abs(y_hi))
-        r_lo = safe_sqrt(x**2 + nearest**2)
-        r_hi = jnp.minimum(safe_sqrt(x**2 + farthest**2), outer)
-        return jnp.minimum(r_lo, r_hi), r_hi
-
-    height = height_bounds(jnp.minimum(jnp.abs(x), outer), outer, TAIL_TOLERANCE)
+    height = height_bound(outer, TAIL_TOLERANCE)
     for _ in range(_WINDOW_PASSES):
-        reached = reached_radii(*window(height))
-        height = jnp.minimum(height, height_bounds(*reached, TAIL_TOLERANCE))
+        y_lo, y_hi = (jnp.abs(y0 * cos_i + end * sin_i) for end in window(height))
+        reached = safe_sqrt(x**2 + jnp.maximum(y_lo, y_hi) ** 2)
+        reached = height_bound(jnp.minimum(reached, outer), TAIL_TOLERANCE)
+        height = jnp.minimum(height, reached)
     lo, hi = window(height)
     width = jnp.maximum(hi - lo, 0.0)
 

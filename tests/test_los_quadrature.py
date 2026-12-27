@@ -389,8 +389,8 @@ def test_legendre_window_captures_the_outer_halo():
         density = (r / 20.0) ** -1.5 * jnp.exp(-0.5 * (sample.z_AU / (hor * r)) ** 2)
         return density / sample.distance_AU**2
 
-    def height_bounds(r_lo, r_hi, tail_tolerance):
-        return np.sqrt(-np.log(tail_tolerance)) * np.sqrt(2.0) * hor * r_hi
+    def height_bound(r, tail_tolerance):
+        return np.sqrt(-np.log(tail_tolerance)) * np.sqrt(2.0) * hor * r
 
     image = los_integrate_scattered(
         integrand,
@@ -399,7 +399,7 @@ def test_legendre_window_captures_the_outer_halo():
         east_AU=radii,
         north_AU=jnp.zeros_like(radii),
         outer_radius_AU=80.0,
-        height_bounds=height_bounds,
+        height_bound=height_bound,
         n_nodes=48,
     )
     expected = (np.asarray(radii) / 20.0) ** -1.5 * np.pi / np.asarray(radii)
