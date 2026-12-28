@@ -168,6 +168,14 @@ tabulated spectra exactly over a band; see [band integrals](band_integrals.md).
 
 - Times are days from the scene epoch; absolute dates are converted once on the
   host with `scene.epoch.days(jd=...)`.
+- **Every body stands where it is at the time that you give, and the time that its light
+  takes is not subtracted.** With the star as the clock, a planet 0.4 AU nearer to us is
+  seen 200 s later in its orbit, and one 2.5 AU farther away 1270 s earlier. At 10 pc
+  this moves an Earth by 4 microarcsec and one at 5.2 AU by 11. Where that matters,
+  ask for each planet at its own time: the time of the exposure minus
+  `ephemeris.position_AU[k, :, 2]` over the speed of light, with `k` from
+  `ephemeris.scene_planet_indices`. This distance is positive away from us, so a nearer
+  planet gets a later time. Two or three rounds settle it.
 - Photon flux densities are photons s$^{-1}$ m$^{-2}$ nm$^{-1}$, radiances are per
   steradian, and wavelengths are nanometres.
 - The frame the positions are given in, and the angle conventions, are defined on the

@@ -986,6 +986,8 @@ class Scene(eqx.Module):
         geometry consumer to reuse the solve; dates must match that solve.
         ``solver`` accepts an orbix.kepler strategy. Stored orbit rates follow
         orbix semantics: editing masses changes barycentric weights, not rates.
+        All bodies are given at the same time. The time that the light of a planet
+        takes beyond that of its star, up to minutes, is not subtracted.
 
         Args:
             time_d: Observation times, days from the scene epoch.
