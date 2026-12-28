@@ -602,3 +602,18 @@ def test_the_unit_map_is_isotropic_and_has_an_inverse():
     times = jnp.array([0.0, 123.0])
     for one, two in zip(orbit.at(times), again.at(times), strict=True):
         np.testing.assert_allclose(two, one, rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.float64_only(reason="a density needs float64")
+def test_a_period_is_divided_at_the_width_of_the_density():
+    """Fails if the period of a 32-bit orbit is rounded before the law reads it.
+
+    A rate of one radian per day is a period of 2 pi days, inside a cut at 6.2831854
+    days. In 32 bits 2 pi rounds to 6.2831855, beyond it. With e = 1/2 the density is
+    (3 P / 2) / ((6.2831854 - 1) 2 pi e).
+    """
+    one, cut = jnp.float32(1), 6.2831854
+    q = jnp.asarray([1, 0, 0, 0], dtype=one.dtype)
+    orbit = FrameOrbit(one, one, one / 2, one * 0, q, one)
+    law = OrbitLaw(priorities.Uniform(0.0, 1.0), period_d=priorities.Uniform(1.0, cut))
+    np.testing.assert_allclose(law.log_prob(orbit), np.log(3 / (cut - 1)), rtol=1e-13)

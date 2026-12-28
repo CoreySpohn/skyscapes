@@ -20,7 +20,7 @@ import priorities
 from hwoutils.constants import two_pi
 from hwoutils.precision import like, require_float64
 from jax import Array
-from orbix.equations.orbit import mean_motion
+from orbix.equations.orbit import mean_motion, period_n
 from orbix.system.frame_orbit import FrameOrbit
 
 from .orientation import IsotropicInclination
@@ -333,7 +333,8 @@ class OrbitLaw(AbstractOrbitLaw):
         if self.a_AU is not None:
             a = like(orbit.a_AU, self)
             return out + size_term(self.a_AU.log_prob(a), jnp.log(a))
-        period = like(orbit.period_d, self)
+        # Rounding the quotient first can move a draw across a period cut.
+        period = period_n(like(orbit.n_rad_per_d, self))
         return out + size_term(self.period_d.log_prob(period), jnp.log(1.5 * period))
 
     def sample(self, key, *, mu_AU3_per_d2, epoch_d=0.0) -> FrameOrbit:
