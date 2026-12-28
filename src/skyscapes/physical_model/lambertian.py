@@ -168,7 +168,7 @@ def project_reflected(
     Args:
         reflectivity: Plane-parallel reflectivity ``R(nu)``, shape ``(K, n_nu)``, or a
             ``Reflection``, one solve per planet along a leading ``K`` axis.
-        nu_grid: Wavenumber grid [cm^-1], shape ``(n_nu,)``.
+        nu_grid: Ascending wavenumber grid [cm^-1], shape ``(n_nu,)``.
         phase_angle_rad: Star-planet-observer phase angle, shape ``(K, T)``.
         star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
         wavelength_nm: Wavelengths [nm], shape ``(W,)``.

@@ -61,8 +61,9 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
             includes all the physics of the original physical model
             (absorption, Rayleigh, clouds, surface). For a source model
             with ``directions``, its ``Reflection`` with a leading ``K`` axis.
-        nu_grid: Wavenumber grid [cm^-1], shape ``(n_nu,)``: static float64
-            host data, the exact values the source model was built on.
+        nu_grid: Wavenumber grid [cm^-1], ascending, shape ``(n_nu,)``: static
+            float64 host data, the exact values the source model was built on. A
+            table in ascending wavelength is turned round first, grid and spectrum.
         n_nu: Length of ``nu_grid`` (static for JIT).
     """
 
@@ -74,6 +75,14 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
     # two of them.
     held: ClassVar[str] = "linear"
     _knot_method: ClassVar[str] = "linear-in-wavenumber"
+
+    def __check_init__(self):
+        """Refuse a grid that falls, on which a search finds the wrong cell."""
+        if np.any(np.diff(self.nu_grid.values) < 0):
+            raise ValueError(
+                "nu_grid is in ascending wavenumber; turn the grid and the "
+                "wavelength axis of the reflectivity round together"
+            )
 
     @property
     def directions(self) -> int | str:

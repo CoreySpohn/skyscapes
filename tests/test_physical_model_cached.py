@@ -422,3 +422,14 @@ def test_a_scalar_read_accepts_one_wavelength_only():
     )
     with pytest.raises(TypeError, match="single wavelength"):
         model.contrast(phase, distance, jnp.stack((wave, wave)), radius)
+
+
+def test_a_falling_grid_is_refused():
+    """Fails if a table in ascending wavelength is read as if it ascended in wavenumber.
+
+    The search for a cell needs an ascending grid. On these three points it gave the
+    dark end where the spectrum is brightest.
+    """
+    nu = np.array([20000.0, 15000.0, 10000.0])
+    with pytest.raises(ValueError, match="ascending wavenumber"):
+        PrecomputedPhysicalModel(jnp.array([[0.0, 0.9, 0.0]]), nu, 3)
