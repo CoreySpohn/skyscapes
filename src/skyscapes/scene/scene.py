@@ -43,6 +43,11 @@ _DEFAULT_EPOCH = Epoch()
 # tol: judged, solar masses. A faint companion star is lighter, and Venus and the Earth
 # with their masses in Earth masses are heavier.
 _HEAVIEST_PLANET_MSUN = 0.5
+_NO_ORDER = (
+    "a compiled function cannot see which planet is the innermost, since {} is traced. "
+    "Give order, the indices of the planets from the innermost outward: order=(1, 0) "
+    "if the second of two is the inner one"
+)
 
 
 class SpectralRead(NamedTuple):
@@ -586,7 +591,7 @@ class Scene(eqx.Module):
 
         ``order`` lists scene planet indices in inner-to-outer chain order.
         With None, a stable host sort of concrete semi-major axes supplies it;
-        traced axes require an explicit order. Unknown (nonfinite or
+        traced axes of several planets require an explicit order. Unknown (nonfinite or
         nonpositive) planet masses become zero here. Scalars broadcast to the
         flattened planet count. ``epoch_d`` and observation ``time_d`` are
         days from the scene epoch. ``epoch`` is host-side SkyFrame metadata;
@@ -649,8 +654,10 @@ class Scene(eqx.Module):
             pm_east_mas_per_yr: Proper motion of the system east, including
                 cos(dec) [mas/yr, ICRS], or None; given with ``pm_north_mas_per_yr``.
             pm_north_mas_per_yr: Proper motion of the system north [mas/yr], or None.
-            order: Scene planet indices in inner-to-outer chain order; None
-                sorts by semi-major axis.
+            order: Scene planet indices in inner-to-outer chain order, such as (1, 0)
+                if the second of two planets is the inner one; None sorts by
+                semi-major axis. Inside ``jax.jit``, ``vmap`` or ``grad`` over
+                ``a_AU``, several planets need it stated.
             valid: Boolean mask of real planet slots, shape ``(K_total,)`` in
                 scene order; None marks all valid. Inactive slots enter the
                 chain with zero mass, whatever ``planet_mass_Msun`` holds.
@@ -683,11 +690,11 @@ class Scene(eqx.Module):
                     f"{name} has the shape {np.shape(value)} for {count} planets: give "
                     "one number for all, or one for each"
                 )
+        if order is None and count == 1:
+            order = (0,)
         if order is None:
             if not is_concrete(a_AU):
-                raise ValueError(
-                    "Traced a_AU requires an explicit inner-to-outer order"
-                )
+                raise ValueError(_NO_ORDER.format("a_AU"))
             sizes = np.broadcast_to(np.asarray(a_AU), (count,))
             order = tuple(int(i) for i in np.argsort(sizes, kind="stable"))
 
@@ -789,7 +796,7 @@ class Scene(eqx.Module):
             pm_north_mas_per_yr: Optional proper motion of the system north [mas/yr].
             order: Scene planet indices in inner-to-outer chain order. The default
                 stably sorts by bound star-relative osculating semimajor axis.
-                Traced states or masses require an explicit order.
+                Traced states or masses of several planets require an explicit order.
             valid: Boolean mask in scene order. Inactive slots carry zero mass.
             disk: Optional extended source.
             midplane_inc_deg: Disk midplane inclination [deg], zero face-on.
@@ -825,12 +832,12 @@ class Scene(eqx.Module):
 
         position = centered(position_AU)
         velocity = centered(velocity_AU_per_d)
+        inputs = (position_AU, velocity_AU_per_d, star_mass_Msun, planet_mass_Msun)
+        if order is None and count == 1 and not is_concrete(inputs):
+            order = (0,)
         if order is None:
-            inputs = (position_AU, velocity_AU_per_d, star_mass_Msun, planet_mass_Msun)
             if not is_concrete(inputs):
-                raise ValueError(
-                    "Traced Cartesian states or masses require an explicit order"
-                )
+                raise ValueError(_NO_ORDER.format("a state or a mass"))
             masses = _known_planet_mass(
                 np.asarray(planet_mass_Msun, dtype=np.float64), xp=np
             )
