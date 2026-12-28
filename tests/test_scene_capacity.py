@@ -184,3 +184,12 @@ def test_one_solve_compile_across_planet_counts():
     padded = _solve_compiles([_scene(k, 19, seed=k) for k in counts])
     assert plain == len(counts)
     assert padded == 1
+
+
+def test_single_wavelength_vector_keeps_the_time_axis():
+    """A padded planet must not mask a time of the real planet."""
+    system = _scene(1, 2)
+    times = jnp.array([0.0, 1.0])
+    expected = system.planet_flux_densities(500.0, times)
+    found = system.planet_flux_densities(jnp.array([500.0]), times)
+    np.testing.assert_array_equal(found, expected)

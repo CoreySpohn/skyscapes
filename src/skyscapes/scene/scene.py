@@ -1342,6 +1342,8 @@ class Scene(eqx.Module):
         """
         if wavelength_nm is not None and jnp.size(wavelength_nm) != 1:
             raise ValueError("need one wavelength; use contrast_cube")
+        if wavelength_nm is not None and jnp.ndim(wavelength_nm):
+            wavelength_nm = jnp.asarray(wavelength_nm).reshape(())
         record = self._geometry(time_d, ephemeris)
         values = []
         for model, arguments, scale in self._planet_groups(record):
