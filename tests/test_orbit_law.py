@@ -12,7 +12,7 @@ from hwoutils.precision import float_dtype
 from hwoutils.testing import assert_precision_closed, precision_pair, ulps
 from orbix.system import ClassicalChart, FrameChart, FrameOrbit
 
-from skyscapes.population import IsotropicInclination, OrbitLaw
+from skyscapes.population import AbstractOrbitLaw, IsotropicInclination, OrbitLaw
 from skyscapes.population.orbit_law import _draw
 
 KEY = jax.random.PRNGKey(3)
@@ -68,6 +68,40 @@ def test_a_period_law_is_the_same_law_as_the_size_law_it_implies():
     np.testing.assert_allclose(
         by_period.log_prob(orbit), by_size.log_prob(orbit), rtol=1e-12
     )
+
+
+class _Cap(AbstractOrbitLaw):
+    """A law that knows a direction: few orbits are seen from near one pole."""
+
+    base: OrbitLaw
+
+    def log_prob(self, orbit):
+        """Return the density, which depends on the inclination."""
+        cos_i = jnp.cos(orbit.to_classical()["i_rad"])
+        return self.base.log_prob(orbit) + jnp.where(cos_i > 0.8, -4.6, 0.1)
+
+    def sample(self, key, *, mu_AU3_per_d2, epoch_d=0.0):
+        """Not needed here."""
+        raise NotImplementedError
+
+
+def test_a_law_promises_only_what_its_density_keeps():
+    """Fails if a promise is false, or if a law that says nothing has made one.
+
+    The orbit is turned as a whole, and its planet goes on by a third of a turn.
+    """
+    size = priorities.LogUniform(1.0, 3000.0)
+    orbit, turned, later = (
+        FrameOrbit.from_classical(1.5, 0.3, *angles, mu_AU3_per_d2=GM)
+        for angles in ((0.7, 0.4, 0.7, 0.2), (0.5, 5.0, 3.1, 0.2), (0.7, 0.4, 0.7, 2.3))
+    )
+    for law in (OrbitLaw(E_LAW, a_AU=size), OrbitLaw(E_LAW, period_d=size)):
+        assert law.isotropic and law.stationary
+        found = [law.log_prob(one) for one in (orbit, turned, later)]
+        np.testing.assert_allclose(found[1:], [found[0]] * 2, atol=ulps(16, found[0]))
+    cap = _Cap(OrbitLaw(E_LAW, a_AU=size))
+    assert abs(cap.log_prob(orbit) - cap.log_prob(turned)) > 1
+    assert not cap.isotropic and not cap.stationary
 
 
 def test_draws_have_the_requested_batch_the_rate_and_the_law_support():

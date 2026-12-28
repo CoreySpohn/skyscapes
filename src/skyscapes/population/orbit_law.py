@@ -11,6 +11,7 @@ The scalar factors are ``priorities`` records, so a named eccentricity law such 
 """
 
 from abc import abstractmethod
+from typing import ClassVar
 
 import equinox as eqx
 import jax
@@ -26,7 +27,21 @@ from .orientation import IsotropicInclination
 
 
 class AbstractOrbitLaw(eqx.Module):
-    """A normalized density on bound orbits against the orbit reference measure."""
+    """A normalized density on bound orbits against the orbit reference measure.
+
+    A law may promise two things about itself. A host that needs one asks for the
+    promise, since no number of draws can show it. Both are False unless a law says
+    otherwise.
+
+    Attributes:
+        isotropic: Whether an orbit that is turned as a whole, any way, keeps its
+            density. The law then knows no direction in space.
+        stationary: Whether an orbit keeps its density while its planet goes around. The
+            law is then the same for orbits that are stated at another epoch.
+    """
+
+    isotropic: ClassVar[bool] = False
+    stationary: ClassVar[bool] = False
 
     @abstractmethod
     def log_prob(self, orbit: FrameOrbit) -> Array:
@@ -257,10 +272,11 @@ class OrbitLaw(AbstractOrbitLaw):
     """Independent size and eccentricity, isotropic orientation, uniform phase.
 
     Exactly one of ``a_AU`` and ``period_d`` is given. Orientation and phase are
-    uniform, which is density one against the reference measure. A period law is
-    conditional on the masses: the period is read from the orbit's own rate, and a draw
-    at a given ``mu_AU3_per_d2`` has the period from the law, so its support in ``a``
-    moves with the mass and stays normalized.
+    uniform, which is density one against the reference measure. No field changes that,
+    so every such law is ``isotropic`` and ``stationary``. A period law is conditional
+    on the masses: the period is read from the orbit's own rate, and a draw at a given
+    ``mu_AU3_per_d2`` has the period from the law, so its support in ``a`` moves with
+    the mass and stays normalized.
 
     Parameters are array leaves, so one law serves several rows through a trailing
     rows axis. Parameter shapes broadcast against each other and the masses, and each
@@ -280,6 +296,8 @@ class OrbitLaw(AbstractOrbitLaw):
     eccentricity: priorities.AbstractDistribution
     a_AU: priorities.AbstractDistribution | None = None
     period_d: priorities.AbstractDistribution | None = None
+    isotropic: ClassVar[bool] = True
+    stationary: ClassVar[bool] = True
 
     def __check_init__(self):
         """Require exactly one size law, and scalar laws for the size and shape."""
