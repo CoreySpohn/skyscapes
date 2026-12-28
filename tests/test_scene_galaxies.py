@@ -523,3 +523,19 @@ def test_rendered_radiance_gradient_in_index_radius_and_centre():
         slope = (weighted(params + step) - weighted(params - step)) / (2 * h)
         assert abs(float(slope)) > 0
         np.testing.assert_allclose(float(grad[i]), float(slope), rtol=1e-5, atol=0)
+
+
+def test_one_pixel_galaxy_footprint():
+    """Subdividing the same patch of sky cannot change its integrated flux."""
+    from optixstuff.grids import PixelGrid, SkyOrientation
+
+    scene = _scene(galaxies=_galaxies())
+
+    def total(n):
+        grid = PixelGrid.regular(
+            (n, n), 1.0 / n, "arcsec", orientation=SkyOrientation(0.0)
+        )
+        image = scene.field_galaxy_radiance(jnp.ones(1), jnp.zeros((2, 1)), grid=grid)
+        return image.data.sum() * grid.cell_area("sr")
+
+    np.testing.assert_allclose(total(1), total(2), rtol=1e-6)

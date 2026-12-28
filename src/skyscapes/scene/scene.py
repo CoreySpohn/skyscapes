@@ -1182,6 +1182,10 @@ class Scene(eqx.Module):
             east, north, centres_arcsec[0], centres_arcsec[1]
         )
         sampled = jnp.sum(density, axis=(-2, -1)) * grid.cell_area("sr")
+        # The footprint needs two centres to infer each step. Subdivision
+        # keeps its edges fixed without changing the density samples above.
+        if min(grid.shape) == 1:
+            east, north = _sky_coordinates(grid.refined(2), east.dtype)
         target = galaxies.footprint_fraction(
             east, north, centres_arcsec[0], centres_arcsec[1]
         )
