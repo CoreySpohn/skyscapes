@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import jax.numpy as jnp
+import numpy as np
 import pytest
 from hwoutils.constants import Rearth2AU
 
@@ -68,6 +69,19 @@ def test_lambertian_phase_pi_is_dark():
         Rp_Rearth=jnp.array([1.0]),
     )
     assert contrast == 0.0
+
+
+def test_a_thin_crescent_has_the_light_of_the_closed_form(precision):
+    """Fails if a term of the series near new phase is lost.
+
+    The second term is 0.6 percent of the light at 0.24 rad from new phase, the third
+    1e-5 and the fourth 1e-8. Truth: the closed form in 64 bits, right to 1e-13 there.
+    """
+    phase = jnp.asarray(np.pi - np.array([0.1, 0.17, 0.24]), precision)
+    left = np.pi - np.asarray(phase, np.float64)
+    expected = (np.sin(left) - left * np.cos(left)) / np.pi
+    rtol = max(1e-12, 16 * np.finfo(precision).eps)
+    np.testing.assert_allclose(lambert_phase(phase), expected, rtol=rtol)
 
 
 def test_lambertian_inverse_square():
