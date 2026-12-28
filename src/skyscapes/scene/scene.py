@@ -16,7 +16,7 @@ from hwoutils.constants import G, Msun2kg, arcsec2rad, pc2m
 from hwoutils.conversions import days_to_years, mas_to_arcsec
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import as_float_leaf, is_concrete, is_traced
-from hwoutils.precision import host_build, like
+from hwoutils.precision import float_dtype, host_build, like
 from hwoutils.provenance import DIGEST_WORDS
 from jaxtyping import Array, ArrayLike
 from optixstuff.spectral import Quadrature, Resolution, SpectralTable, spectral_breaks
@@ -159,15 +159,29 @@ def _state_a_e(position_AU, velocity_AU_per_d, mu_AU3_per_d2):
     )
 
 
+def _require_distinct_days(time_d):
+    """Refuse host dates that the working precision cannot tell apart."""
+    if isinstance(time_d, jax.Array) or is_traced(time_d):
+        return
+    days = np.sort(np.atleast_1d(np.asarray(time_d, dtype=np.float64)))
+    merged = (np.diff(days) > 0) & (np.diff(days.astype(float_dtype())) == 0)
+    if np.any(merged):
+        raise ValueError(
+            f"dates near day {days[..., 1:][merged][0]:g} are too close to tell "
+            "apart in 32 bits; turn on 64 bits, or give the scene an epoch near them"
+        )
+
+
 def _batch_method(method):
-    """Apply an unbatched reader over each static leading scene axis."""
+    """Check the dates and apply an unbatched reader over each leading scene axis."""
     parameters = signature(method)
 
     @wraps(method)
     def dispatch(self, *args, **kwargs):
+        bound = parameters.bind(self, *args, **kwargs)
+        _require_distinct_days(bound.arguments["time_d"])
         if not self.batch_shape:
             return method(self, *args, **kwargs)
-        bound = parameters.bind(self, *args, **kwargs)
         bound.apply_defaults()
         options = dict(bound.arguments)
         options.pop("self")
@@ -235,7 +249,10 @@ class Scene(eqx.Module):
     All ``time_d`` arguments are plain arrays of days from the scene epoch,
     ``dynamics.frame.epoch``. Convert absolute dates on the host with
     ``scene.epoch.days(jd=...)`` before passing offsets to JAX. The read-only
-    ``epoch`` property returns ``dynamics.frame.epoch``.
+    ``epoch`` property returns ``dynamics.frame.epoch``. In 32 bits a date is
+    rounded to one part in 17 million, by up to 42 seconds near day 10000, and
+    different dates on the host that would become one are refused. Then turn on
+    64 bits or give the scene an epoch near the data.
 
     Attributes:
         star: Host star (``AbstractStar``).

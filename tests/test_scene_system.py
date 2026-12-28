@@ -1158,3 +1158,25 @@ def test_exovista_scene_epoch_recovers_dates(request, version, start_year, preci
     assert scene.epoch.jd(0.0) == 2451545.0 + years[0] * 365.25
     np.testing.assert_array_equal(scene.dynamics.orbits.epoch_d, 0.0)
     assert scene.epoch.scale == "tdb"
+
+
+@pytest.mark.medium(reason="a scene and a batch of two in each precision")
+def test_host_dates_that_become_one_are_refused():
+    """Fails if two dates that 32 bits cannot tell apart are read as one date.
+
+    Near day 10000 neighbors in 32 bits are 2**-10 days apart. Dates that far apart are
+    read, and so is one date given twice.
+    """
+    near, apart = (10000 + np.array([0.0, step]) for step in (2.0**-12, 2.0**-10))
+    with jax.enable_x64(False):
+        scene = _ephemeris_scene(masses=(0.001,))
+        batch = jax.tree.map(lambda x: jnp.stack((x, x)), scene)
+        reads = scene.positions, lambda t: scene.contrasts(550.0, t), batch.positions
+        for read in reads:
+            with pytest.raises(ValueError, match="day 10000 are too close"):
+                read(near)
+        with pytest.raises(ValueError, match="too close"):
+            batch.positions(np.stack((apart, near)))
+        rows = np.stack((apart, apart[:1].repeat(2)))
+        assert batch.positions(rows).shape == (2, 2, 1, 2)
+    assert _ephemeris_scene(masses=(0.001,)).positions(near).shape == (2, 1, 2)
