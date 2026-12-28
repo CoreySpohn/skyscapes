@@ -1,6 +1,7 @@
 """Tests for building scenes from common-origin Cartesian states."""
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -156,6 +157,41 @@ def test_common_origin_is_removed_before_narrowing(order):
     np.testing.assert_array_equal(
         scene.positions(jnp.zeros(1)), reference.positions(jnp.zeros(1))
     )
+
+
+@pytest.mark.parametrize("build", ["classical", "cartesian"])
+def test_one_traced_planet_needs_no_order_and_two_are_told_how(build):
+    """Fails if a lone planet asks for an order, or a refusal does not say which.
+
+    The lone planet is on a circle of 2 AU, where the sky shows it at 0.2 arcsec.
+    """
+
+    def scene(size, count):
+        common = dict(star_mass_Msun=1.0, planet_mass_Msun=0.0, dist_pc=10.0)
+        size = size * jnp.arange(1.0, count + 1)
+        if build == "classical":
+            angles = dict(e=0.0, i_rad=0.0, W_rad=0.0, w_rad=0.0, M0_rad=0.0)
+            return Scene.from_classical(
+                FlatStar(1.0), _planets(count), a_AU=size, **angles, **common
+            )
+        zero = jnp.zeros(count)
+        speed = jnp.sqrt(G * Msun2kg / size)
+        rows = jnp.stack((size, zero, zero), 1), jnp.stack((zero, speed, zero), 1)
+        position, velocity = (jnp.pad(row, ((1, 0), (0, 0))) for row in rows)
+        return Scene.from_cartesian(
+            FlatStar(1.0),
+            _planets(count),
+            position_AU=position,
+            velocity_AU_per_d=velocity,
+            **common,
+        )
+
+    def distance(size, count):
+        return jnp.hypot(*scene(size, count).positions(jnp.zeros(1))[:, 0, 0])
+
+    np.testing.assert_allclose(jax.jit(distance, static_argnums=1)(2.0, 1), 0.2, 1e-6)
+    with pytest.raises(ValueError, match=r"order=\(1, 0\)"):
+        jax.jit(distance, static_argnums=1)(2.0, 2)
 
 
 def test_typed_cartesian_snapshot_keeps_its_precision():

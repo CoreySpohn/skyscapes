@@ -549,7 +549,9 @@ passed as `local_zodi=` to `Scene.from_classical`.
 
 `Scene.from_classical` takes masses in solar masses and orbital-element arrays in
 flattened scene order. It sorts the Jacobi chain (each planet placed relative to the barycentre of the star and the planets inside it) by `a_AU` on the host by default;
-supply an explicit `order` permutation when building from traced elements. The scene
+inside a compiled function (`jax.jit`, `vmap`, `grad`) the axes have no values yet, so several
+planets need their `order` stated: the indices from the innermost planet outward, such as
+`order=(1, 0)` if the second of two is the inner one. The scene
 keeps the original planet order for observables. `epoch_d`, `time_d` and stored
 `times_d` are days from the scene epoch, and the read-only `scene.epoch` returns
 `dynamics.frame.epoch`. Convert absolute dates once on the host with
