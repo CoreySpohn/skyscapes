@@ -1,10 +1,23 @@
 """ExoVista states retain their sky positions and known orbital elements."""
 
+from io import BytesIO
+
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from astropy.io import fits
-from hwoutils.constants import J2000_JD, G, Mearth2kg, Msun2kg, d2s, yr2s
+from hwoutils.constants import (
+    GM_SUN_AU3_PER_D2,
+    J2000_JD,
+    G,
+    Mearth2kg,
+    Msun2kg,
+    d2s,
+    yr2d,
+    yr2s,
+)
+from hwoutils.epoch import Epoch
 from hwoutils.testing import ulps
 
 from skyscapes.io import from_exovista
@@ -244,3 +257,44 @@ def test_exovista_frame_conversion_is_proper():
     assert np.linalg.det(rotation) == pytest.approx(1.0, abs=1e-14)
     np.testing.assert_array_equal(rotation, np.diag([-1.0, 1.0, -1.0]))
     np.testing.assert_array_equal(rotation @ rotation.T, np.eye(3))
+
+
+@pytest.mark.medium(reason="the import of a whole scene")
+def test_a_date_that_32_bits_hold_leaves_the_orbit_as_it_was():
+    """Fails if an orbit is moved by zero days, which leaves roundoff for its zeros.
+
+    Thirty-one Julian years are 11322.75 days, which 32 bits hold. The planet is on a
+    circle in the x-z plane, so its elements hold exact zeros.
+    """
+    star, planet = np.zeros((2, 1, 18))
+    for body in (star, planet):
+        body[:, 0] = 31.0
+        body[:, 9:12] = [5.0, -3.0, 1.0]
+        body[:, 16:] = 1.0
+    planet[:, 9:12] += [-0.6, 0.0, -0.8]
+    planet[:, 13] = yr2d * np.sqrt(GM_SUN_AU3_PER_D2 * (1 + Mearth2kg / Msun2kg))
+    hdus = fits.HDUList(
+        [fits.PrimaryHDU(np.array([0.5, 0.6]))]
+        + [fits.ImageHDU() for _ in range(3)]
+        + [fits.ImageHDU(star), fits.ImageHDU(planet)]
+    )
+    hdus[4].header.update(
+        ANGDIAM=1.0, RSTAR=1.0, MASS=1.0, DIST=8.0, LSTAR=1.0, I=125.0, PA=345.0
+    )
+    hdus[5].header.update(A=1.0, E=0.0, M=1.0, R=1.0)
+    data = BytesIO()
+    hdus.writeto(data)
+    data.seek(0)
+    day = 31 * yr2d
+    with jax.enable_x64(False):
+        scene = from_exovista(
+            data, epoch=Epoch(J2000_JD), load_disk=False, planet_spectra="time"
+        )
+        state = np.asarray(scene.ephemeris(np.array([day])).position_AU)
+    np.testing.assert_array_equal(scene.dynamics.orbits.epoch_d, [day])
+    np.testing.assert_allclose(
+        state[1, 0] - state[0, 0],
+        [0.6, 0.0, 0.8],
+        rtol=0,
+        atol=32 * np.finfo(np.float32).eps,
+    )

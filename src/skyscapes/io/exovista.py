@@ -706,10 +706,17 @@ def from_exovista(
         if first_d != 0.0 and loaded:
             # Orbits count from the scene epoch, from a date that both precisions hold.
             orbits, stated_d = scene.dynamics.orbits, float(np.float32(first_d))
-            r, v = orbits.at_each(stated_d - first_d)
-            orbits = FrameOrbit.from_cartesian(
-                r, v, mu_AU3_per_d2=orbits.mu_AU3_per_d2, epoch_d=stated_d
-            )
+            if stated_d == first_d:
+                # Only the clock label changes. A redundant Cartesian round trip
+                # can turn an exact zero into roundoff too small for float32.
+                orbits = eqx.tree_at(
+                    lambda o: o.epoch_d, orbits, jnp.full_like(orbits.epoch_d, stated_d)
+                )
+            else:
+                r, v = orbits.at_each(stated_d - first_d)
+                orbits = FrameOrbit.from_cartesian(
+                    r, v, mu_AU3_per_d2=orbits.mu_AU3_per_d2, epoch_d=stated_d
+                )
             scene = eqx.tree_at(lambda s: s.dynamics.orbits, scene, orbits)
         return scene, phase_samples
 
