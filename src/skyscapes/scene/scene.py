@@ -1695,12 +1695,14 @@ class Scene(eqx.Module):
             ``(W, K_total, T)``.
         """
         wave = quadrature.nodes_nm
-        if len(quadrature.bands) == 1 and quadrature.bands[0].width_nm == 0:
+        mono = tuple(band.width_nm == 0 for band in quadrature.bands)
+        if any(mono):
             contrast = self.contrast_cube(wave[:, 0], time_d, ephemeris=ephemeris)
-            if transmission is None:
+            if transmission is not None:
+                response = jnp.broadcast_to(transmission(wave), wave.shape)[:, 0]
+                contrast = jnp.where(response[:, None, None] > 0, contrast, jnp.nan)
+            if all(mono):
                 return contrast
-            response = jnp.broadcast_to(transmission(wave), wave.shape)[0, 0]
-            return jnp.where(response > 0, contrast, jnp.full_like(contrast, jnp.nan))
 
         unscaled, scale, planet = self._node_star_and_planets(
             quadrature, resolution, self._geometry(time_d, ephemeris)
@@ -1710,7 +1712,12 @@ class Scene(eqx.Module):
             throughput = jnp.broadcast_to(transmission(wave), wave.shape)
             planet = planet * throughput[..., None, None]
             star = star * throughput[..., None]
-        return quadrature.integrate(planet) / quadrature.integrate(star)[:, None, :]
+        total = quadrature.integrate(star)[:, None, :]
+        if any(mono):
+            mask = jnp.asarray(mono)[:, None, None]
+            ratio = quadrature.integrate(planet) / jnp.where(mask, 1.0, total)
+            return jnp.where(mask, contrast, ratio)
+        return quadrature.integrate(planet) / total
 
     @_batch_method
     def planet_flux_densities(

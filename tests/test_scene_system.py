@@ -1180,3 +1180,17 @@ def test_host_dates_that_become_one_are_refused():
         rows = np.stack((apart, apart[:1].repeat(2)))
         assert batch.positions(rows).shape == (2, 2, 1, 2)
     assert _ephemeris_scene(masses=(0.001,)).positions(near).shape == (2, 1, 2)
+
+
+def test_monochromatic_rows_at_stellar_zero():
+    """Combining monochromatic channels preserves the model contrast."""
+    planet = Planet(jnp.ones(1), LambertianPhysicalModel(0.3))
+    system = _system(FlatStar(0.0), (planet,))
+    wave = jnp.array([500.0, 600.0])
+    bands = tuple(Band(w, w) for w in wave)
+    rule = Quadrature(bands, wave[:, None], jnp.ones((2, 1)))
+    time = jnp.zeros(1)
+    found = system.band_contrasts(rule, time, resolution=Resolution())
+    expected = system.contrast_cube(wave, time)
+    assert jnp.all(expected > 0)
+    np.testing.assert_array_equal(found, expected)
