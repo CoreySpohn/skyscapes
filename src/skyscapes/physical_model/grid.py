@@ -154,6 +154,9 @@ class GridPhysicalModel(AbstractPhysicalModel):
                 phase_axis = phase_axis.at[left].set(lo).at[right].set(hi)
                 phase_row = jnp.clip(phase_row, lo, hi)
             wl_arr = jnp.broadcast_to(wl_arr_scalar, phase_row.shape)
+            if phase_axis.size == 1:
+                values = read_table(self.held, wavelengths_nm, grid_k[:, 0], wl_arr)
+                return jnp.where(jnp.isnan(phase_row), jnp.nan, values)
             return read_table(
                 self.held,
                 wavelengths_nm,

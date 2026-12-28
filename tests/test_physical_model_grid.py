@@ -163,3 +163,14 @@ def test_table_out_of_order_is_refused():
     curve = {"wavelengths_nm": wave, "flux_density_jy": np.ones((2, 3))}
     with pytest.raises(ValueError, match=r"times_d .* increasing"):
         Star(times_d=[20.0, 10.0, 0.0], held="linear", **curve)
+
+
+def test_single_phase_keeps_spectral_interpolation():
+    """At the sole sampled phase only wavelength needs interpolation."""
+    model = GridPhysicalModel(
+        [400.0, 600.0], [90.0], jnp.array([[[0.25], [0.75]]]), held="linear"
+    )
+    out = model.contrast(
+        jnp.array([[jnp.pi / 2]]), jnp.ones((1, 1)), 500.0, jnp.ones(1)
+    )
+    np.testing.assert_array_equal(out, [[0.5]])
