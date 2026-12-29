@@ -26,9 +26,11 @@ from optixstuff.spectral import Band, Knots, Quadrature
 from skyscapes._tables import midpoint_edges, read_table
 from skyscapes.datasets import fetch_castelli_kurucz, fetch_phoenix
 from skyscapes.io import (
+    atmosphere_surface_flux,
     castelli_kurucz_surface_flux,
     from_castelli_kurucz,
     from_phoenix,
+    from_surface_flux,
     phoenix_surface_flux,
 )
 from skyscapes.io.phoenix import _read_model
@@ -311,6 +313,29 @@ def test_castelli_kurucz_synthetic_units_and_missing_gravity(
         fetch=paths.__getitem__,
         held="linear",
     )
+    wave, flux = atmosphere_surface_flux(
+        teff_K, logg, [12000, 12250], paths.__getitem__
+    )
+    custom = from_surface_flux(
+        wave,
+        flux,
+        teff_K=teff_K,
+        dist_pc=10,
+        radius_m=Rsun2m,
+        wavelength_range_nm=None,
+        held="linear",
+    )
+    np.testing.assert_array_equal(custom.flux_density_jy, star.flux_density_jy)
+    with pytest.raises(ValueError, match="bin edges"):
+        from_surface_flux(
+            wave[:1],
+            flux[:1],
+            teff_K=teff_K,
+            dist_pc=10,
+            radius_m=Rsun2m,
+            wavelength_range_nm=None,
+            held="bins",
+        )
     bands = (Band(1300.0, 1700.0), Band(4000.0, 5000.0))
     rule = Quadrature.build(bands, star)
     centers = np.asarray([b.center_nm for b in bands])

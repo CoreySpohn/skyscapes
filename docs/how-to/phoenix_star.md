@@ -53,6 +53,28 @@ photon_flux = star.photon_flux_density(
 W/m^2/nm on the native wavelength grid, for normalizing to a magnitude or a
 luminosity instead of a radius and distance.
 
+## Use a local grid
+
+For STScI tables at one composition, supply a mapping from integer
+temperature in K to FITS path. Interpolation uses log flux in the two
+coordinates temperature and log gravity. The returned vectors are in nm
+and W/m^2/nm. Once the spectrum is chosen, gravity and composition have
+already done their work. The radius and distance set the dilution.
+
+```python
+from hwoutils.constants import Rsun2m
+from skyscapes.io import atmosphere_surface_flux, from_surface_flux
+
+def local_star(paths):
+    wave, flux = atmosphere_surface_flux(4800, 3.8, sorted(paths), paths.__getitem__)
+    return from_surface_flux(
+        wave, flux, teff_K=4800, dist_pc=5, radius_m=0.8 * Rsun2m,
+        wavelength_range_nm=(1800, 4700), held="bins",
+    )
+```
+
+This example assumes bin means. Choose `held="linear"` for point samples.
+
 ## What the numbers are
 
 The STScI files were resampled so as to conserve flux, so each value is a mean over a bin

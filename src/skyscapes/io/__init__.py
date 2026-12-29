@@ -8,11 +8,13 @@ from __future__ import annotations
 from hwoutils.lazy import lazy_names
 
 _LAZY = {
+    "atmosphere_surface_flux": "phoenix",
     "castelli_kurucz_surface_flux": "castelli_kurucz",
     "exovista_header": "exovista",
     "from_castelli_kurucz": "castelli_kurucz",
     "from_exovista": "exovista",
     "from_phoenix": "phoenix",
+    "from_surface_flux": "phoenix",
     "get_earth_like_planet_indices": "exovista",
     "phoenix_surface_flux": "phoenix",
 }
