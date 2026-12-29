@@ -132,12 +132,35 @@ def phoenix_surface_flux(
         raise ValueError(
             "PHOENIX ends at 12000 K; use from_castelli_kurucz for hotter stars."
         )
-    return _surface_flux(teff_K, logg, PHOENIX_TEFF_K, fetch)
+    return atmosphere_surface_flux(teff_K, logg, PHOENIX_TEFF_K, fetch)
 
 
-def _surface_flux(teff_K, logg, temperatures, fetch):
-    """Interpolate an STScI atmosphere grid, excluding absent gravity columns."""
-    nodes = np.asarray(temperatures, dtype=float)
+def atmosphere_surface_flux(
+    teff_K: float,
+    logg: float,
+    temperatures_K: tuple[int, ...] | list[int] | np.ndarray,
+    fetch: Callable[[int], str],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Interpolate log flux on one user-supplied STScI atmosphere grid.
+
+    Give effective temperature in K, log10 gravity in cm/s^2 and increasing
+    integer temperature nodes in K. For each requested node, fetch must supply
+    a FITS path at the same composition with WAVELENGTH in ANGSTROM and gNN
+    columns in FLAM. Absent (all-zero) gravity columns are ignored.
+
+    Returns matching vectors of wavelength in nm and emergent surface flux in
+    W/m^2/nm. Rejects extrapolation, wrong units or TEFF, and unequal wavelength
+    grids. The caller chooses the composition and how to interpret the samples.
+    """
+    nodes = np.asarray(temperatures_K, dtype=float)
+    if (
+        nodes.ndim != 1
+        or not nodes.size
+        or not np.all(np.isfinite(nodes))
+        or np.any(nodes != np.floor(nodes))
+        or np.any(np.diff(nodes) <= 0)
+    ):
+        raise ValueError("expected increasing integer temperature nodes in K")
     lo, hi, t_weight = _bracket(float(teff_K), nodes, "teff_K")
 
     # Each entry is (weight, log10 flux or the node flux itself for an exact
@@ -155,6 +178,8 @@ def _surface_flux(teff_K, logg, temperatures, fetch):
         wavelength_nm = wave
         available = np.any(flux > 0, axis=1)
         logg_nodes, flux = logg_nodes[available], flux[available]
+        if not logg_nodes.size:
+            raise ValueError("no populated gravity columns")
         order = np.argsort(logg_nodes)
         logg_nodes, flux = logg_nodes[order], flux[order]
         g_lo, g_hi, g_weight = _bracket(float(logg), logg_nodes, "logg")
@@ -196,7 +221,7 @@ def from_phoenix(
         radius_m: Stellar radius in meters.
         mh: Metallicity [M/H] in dex. Only 0.0 is registered.
         wavelength_range_nm: Crop of the model grid in nm, or ``None`` for the
-            full 1.3 nm to 77.6 micron range. The bins whose centres lie in the
+            full 1.3 nm to 77.6 micron range. The bins whose centers lie in the
             range are kept, whole.
         fetch: Callable mapping a node Teff in kelvin to a local FITS path.
 
@@ -205,12 +230,10 @@ def from_phoenix(
         ph/s/m^2/nm.
     """
     wavelength_nm, surface_flux = phoenix_surface_flux(teff_K, logg, mh, fetch=fetch)
-    return _from_surface_flux(
+    return from_surface_flux(
         wavelength_nm,
         surface_flux,
         teff_K=teff_K,
-        logg=logg,
-        mh=mh,
         dist_pc=dist_pc,
         radius_m=radius_m,
         wavelength_range_nm=wavelength_range_nm,
@@ -218,32 +241,57 @@ def from_phoenix(
     )
 
 
-def _from_surface_flux(
-    wavelength_nm,
-    surface_flux,
+def from_surface_flux(
+    wavelength_nm: np.ndarray,
+    flux_w_m2_nm: np.ndarray,
     *,
-    teff_K,
-    logg,
-    mh,
-    dist_pc,
-    radius_m,
-    wavelength_range_nm,
-    held,
-):
-    """Dilute an atmosphere surface spectrum and construct its Star.
+    teff_K: float,
+    dist_pc: float,
+    radius_m: float,
+    wavelength_range_nm: tuple[float, float] | None,
+    held: str,
+) -> Star:
+    """Build a static Star from emergent surface flux, diluted by (R/d)^2.
 
-    ``wavelength_nm`` are the wavelengths of the file: the points of the
-    spectrum, or with ``held="bins"`` the centres of its bins.
+    Supply increasing wavelengths in nm and matching fluxes in W/m^2/nm,
+    effective temperature in K for the luminosity, distance in pc and radius
+    in m. Choose "linear" for point values or "bins" for bin means. A closed
+    wavelength interval keeps points or whole bins by center. None keeps all.
+    Bin edges require at least two original centers and are computed
+    before cropping. A linear spectrum needs two points after cropping.
+
+    Rejects mismatched vectors, invalid sampling, an empty crop, negative
+    flux or nonpositive physical scales. The observer spectrum is in Jy.
     """
+    wavelength_nm = np.asarray(wavelength_nm, dtype=np.float64)
+    surface_flux = np.asarray(flux_w_m2_nm)
+    if wavelength_nm.ndim != 1 or surface_flux.shape != wavelength_nm.shape:
+        raise ValueError("expected matching wavelength and surface flux vectors")
+    if (
+        not np.all(np.isfinite(wavelength_nm))
+        or np.any(wavelength_nm <= 0)
+        or np.any(np.diff(wavelength_nm) <= 0)
+    ):
+        raise ValueError("expected positive increasing wavelengths in nm")
+    if not np.all(np.isfinite(surface_flux) & (surface_flux >= 0)):
+        raise ValueError("expected finite nonnegative surface flux")
+    if not all(0 < value < np.inf for value in (teff_K, dist_pc, radius_m)):
+        raise ValueError("temperature, distance and radius must be finite and positive")
+    if held not in ("linear", "bins"):
+        raise ValueError('choose held="linear" or held="bins"')
     keep = np.ones(wavelength_nm.shape, dtype=bool)
     if wavelength_range_nm is not None:
         keep = (wavelength_nm >= wavelength_range_nm[0]) & (
             wavelength_nm <= wavelength_range_nm[1]
         )
-    knots_nm = np.asarray(wavelength_nm, dtype=np.float64)[keep]
+    if not keep.any():
+        raise ValueError("no samples in the wavelength range")
+    knots_nm = wavelength_nm[keep]
     surface_flux = surface_flux[keep]
     wavelength_nm_of_rows = knots_nm
     if held == "bins":
+        if wavelength_nm.size < 2:
+            raise ValueError("at least two centers are needed to infer bin edges")
         # Edges from the whole grid, so that a crop keeps whole bins.
         first = int(np.argmax(keep))
         knots_nm = midpoint_edges(wavelength_nm)[first : first + keep.sum() + 1]

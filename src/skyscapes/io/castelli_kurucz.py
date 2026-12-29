@@ -18,7 +18,7 @@ import numpy as np
 
 from ..datasets import CASTELLI_KURUCZ_TEFF_K, fetch_castelli_kurucz
 from ..scene.star import Star
-from .phoenix import _from_surface_flux, _surface_flux
+from .phoenix import atmosphere_surface_flux, from_surface_flux
 
 
 def castelli_kurucz_surface_flux(
@@ -47,7 +47,7 @@ def castelli_kurucz_surface_flux(
     """
     if mh != 0.0:
         raise ValueError("Only solar metallicity ([M/H] = 0) is registered.")
-    return _surface_flux(teff_K, logg, CASTELLI_KURUCZ_TEFF_K, fetch)
+    return atmosphere_surface_flux(teff_K, logg, CASTELLI_KURUCZ_TEFF_K, fetch)
 
 
 def from_castelli_kurucz(
@@ -95,12 +95,10 @@ def from_castelli_kurucz(
     wavelength_nm, surface_flux = castelli_kurucz_surface_flux(
         teff_K, logg, mh, fetch=fetch
     )
-    return _from_surface_flux(
+    return from_surface_flux(
         wavelength_nm,
         surface_flux,
         teff_K=teff_K,
-        logg=logg,
-        mh=mh,
         dist_pc=dist_pc,
         radius_m=radius_m,
         wavelength_range_nm=wavelength_range_nm,
