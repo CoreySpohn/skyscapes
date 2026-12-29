@@ -131,7 +131,9 @@ def candidates(key):
 print("exoEarth candidates per Sun-like star:", candidates(jax.random.key(1)).mean())
 ```
 
-The published rates give 0.245, and 1000 stars give it to 0.016.
+The published rates predict 0.245 candidates per star. For 1000 independent
+stars the Poisson standard error is about 0.016 (the square root of 245 divided
+by 1000). This draw gives 0.222, about 1.5 standard errors below the prediction.
 
 An average over planets needs no draw of whole systems.
 {meth}`~skyscapes.population.OccurrencePopulation.mark_sample` draws single planets.
@@ -153,7 +155,8 @@ share = candidate_share(jax.random.key(2))
 print("exoEarth candidates per Sun-like star:", share * population.rate(sun)[0])
 ```
 
-200,000 planets give it to 0.004.
+This draw of 200,000 planets gives 0.245 to three decimal places. The standard
+error is about 0.004, from the binomial error on `share` times the rate.
 
 Reduce large draws inside the compiled function, as here. Every system carries the
 albedo spectra of all planet types, 0.2 MB, and what the function does not return is

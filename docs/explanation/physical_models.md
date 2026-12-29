@@ -296,7 +296,7 @@ from skyscapes.physical_model import GridPhysicalModel
 model = GridPhysicalModel(
     knots=np.linspace(400, 1000, 60),  # (n_wl,), static host knots
     phase_angle_deg=jnp.linspace(0, 180, 19),  # (n_phase,)
-    contrast_grid=...,  # (K, n_wl, n_phase)
+    contrast_grid=jnp.full((1, 60, 19), 1e-10),  # (K, n_wl, n_phase)
     held="linear",  # or "bins", with n_wl + 1 edges as knots
 )
 ```
@@ -529,7 +529,7 @@ air = Atmosphere(
     surface=FlatSurface(log_albedo=jnp.array([-1.0])),
     log_gravity_cgs=jnp.array([2.99]),
 )
-model = ExoJaxPhysicalModel.from_default_setup(
+atmosphere_model = ExoJaxPhysicalModel.from_default_setup(
     air, directions=6, low_nm=400.0, high_nm=1000.0
 )
 ```
@@ -609,11 +609,10 @@ Wraps an ExoJAX model's full per-planet reflectivity grid, or its solve with
 freeze it for inner-loop reuse:
 
 ```python notest
-from skyscapes.physical_model import ExoJaxPhysicalModel, PrecomputedPhysicalModel
+from skyscapes.physical_model import PrecomputedPhysicalModel
 
-# One-shot RT computation
-ej = ExoJaxPhysicalModel.from_default_setup(...)
-cached = PrecomputedPhysicalModel.from_physical_model(ej)
+# Use the ExoJaxPhysicalModel built above.
+cached = PrecomputedPhysicalModel.from_physical_model(atmosphere_model)
 
 # Use as a drop-in physical model
 contrast = cached.contrast(

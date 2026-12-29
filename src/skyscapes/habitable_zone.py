@@ -97,6 +97,10 @@ def habitable_zone_AU(
 
     Example::
 
+        import jax
+        import jax.numpy as jnp
+
+        luminosities_Lsun = jnp.array([1.0, 4.0])
         inner_AU, outer_AU = habitable_zone_AU(1.0)  # 0.95, 1.67
         inner_AU, outer_AU = jax.vmap(habitable_zone_AU)(luminosities_Lsun)
     """

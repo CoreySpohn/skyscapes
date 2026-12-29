@@ -15,7 +15,8 @@ Known omissions:
 - The planet is treated as a uniformly emitting disk, with no day-night
   contrast and no phase dependence.
 
-Example::
+Example with cached HITRAN line lists. Start Python with
+``JAX_ENABLE_X64=True`` before constructing the atmosphere::
 
     import jax.numpy as jnp
     from skyscapes.physical_model.exojax import (
@@ -30,7 +31,7 @@ Example::
         surface=FlatSurface(log_albedo=jnp.array([-jnp.inf])),  # black ground
         log_gravity_cgs=jnp.array([2.99]),
     )
-    # The band of ozone at 9.6 um. All from 4 to 18.5 um takes minutes.
+    # H2O and CO2 alone near 9.6 um. The full 4 to 18.5 um range takes minutes.
     model = ExoJaxEmissionModel.from_default_setup(air, low_nm=9300, high_nm=10100)
     flux_jy = model.flux_density_jy(
         wavelength_nm=1e7 / model.nu_grid.values,

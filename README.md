@@ -34,8 +34,9 @@ downstream products.
 
 Orbits are not computed here. They belong to
 [orbix](https://github.com/CoreySpohn/orbix), and a `Scene` composes them.
-Radiative transfer is not implemented here either: `ExoJaxPhysicalModel` adapts
-[ExoJAX](https://github.com/HajimeKawahara/exojax).
+`ExoJaxPhysicalModel` uses [ExoJAX](https://github.com/HajimeKawahara/exojax)
+for opacities. With a number of directions it solves for the reflected light
+in skyscapes. With `directions="column"` it uses ExoJAX's two-stream solver.
 
 ## Quick start
 

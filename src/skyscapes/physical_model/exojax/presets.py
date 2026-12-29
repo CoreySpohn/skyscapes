@@ -14,7 +14,8 @@ Kaltenegger et al. (2007, ApJ 658, 598, Table 1) 2.0 Gyr ago, and the Early
 Proterozoic O2 is theirs 2.4 Gyr ago. The source of the other values is not
 recorded: check them before you rest a result on them.
 
-Example::
+Example with cached HITRAN line lists. Start Python with
+``JAX_ENABLE_X64=True`` before constructing the atmosphere::
 
     import jax.numpy as jnp
     from skyscapes.physical_model import ExoJaxPhysicalModel
