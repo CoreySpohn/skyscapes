@@ -42,9 +42,9 @@ card is not used for it, because its meaning depends on the input: a
 scene built from a system file stores the angular radius there, while a
 scene built from the target catalog stores the angular diameter and
 derives `RSTAR` from it. Every ExoVista version this importer reads
-records `RSTAR` and `DIST`; a stellar header without a finite positive `RSTAR` and a
-finite positive `DIST` is rejected rather than read from `ANGDIAM` at a
-possibly halved size.
+records `RSTAR` and `DIST`. Both must be finite. `DIST` must be positive and
+`RSTAR` must be nonnegative. A zero `RSTAR` gives a point star of zero angular
+diameter. The importer rejects invalid values without falling back on `ANGDIAM`.
 
 ### What the numbers are
 
@@ -319,10 +319,12 @@ scene = from_exovista(path, load_disk=False, local_zodi=None)
 teff_K = exovista_header(path)["TEFF"]
 ```
 
-Because the dictionary lives beside the scene, scenes loaded from files whose
-headers differ still share one structure and stack into a batch, provided each
-is loaded with `load_disk=False, local_zodi=None` (batches carry no disk and no
-local zodi).
+The header dictionary stays outside the scene, so differences in the dictionary
+do not prevent batching. To stack otherwise compatible scenes, load exactly one
+planet from each file with `load_disk=False, local_zodi=None`. For example,
+`planet_indices=[0]` selects the first planet. `from_exovista` builds one `Planet`
+group per selected planet. A batch requires exactly one group and excludes disks,
+local zodi, field sources and field galaxies.
 
 The header does not supply
 spot evolution or an evaluator for spatially resolved stellar intensity. A downstream

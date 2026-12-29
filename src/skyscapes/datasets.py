@@ -1,15 +1,12 @@
 """Data management utilities for skyscapes.
 
-Pooch-managed fetchers for test/example FITS fixtures. Owns the canonical
-``scenes.zip`` example bundle, cached under the ``skyscapes`` directory.
+Pooch fetches the example bundle ``scenes.zip`` from the coronalyze repository
+and caches it in the ``skyscapes`` directory.
 
-The PHOENIX and ATLAS9 stellar model atmospheres are exceptions to the
-"hosted in the owning repository" rule: the grid is an upstream STScI
-reference-atlas product (9 to 12 MB per Teff node, 76 nodes), so every node
-is registered with its SHA-256 hash and fetched lazily from the archive when
-first requested. Registry names carry a ``-v1`` suffix; the bytes at the
-upstream URL are not versioned by STScI, so a hash mismatch means upstream
-changed and the suffix is bumped with the new hashes.
+PHOENIX and ATLAS9 stellar atmospheres come from the STScI reference atlas.
+Pooch fetches each temperature node (about 9 to 12 MB) on first use and checks
+its SHA-256 hash. The registry uses versioned names because the upstream URLs
+are unversioned. A hash mismatch means the file differs from the registered copy.
 """
 
 from __future__ import annotations

@@ -16,6 +16,10 @@ star. Let's build one from nothing: a Sun-like star 10 pc away, an Earth-like pl
 1 AU, and the zodiacal light the observer looks through. Each step adds one piece and
 prints it, so the structure of the scene is visible before the scene exists.
 
+Run `pip install 'skyscapes[viz]'` to install the plotting dependencies. The first
+cell uses `eyepiece.style.SourceStyles` to choose a style for the planet. The
+`styles` dictionary gives each body a consistent colour across plots.
+
 ```{code-cell} ipython3
 import eyepiece as ep
 import hwostyle
@@ -131,6 +135,10 @@ whole curve, for two albedos. A physical model's
 wavelength in, a contrast out. The scene asks the time-aware `contrast_at_time`, which
 the [physical models](../explanation/physical_models.md) page covers.
 
+Phase and distance have shape `(K, T)` for `K` planets and `T` times. Here we
+sample 181 phases in place of times. `[None, :]` adds a leading axis for one
+planet. `jnp.ones(1)` gives one radius per planet in Earth radii.
+
 ```{code-cell} ipython3
 beta = jnp.linspace(0.0, jnp.pi, 181)[None, :]
 
@@ -218,7 +226,9 @@ together in the scene, because they have to be consistent with one another.
 {meth}`skyscapes.Scene.from_classical` assembles the pieces. Its inputs are:
 
 - the `star` and the `planet` (or a sequence of `Planet` objects),
-- `star_mass_Msun`, `planet_mass_Msun` and `dist_pc`,
+- `star_mass_Msun` and `planet_mass_Msun` in solar masses and `dist_pc` in parsecs.
+  Earth has mass `3.0e-6` and Jupiter `9.5e-4` in these units. The constructor
+  rejects an active planet mass above 0.5 when the masses are concrete.
 - the orbital elements of each planet, `a_AU`, `e`, `i_rad`, `W_rad`, `w_rad` and
   `M0_rad`, in the conventions of
   [orbix](https://orbix.readthedocs.io/en/latest/explanation/conventions.html),
@@ -249,6 +259,8 @@ the planet group. The slots for a disk and a local zodi are empty.
 ## Asking the scene questions
 
 Every question about the sky takes times in days from the scene epoch.
+The default `Epoch()` marks an unspecified date. It is enough for elapsed times
+but precedes 17 November 1858, the earliest date `LeinertZodi` accepts.
 
 ```{code-cell} ipython3
 times = jnp.linspace(0.0, 365.25, 5)
@@ -259,7 +271,8 @@ print("contrast at 550 nm:   ", scene.contrasts(550.0, times)[0])
 
 The first row of positions is east and the second is north. At time zero the east
 offset is zero and the north offset is positive, so the planet starts due north of the
-star, at its ascending node. {func}`skyscapes.viz.plot_system` draws the same orbit on
+star, at its ascending node. Here it crosses the sky plane moving away from the
+observer. {func}`skyscapes.viz.plot_system` draws the same orbit on
 the sky, with the five printed epochs marked and numbered by day.
 
 ```{code-cell} ipython3
@@ -338,6 +351,8 @@ The telescope also sees the zodiacal light of our own solar system, and the
 coronagraph has to find the planet against it. Adding it shows the other useful
 property of a scene. Every part of the scene is an `equinox` module, so `eqx.tree_at`
 returns a new scene with one piece swapped and the rest untouched.
+The empty `local_zodi` slot is `None`. By default it has no leaves in a JAX tree.
+`is_leaf=lambda x: x is None` lets `tree_at` select and replace that slot.
 
 ```{code-cell} ipython3
 import equinox as eqx
@@ -425,7 +440,9 @@ plt.show()
 The planet rises to 24 times the zodi near its brightest phase and falls below it at
 the faintest. A coronagraph removes the starlight
 but not the zodi, which is why the zodi is a scene component. Swapping `AYOZodi` for
-{class}`skyscapes.LeinertZodi` changes the model and needs a sky position; see
+{class}`skyscapes.LeinertZodi` requires a sky position and a date. Give `ra_deg`,
+`dec_deg` and `epoch=Epoch(jd)` to `Scene.from_classical`. Import `Epoch` from
+`hwoutils.epoch` and supply the Julian date as `jd`. See
 [add zodiacal light and a sky position](../how-to/add_zodi_and_sky_position.md).
 
 ## What you built

@@ -10,6 +10,7 @@ Public API:
 - :mod:`skyscapes.io` -- data loaders (e.g. ExoVista FITS).
 - :mod:`skyscapes.habitable_zone` -- habitable-zone edges for a host star.
 - :mod:`skyscapes.population` -- planet occurrence tables and population draws.
+- :mod:`skyscapes.light` -- place a system on the sky and read light at band nodes.
 - :mod:`skyscapes.datasets` -- cached reference and example data.
 - :mod:`skyscapes.viz` -- optional plotting with lazily loaded dependencies.
 

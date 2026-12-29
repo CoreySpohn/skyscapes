@@ -125,8 +125,8 @@ class ParametricDisk(AbstractDisk):
             (``TAIL_TOLERANCE``).
         flux_scale: Dimensionless factor on the radiance, default one; exactly
             degenerate with ``amplitude.level``.
-        zero_point_jy: Optional monochromatic flux zero point of the calibration
-            passband [Jy]. ``None`` uses the passband default. Static.
+        zero_point_jy: Calibration zero point [Jy]. Required for Vega bands
+            other than V at 550 nm. Static.
         calibration_band: Optional ``optixstuff.spectral.Band`` the calibration
             averages over, centred on the passband's center. ``None`` uses a
             506 to 594 nm top hat for Johnson V. Static.
@@ -442,7 +442,8 @@ def from_augereau(
         n_los_nodes: Gauss-Legendre nodes per line of sight; ``None`` chooses them
             as :class:`ParametricDisk` does.
         flux_scale: Dimensionless factor on the radiance, default one.
-        zero_point_jy: Optional calibration zero point [Jy].
+        zero_point_jy: Calibration zero point [Jy]. Required for Vega bands
+            other than V at 550 nm.
         calibration_band: Optional calibration ``Band``.
 
     Returns:
@@ -576,7 +577,8 @@ def from_exovista(
         n_los_nodes: Gauss-Legendre nodes per line of sight; ``None`` chooses them
             as :class:`ParametricDisk` does.
         flux_scale: Dimensionless factor on the radiance, default one.
-        zero_point_jy: Optional calibration zero point [Jy].
+        zero_point_jy: Calibration zero point [Jy]. Required for Vega bands
+            other than V at 550 nm.
         calibration_band: Optional calibration ``Band``.
 
     Returns:

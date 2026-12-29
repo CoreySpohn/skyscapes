@@ -140,12 +140,15 @@ the ExoVista data once, then use the parametric form in the inference loop.
 
 ## Why a magnitude is a band quantity
 
-A magnitude is defined over a passband, not at a single wavelength. The calibration
-therefore averages over a `calibration_band` (an `optixstuff.spectral.Band` centred on
-the passband center). The default for V is a top hat from 506 to 594 nm, and the
-zero-magnitude photon density is its mean over that band. The default Vega V zero point
-is 3636 Jy, flat in frequency, and `zero_point_jy` overrides it for another
-calibration. AB uses the hwoutils AB definition.
+A magnitude is defined over a passband. The `calibration_band` used for the
+average must be an `optixstuff.spectral.Band` centred on the passband centre.
+A `SurfaceBrightnessDust` calibration requires a face-on view and a `reference_star`.
+A different centre, a nonzero inclination or a missing reference star raises `ValueError`.
+
+The default for Johnson V is a top hat from 506 to 594 nm. The zero-magnitude
+photon density is its mean over that band. For Vega V at 550 nm the default
+zero point is 3636 Jy, flat in frequency. Give `zero_point_jy` to override it.
+Other Vega passbands require `zero_point_jy`. AB uses the hwoutils AB definition.
 
 Why average rather than read the star at 550 nm? Suppose the host star has a spectral
 line at exactly 550 nm. Here is a solar blackbody with a narrow absorption line placed

@@ -20,6 +20,7 @@ the telescope look?
 The orbit itself belongs to [orbix](https://orbix.readthedocs.io), whose
 [frame and angle conventions](https://orbix.readthedocs.io/en/latest/explanation/conventions.html)
 apply unchanged below. This page adds what skyscapes owns, the light.
+Run `pip install 'skyscapes[viz]'` to install the plotting dependencies.
 
 ```{code-cell} ipython3
 import equinox as eqx
@@ -46,12 +47,14 @@ The star is a solar blackbody. The planet is a one-Earth-radius Lambert sphere w
 geometric albedo 0.3 (close to the Earth's), on the Earth's nearly circular orbit,
 tilted 60 degrees from face-on. The tilt is a middling one: it gives a visible phase
 swing without hiding the orbit edge-on. Every orbital angle other than the inclination
-is zero, so the planet starts at its ascending node, where it crosses the sky plane.
+is zero, so the planet starts at its ascending node. There it crosses the sky plane
+moving away from the observer.
 
 One more choice is needed for the last section of the page. The scene is placed on
 the sky at a right ascension of 180 degrees and a declination of zero, close to the
 ecliptic, and its epoch is the first day of 2030. The position and the epoch let the
-observatory work out where the Sun is.
+observatory work out where the Sun is. `Epoch(jd)` from `hwoutils.epoch` stores the Julian
+date of day zero. Adding the elapsed days gives the date of each observation.
 
 ```{code-cell} ipython3
 epoch = Epoch(2462502.5)  # 2030-01-01; time_d counts days from here

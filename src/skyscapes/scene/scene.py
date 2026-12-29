@@ -320,8 +320,7 @@ class Scene(eqx.Module):
     def photon_radiance(self, wavelength_nm, time_d, *, grid, star=None):
         """Disk photon radiance on grid, using the scene's midplane angles.
 
-        Returns ph s^-1 m^-2 nm^-1 sr^-1 with shape wavelength_nm.shape
-        + grid.shape. A scene without a disk returns zero radiance.
+        A scene without a disk returns an image of zero radiance.
         Batched scenes exclude disks and local zodi.
 
         Args:
@@ -334,8 +333,8 @@ class Scene(eqx.Module):
                 value instead of its point sample.
 
         Returns:
-            Disk photon radiance [ph s^-1 m^-2 nm^-1 sr^-1], shape
-            ``wavelength_nm.shape + grid.shape``.
+            An ``Image`` of disk photon radiance [ph s^-1 m^-2 nm^-1 sr^-1]
+            on ``grid``. Its ``.data`` has shape ``wavelength_nm.shape + grid.shape``.
         """
         from .._dtype import _working_dtype
         from ..disk.base import _sky_coordinates, radiance_image

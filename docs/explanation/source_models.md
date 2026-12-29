@@ -196,8 +196,9 @@ print("diameter [arcsec]:", float(phoenix.angular_diameter_arcsec(10.0)))
 
 All stars expose `angular_diameter_arcsec(dist_pc)`, and `photon_flux_density`
 multiplies the private `_photon_flux_density` hook by `flux_scale` (see
-[source brightness](flux_scale.md)). A `Star` whose table already holds the flux at the observer (an apparent-flux star, as an
-ExoVista star is) and `FlatStar` ignore the supplied distance and return their `fixed_diameter_arcsec` value. Wavelengths are in
+[source brightness](flux_scale.md)). Every `Star` table holds the flux at the
+observer, including those read from ExoVista. Both `Star` and `FlatStar` ignore
+`dist_pc` and return `fixed_diameter_arcsec` for the diameter. Wavelengths are in
 nanometres, the result retains their shape, and both `jax.jit` and `jax.vmap` over
 wavelength are supported. How a `Star` is filled from an ExoVista file, including
 units and starspots, is on the [ExoVista page](exovista.md).
@@ -215,14 +216,18 @@ line of a quiet star blue. Such shifts of a few m/s are larger than what an Eart
 its star.
 
 `SpotLaw` says how strong the spots are, how fast the star turns and how long a spot
-lives, and any star takes one as `spots=`. Which spots there are is chance, so let's draw
-some and look at the light and the velocity that they make together.
+lives. Pass it as `spots=` to a `BlackbodyStar`, a `FlatStar` or a single-date
+`Star`. A `Star` tabulated at several dates refuses a law because its table
+already includes the variations. Drawing spots or computing their velocities
+requires a positive stellar radius. For `FlatStar` and `Star`, give a positive
+`fixed_diameter_arcsec`. Let us draw some spots and look at the light and the
+velocity that they make together.
 
 ```{code-cell} ipython3
 from skyscapes.scene import SpotLaw
 
 spots = SpotLaw(
-    strength=1e-3,  # root of the sum of the squares of the shares of the disk covered
+    strength=1e-3,  # square root of the time mean of the sum of squared spot area fractions
     rotation_d=25.0,
     life_d=40.0,
     darkness=0.3,  # share of the light that is gone under a spot
@@ -251,8 +256,8 @@ are spots that appear. In the law they appear at full size, on a real star withi
 Nobody knows the spots of another star, but the law says what they have in common from
 date to date. Over a turn, light and velocity are sums of a few waves with random
 strengths, and the same strengths make both. So the law gives the covariance of any
-velocities and any brightness of the star, and a fit can use it as noise that knows its
-star (`photomancy.records`):
+velocities and any brightness of the star. A fit can use that covariance to model
+the noise from spots.
 
 ```{code-cell} ipython3
 when = jnp.zeros(1)
@@ -448,12 +453,16 @@ calibration](disk_calibration.md).
 ### Analytic exozodi
 
 `scene.disk` is the scene's only exozodi, and an analytic exozodi is a disk too.
-`AYOExozodi(level_zodis=3.0)` is the analytic exozodi of AYO (Altruistic Yield Optimization),
-an exoplanet yield code. Its level is in zodis, multiples of the Solar System's
-zodiacal dust. Its radiance scales with the host star's flux at 10 pc and follows the star's colour, and
-otherwise depends only on the projected physical separation from the star. It ignores the midplane angles.
-It rises as the inverse square of the separation down to the limb of the star, or to
-`inner_radius_AU`, and is zero inside.
+`AYOExozodi(level_zodis=3.0)` follows the analytic exozodi model of Altruistic
+Yield Optimization (AYO, Stark et al. 2014, Eq. C4). The level is in zodis,
+multiples of the Solar System's zodiacal dust. The radiance scales with the host
+star's flux at 10 pc and follows the star's colour. It depends on projected
+separation from the star and ignores the midplane angles.
+
+The radiance rises as the inverse square of the separation down to the stellar
+limb or `inner_radius_AU`, whichever is farther out. It is zero inside that edge.
+For a point star, give a finite positive `inner_radius_AU` or integration over
+the cells of a lattice fails.
 
 The exozodi's radiance along a line through the star, for two levels, shows its
 dependence on separation.
@@ -490,9 +499,9 @@ ph/s/m$^2$/nm/sr (the public method applies `flux_scale` to the private
 `_photon_radiance` hook each variant implements). The model is given the scene's
 `SkyFrame` and the time in days from its epoch, and derives what it needs.
 
-- `AYOZodi`: AYO-convention defaults, a fixed AB magnitude at a reference wavelength
-  (550 nm by default) times the AYO Table 19 colour. It is independent of the sightline,
-  and the frame and time are ignored.
+- `AYOZodi`: the default surface brightness is 23 AB magnitudes per square arcsecond
+  at 550 nm (Stark et al. 2014). The colour follows Table 19 of Leinert et al. (1998).
+  The model ignores the frame and time.
 - `LeinertZodi`: the full Leinert et al. (1998) position-dependent model. The surface
   brightness varies with ecliptic latitude and solar longitude, which it derives from
   the frame's position and the time. It raises when the scene has no sky position or

@@ -155,6 +155,9 @@ Averaged to a resolving power of 140, the spectrum is:
 | Contrast at 60 degrees [1e-10] | 2.44 | 2.28 | 1.60 | 1.84 | 0.68 | 0.89 | 1.35 | 2.13 |
 | Contrast at 120 degrees [1e-10] | 0.83 | 0.78 | 0.60 | 0.66 | 0.32 | 0.39 | 0.53 | 0.74 |
 
+This example uses HITRAN water lines and a grey cloud. The 940 nm values in
+[physical models](../explanation/physical_models.md) use synthetic absorption and a water cloud.
+
 From 936 to 940 nm 0.31 of the light beside the band is left at 60 degrees, and 0.42 at 120 degrees. That is the other way
 round than in the clear layer above, and the clouds do it:
 

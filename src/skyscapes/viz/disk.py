@@ -1,7 +1,7 @@
 """Disk views: the projected surface-brightness map and the geometry behind it.
 
 ``plot_disk_radiance`` evaluates a disk's ``photon_radiance`` once and draws
-it with ``eyepiece.plot.imshow_log`` on an arcsec grid, RA offset increasing to
+it with ``eyepiece.plot.imshow_log`` on an arcsec grid, east offset increasing to
 the left. ``plot_disk_geometry`` draws the same disk edge-on to the reader:
 its midplane at the inclination, the observer's direction, one sightline
 through one grain, and the scattering angle at that grain. The two are

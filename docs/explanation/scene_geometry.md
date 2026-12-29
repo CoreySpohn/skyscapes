@@ -54,14 +54,10 @@ planet_styles = ep.style.SourceStyles(["b", "c"])
 styles = {"star": {"color": ep.style.role("star")}, "b": planet_styles["b"], "c": planet_styles["c"]}  # one color per body
 
 
-def tidy(fig):
-    """Label sky axes East/North and write the colorbar units as mathtext."""
+def format_colorbar(fig):
+    """Write disk radiance units as mathtext."""
     every = [*fig.axes, *(child for ax in fig.axes for child in ax.child_axes)]
     for ax in every:
-        if ax.get_xlabel().startswith("RA offset"):
-            ax.set_xlabel("East offset [arcsec]")
-        if ax.get_ylabel().startswith("Dec offset"):
-            ax.set_ylabel("North offset [arcsec]")
         for label, setter in ((ax.get_ylabel(), ax.set_ylabel), (ax.get_xlabel(), ax.set_xlabel)):
             if label.startswith("disk radiance"):
                 setter(r"Disk radiance [ph s$^{-1}$ m$^{-2}$ nm$^{-1}$ sr$^{-1}$]")
@@ -121,7 +117,6 @@ fig, axes = plt.subplots(1, 2, figsize=(10, 4.6), layout="constrained")
 track = jnp.linspace(0.0, 1500.0, 300)
 viz.plot_system(system, 0.0, ax=axes[0], track_time_d=track, styles=styles)
 viz.plot_system(system, 0.0, view="side", ax=axes[1], track_time_d=track, styles=styles)
-tidy(fig)
 plt.show()
 ```
 
@@ -243,7 +238,7 @@ renders the disk's `photon_radiance` on the sky. Passing both the same
 fig, axes = plt.subplots(1, 2, figsize=(10, 4.6), layout="constrained")
 viz.plot_disk_geometry(system, grain_radius_AU=3.0, thickness_AU=0.6, ax=axes[0])
 viz.plot_disk_radiance(system, grid=grid, wavelength_nm=550.0, grain_radius_AU=3.0, ax=axes[1])
-tidy(fig)
+format_colorbar(fig)
 plt.show()
 ```
 
@@ -293,7 +288,7 @@ image = viz.plot_disk_radiance(
     colorbar="figure",
     ax=axes[1],
 )
-tidy(fig)
+format_colorbar(fig)
 
 
 def draw(fig, k):
@@ -325,7 +320,6 @@ for ax, k in zip(axes, picks, strict=True):
         ax=ax,
     )
     ax.set_title(f"inclination {float(inclinations[k]):.0f} deg")
-tidy(fig)
 plt.show()
 ```
 
@@ -410,7 +404,7 @@ viz.plot_disk_radiance(
     show=("star", "outline"),
     ax=axes[1],
 )
-tidy(fig)
+format_colorbar(fig)
 plt.show()
 ```
 

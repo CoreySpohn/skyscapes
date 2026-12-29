@@ -22,6 +22,7 @@ from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import BlackbodyStar, Planet
 
 star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
+# One radius per planet, in Earth radii.
 earth = Planet(jnp.ones(1), LambertianPhysicalModel(Ag=jnp.array([0.3])))
 scene = Scene.from_classical(
     star,
@@ -68,7 +69,7 @@ separation estimate.
 pip install skyscapes
 ```
 
-Plotting needs the `viz` extra: `pip install 'skyscapes[viz]'`.
+Plotting and both tutorials need the `viz` extra. Run `pip install 'skyscapes[viz]'`.
 
 ```{toctree}
 :maxdepth: 1

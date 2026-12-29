@@ -349,6 +349,8 @@ A point beside a star in one image can be either. A second date tells them apart
 planet stays with its star on an orbit, and a background star is left behind.
 `Scene.background_track` is the way that a source behind the star takes against it, by
 default for one that is infinitely far away and has no motion of its own.
+Its offsets in arcsec have shape `(..., T, 2)`. East and north come last here
+and first in `Scene.field_offsets`, which returns `(2, F, T)`.
 
 Say that a first image shows a point 0.30 arcsec east and 0.10 arcsec north of the
 star. Take the track of that date away, and what is left is a trial place that holds
@@ -371,6 +373,9 @@ the two answers stands the uncertainty of the source's own motion: give a few va
 `skyscapes.light.sources` gives the light, the place and the motion of all points in
 the sky in one exposure. The background stars have rows of their own after the planets.
 It takes the observer, and refuses a scene with a field when there is none.
+It returns `skyscapes.light.Sources`. The mean flux density has shape `(S, Q)`
+for `S` source slots and `Q` wavelength nodes. The mean east and north offsets
+in arcsec have shape `(S, 2)`.
 
 ```{code-cell} ipython3
 from optixstuff.light import BandRule
@@ -394,11 +399,12 @@ half-light radius of 0.25 $\lambda/D$ or more.
 
 ## Their light in `Scene.sources`
 
-`Scene.sources` reads a scene on the nodes of a rule of several bands. In what it
-returns, `Sources.field_sources` has shape `(W, Q, F, T)` and
-`Sources.field_galaxies` shape `(W, Q, G, T)`, where `W` indexes the bands, `Q` the
-quadrature nodes inside a band (see [band integrals](band_integrals.md)), and `T` the times, in photons s$^{-1}$ m$^{-2}$
-nm$^{-1}$.
+`Scene.sources` returns a different class, `skyscapes.scene.sources.Sources`.
+Its `planets`, `field_sources` and `field_galaxies` arrays have shapes `(W, Q, K, T)`,
+`(W, Q, F, T)` and `(W, Q, G, T)` respectively. The third axis counts slots for
+planets, field stars or galaxies. `W` counts bands, `Q` the quadrature nodes per
+band (see [band integrals](band_integrals.md)) and `T` the times. The flux densities
+are in photons s$^{-1}$ m$^{-2}$ nm$^{-1}$.
 
 Every star model declares through the class trait `apparent_spectrum` whether its
 spectrum is the flux at the observer. A tabulated `Star` or a `FlatStar` is

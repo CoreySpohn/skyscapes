@@ -312,9 +312,10 @@ def _load_star(hdul: fits.HDUList, fits_ext: int = 4) -> Star:
 def exovista_header(fits_file: str) -> dict:
     """Read the star extension header of an ExoVista file as a plain dictionary.
 
-    The header holds host data a scene does not carry (``TEFF``, ``RA``,
-    ``DEC``, target names and so on). It is returned beside the scene, never
-    stored on a Module, so scenes with different headers still batch.
+    The header includes ``TEFF`` and target names. It returns ``RA`` and
+    ``DEC`` as read. ``from_exovista`` also sets these coordinates on the
+    scene's sky frame. The dictionary stays outside the scene, so differences
+    in the dictionary do not prevent batching.
 
     Args:
         fits_file: Path to the ExoVista FITS file.

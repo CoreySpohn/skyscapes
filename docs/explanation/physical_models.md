@@ -284,7 +284,9 @@ Wraps an externally computed contrast cube over `(wavelength, phase_angle)`
 per planet. `held` says what the cube holds along wavelength: `"linear"` for
 points of a curve, `"bins"` for means over bins, with `knots` their edges and one
 row fewer (see [Bring a spectrum](source_models.md#bring-a-spectrum)). Phase is read with
-straight lines. Differentiable through the read. `from_exovista` uses this model for legacy files
+straight lines. The read is differentiable. A phase outside the range of
+`phase_angle_deg` raises an error even under `jit`.
+`from_exovista` uses this model for legacy files
 under `planet_spectra="auto"`, or for any supported layout when
 `planet_spectra="phase"` is explicitly selected.
 
@@ -540,7 +542,7 @@ composition; joint atmosphere + orbit fitting workflows.
 The first call downloads the line lists from HITRAN, 90 MB for water. The lines are summed each time that the
 spectrum is computed (`PrecomputedPhysicalModel` below keeps the result). A fit of the amounts of the gases at fixed
 temperatures is faster with `ExoJaxPhysicalModel.for_retrieval`, which sums them once, for three shares of each gas, and
-reads between them.
+reads between them. `for_retrieval` requires an `Atmosphere` with exactly one planet (`K = 1`).
 
 The grid must resolve molecular lines, so it has many points. The
 [spectral grid notes](#exojax-spectral-grid-notes) at the end of this

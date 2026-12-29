@@ -95,9 +95,9 @@ class AbstractLocalZodi(eqx.Module):
         The default samples the nodes. The sum is not exact. It converges fast
         where the radiance is smooth between the edges of the rule, which holds
         for ``AYOZodi`` and ``LeinertZodi`` when they are declared to
-        ``Quadrature.build``, so that the knots of Table 19 are piece edges. A
-        rule that was not told of them is less accurate, by less than one
-        percent for two nodes per piece.
+        ``Quadrature.build``. The knots of Table 19 of Leinert et al. (1998)
+        then fall on piece edges. Omitting the knots costs less than one
+        percent in accuracy for two nodes per piece.
 
         Args:
             quadrature: Band rule from ``optixstuff.spectral.Quadrature.build``.
@@ -114,9 +114,9 @@ class AbstractLocalZodi(eqx.Module):
 
 @final
 class AYOZodi(AbstractLocalZodi):
-    """Fixed 23 AB mag/arcsec^2 at 550 nm with Table 19 spectral color.
+    """Local zodi with the spectral color of Leinert et al. (1998), Table 19.
 
-    The default is the local zodi of Stark et al. (2014), 23 in V. It is close to the
+    The default is 23 AB mag/arcsec^2 at 550 nm (Stark et al. 2014). It is close to the
     median over nearby target stars on good days. The ecliptic at 90 degrees from the
     Sun is 22, which some exposure-time comparisons take: pass it by hand for those.
 
@@ -137,7 +137,7 @@ class AYOZodi(AbstractLocalZodi):
     flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
 
     def spectral_breaks_nm(self) -> np.ndarray:
-        """Table 19 color breakpoints [nm]; the spectrum is piecewise in them.
+        """Color breakpoints [nm] from Table 19 of Leinert et al. (1998).
 
         Returns:
             Breakpoint wavelengths [nm], a NumPy array on the host.
@@ -160,7 +160,7 @@ class AYOZodi(AbstractLocalZodi):
 
 @final
 class LeinertZodi(AbstractLocalZodi):
-    """Sightline-dependent Leinert radiance anchored on absolute Table 19.
+    """Sightline-dependent radiance anchored on Leinert et al. (1998), Table 19.
 
     The ecliptic latitude and the helioecliptic longitude (target minus Sun)
     follow from the frame's position and the time through
@@ -172,7 +172,7 @@ class LeinertZodi(AbstractLocalZodi):
     within 10 to 15 degrees of the Sun, where the value returned is too dim.
 
     The brightness depends on where the Sun is, so the scene needs a date, its
-    ``epoch``. One before 1858 is refused as a missing one.
+    ``epoch``. An epoch before 17 November 1858 is treated as missing.
 
     Attributes:
         flux_scale: Dimensionless factor on the local zodi alone, default one.
@@ -181,7 +181,7 @@ class LeinertZodi(AbstractLocalZodi):
     flux_scale: Array = eqx.field(default=1.0, converter=as_float_leaf, kw_only=True)
 
     def spectral_breaks_nm(self) -> np.ndarray:
-        """Table 19 color breakpoints [nm]; the spectrum is piecewise in them.
+        """Color breakpoints [nm] from Table 19 of Leinert et al. (1998).
 
         Returns:
             Breakpoint wavelengths [nm], a NumPy array on the host.

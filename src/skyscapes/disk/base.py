@@ -181,8 +181,8 @@ class AbstractDisk(eqx.Module):
             grid: Sky grid on which to evaluate the radiance.
 
         Returns:
-            Photon radiance [ph s^-1 m^-2 nm^-1 sr^-1] as an image of shape
-            ``wavelength_nm.shape + grid.shape``.
+            An ``Image`` of photon radiance [ph s^-1 m^-2 nm^-1 sr^-1].
+            Its ``.data`` has shape ``wavelength_nm.shape + grid.shape``.
         """
         dtype = _working_dtype(
             wavelength_nm,

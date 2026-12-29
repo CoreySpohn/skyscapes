@@ -89,8 +89,9 @@ the [scene geometry page](scene_geometry.md) draws for a disk grain.
 A scene that carries a sky position (`ra_deg`, `dec_deg`) supplies it through
 `scene.sky_frame`, and `LeinertZodi.photon_radiance(wavelength_nm, sky_frame,
 time_d)` derives both angles itself. A scene without a position raises a
-`ValueError`. One without a date is refused as well, because the place of the Sun
-depends on it: give the scene an `epoch`, or absolute Julian dates as `time_d`.
+`ValueError`. The Sun's position also requires a date. Pass `epoch=Epoch(jd)`
+to `Scene.from_classical`. An epoch before 17 November 1858 is refused.
+`time_d` counts days from that epoch.
 `AYOZodi` and `PrecomputedZodi` ignore the frame.
 
 The angles come from {func}`orbix.observatory.ecliptic_pointing`, which takes a
@@ -191,8 +192,8 @@ for ra, dec in [(0.0, 0.0), (90.0, 0.0), (90.0, 23.44), (180.0, 0.0), (270.0, -2
     print(f"RA {ra:5.1f}  Dec {dec:6.2f}  ecliptic latitude {float(lat):6.2f}")
 ```
 
-To test the four phases of the year, set the declination to plus or minus 23.44
-degrees as the right ascension requires, so each target has zero latitude.
+To put all four targets on the ecliptic, use declination 0 degrees at right
+ascensions 0 and 180 degrees, +23.44 degrees at 90 and -23.44 degrees at 270.
 
 ## Near the Sun
 

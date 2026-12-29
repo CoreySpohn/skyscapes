@@ -4,7 +4,7 @@ skyscapes supplies what eyepiece cannot know: where each planet is at an
 epoch (``Scene.positions`` and ``Scene.ephemeris``), where the disk's
 midplane sits (``Scene.midplane_inc_deg`` / ``midplane_position_angle_deg`` through
 the library's sky rotation), which way the observer is (``-z``), and that
-RA offsets are drawn increasing to the left.
+east increases to the left and north upwards on the sky.
 """
 
 from __future__ import annotations
@@ -77,7 +77,7 @@ def plot_system(
 ):
     """Draw a planetary system: star, planets and disk extent, in one frame.
 
-    ``view="sky"`` is the sky-projected scene in arcsec, RA offset
+    ``view="sky"`` is the sky-projected scene in arcsec, east offset
     increasing to the left: planet positions at ``time_d`` from
     ``Scene.positions``, optional orbit tracks over ``track_time_d``, and the
     disk's inner and outer truncation rings projected at the system's
@@ -277,7 +277,7 @@ def plot_system(
 
 
 def _sky_projector(dist_pc):
-    """Sky-frame AU points to (RA offset, Dec offset) arcsec."""
+    """Sky-frame AU points to east and north offsets in arcsec."""
 
     def project(points):
         p = np.asarray(points, dtype=float)

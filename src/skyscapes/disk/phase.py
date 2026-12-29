@@ -60,9 +60,10 @@ class AbstractPhaseFunction(eqx.Module):
 class LogPolynomialPhase(AbstractPhaseFunction):
     """``ln Phi = sum_k c_k mu^k`` for ``k = 1..K``; positive, one at 90 deg.
 
-    Two terms are the default: at small inclination the sampled cosines stay
-    near zero and this is the Taylor expansion of ``ln Phi`` about 90 deg. A
-    Henyey-Greenstein curve has ``c_2 = c_1^2 / 3`` to that order.
+    Supply the coefficients as a vector. Its length sets the number of terms.
+    At small inclination the sampled cosines stay near zero. Two terms give
+    the quadratic expansion of ``ln Phi`` about 90 deg. For a Henyey-Greenstein
+    curve, ``c_2 = c_1^2 / 3`` to that order.
 
     Attributes:
         coefficients: ``c_1 .. c_K``, shape ``(K,)``.

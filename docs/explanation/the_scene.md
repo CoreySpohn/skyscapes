@@ -170,7 +170,7 @@ tabulated spectra exactly over a band; see [band integrals](band_integrals.md).
   host with `scene.epoch.days(jd=...)`.
 - **Every body stands where it is at the time that you give, and the time that its light
   takes is not subtracted.** With the star as the clock, a planet 0.4 AU nearer to us is
-  seen 200 s later in its orbit, and one 2.5 AU farther away 1270 s earlier. At 10 pc
+  seen 200 s later in its orbit, and one 2.5 AU farther away 1250 s earlier. At 10 pc
   this moves an Earth by 4 microarcsec and one at 5.2 AU by 11. Where that matters,
   ask for each planet at its own time: the time of the exposure minus
   `ephemeris.position_AU[k, :, 2]` over the speed of light, with `k` from
@@ -188,8 +188,9 @@ tabulated spectra exactly over a band; see [band integrals](band_integrals.md).
 A population of systems is many scenes. A scene whose arrays carry leading batch axes
 holds them all, so a single compiled function reads them; the draws of a
 [population](../how-to/draw_a_population.md) have this form. Scenes with the same
-planet count and models stack leaf by leaf. A scene that carries a disk, a local zodi
-or field sources cannot be batched, so the example removes the zodi first.
+planet count and models stack leaf by leaf if each has exactly one `Planet`
+group. A batch cannot carry a disk, local zodi, field sources or field galaxies.
+The example removes the zodi first.
 
 ```{code-cell} ipython3
 import equinox as eqx

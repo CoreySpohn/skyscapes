@@ -37,6 +37,11 @@ jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
 ```
 
+In [optixstuff](https://optixstuff.readthedocs.io/en/latest/), `PixelGrid` sets the
+pixel positions and `SkyOrientation` relates the grid axes to east and north.
+The `zodi` package supplies `SurfaceBrightnessDust` for calibration by surface
+brightness. See `help(SurfaceBrightnessDust)` for its parameters.
+
 ## Build the disk
 
 A disk is a surface density, a vertical law and a phase function, under an
@@ -54,7 +59,7 @@ one leaves the others alone.
 - `AnchoredHenyeyGreensteinPhase`: the scattering phase function, one at a
   scattering angle of 90 degrees, with asymmetry parameter `g`.
 - `amplitude`: `SurfaceBrightnessDust(level=3, reference_radius_au=3.0)` fixes the
-  level by the brightness at the reference radius, as in
+  level at 3 zodis by the brightness at 3 AU, as in
   [disk calibration](../explanation/disk_calibration.md).
 - `n_los_nodes`: how many Gauss-Legendre nodes the line-of-sight integral uses. Leave it
   out and the disk chooses the number from the width of its ring, so that its image is
@@ -63,6 +68,9 @@ one leaves the others alone.
   The number stays with the finished disk. For a fit that may make the ring narrower, and
   for a disk built inside a compiled function, state it: about 2.5 times the steeper slope
   of the narrowest ring times the logarithm of the ratio of the two radii, and at least 64.
+  Automatic selection raises `ValueError` if the density or vertical profile contains
+  traced values or if 512 nodes miss the accuracy target. Set `n_los_nodes` explicitly
+  in either case.
 
 ```{code-cell} ipython3
 disk = ParametricDisk(
@@ -87,7 +95,8 @@ To fit a scattered-light disk in the literature's parametrization (Augereau et
 al. 1999: `sma_AU`, `alpha_in`, `alpha_out`, `ksi0_AU`, `gamma`, `beta`), build it
 with {func}`skyscapes.disk.from_augereau`, which returns the equivalent
 `ParametricDisk` of these components. An ExoVista disk component has the
-matching builder {func}`skyscapes.disk.from_exovista`.
+matching builder {func}`skyscapes.disk.from_exovista`. To load a whole file as a `Scene`,
+use {func}`skyscapes.from_exovista`.
 
 ## Attach it to a scene
 
