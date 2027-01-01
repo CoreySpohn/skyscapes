@@ -40,7 +40,7 @@ from optixstuff.spectral import Knots, digest_knots
 from .._dtype import _working_dtype
 from .._flux_scale import check_flux_scale
 from .._sample_time import SampleOrigin
-from .._tables import bin_middles, check_held, read_table
+from .._tables import bin_middles, check_held, is_table, read_table
 from ..physical_model.blackbody import blackbody_flux
 from .spots import SpotLaw, StarSpots
 
@@ -231,7 +231,17 @@ class AbstractStar(eqx.Module):
 
         Returns:
             The band-mean photon flux density, a scalar.
+
+        Raises:
+            LookupError: For a tabulated star. Its lines need the table's operator.
         """
+        if is_table(self):
+            raise LookupError(
+                f"a tabulated {type(self).__name__} has no point-rule band mean: its "
+                "lines are narrower than any affordable rule. Compute the calibration "
+                "through Scene.sources with scene.resolution(quadrature) and render "
+                "the disk with Sources.node_star"
+            )
         nodes_nm, weights = band.mean_rule(_CALIBRATION_POINTS)
         nodes = like(nodes_nm, self.flux_scale)
         values = self._photon_flux_density(nodes, jnp.asarray(time_d), dist_pc=dist_pc)
@@ -658,29 +668,6 @@ class Star(AbstractStar):
             # The operator takes one value per knot and never reads the last.
             table = jnp.concatenate((table, table[-1:]))
         return table
-
-    def calibration_flux_density(self, band, time_d, *, dist_pc: Array) -> Array:
-        """Refuse: a band mean of a rough table needs the operator, not a point rule.
-
-        Args:
-            band: Calibration band.
-            time_d: Time of the calibration, days from the scene epoch.
-            dist_pc: Observer distance [pc].
-
-        Returns:
-            Nothing: the call always raises.
-
-        Raises:
-            LookupError: Always. Read the star through ``Scene.sources`` and
-                render the disk with ``Sources.node_star``, which carry the
-                band mean computed by the table's operator.
-        """
-        raise LookupError(
-            "a tabulated Star has no point-rule band mean: its lines are "
-            "narrower than any affordable rule. Compute the calibration through "
-            "Scene.sources with scene.resolution(quadrature) and render the disk with "
-            "Sources.node_star"
-        )
 
     def _node_flux_density(self, quadrature, resolution, time_d, *, dist_pc):
         """Unscaled node-effective values from the operator for this table."""

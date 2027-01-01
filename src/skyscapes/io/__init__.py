@@ -20,8 +20,11 @@ _LAZY = {
     "mean_photon_flux": "model_spectra",
     "phoenix_surface_flux": "phoenix",
     "read_atmo2020_tracks": "cooling_tracks",
+    "read_diamondback_grid": "atmosphere_grids",
+    "read_elf_owl_grid": "atmosphere_grids",
     "read_hpic": "hpic",
     "read_model_spectrum": "model_spectra",
+    "read_phoenix_grid": "atmosphere_grids",
     "read_sonora_tracks": "cooling_tracks",
 }
 __all__ = sorted(_LAZY)

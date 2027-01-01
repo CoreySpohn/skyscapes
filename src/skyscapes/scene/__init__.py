@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .field import FieldGalaxies, FieldSources
+from .grid_star import GridStar
 from .local_zodi import AbstractLocalZodi, AYOZodi, LeinertZodi, PrecomputedZodi
 from .planet import Planet
 from .scene import Scene, lambertian_from_area
@@ -18,6 +19,7 @@ __all__ = [
     "FieldGalaxies",
     "FieldSources",
     "FlatStar",
+    "GridStar",
     "LeinertZodi",
     "Planet",
     "PrecomputedZodi",

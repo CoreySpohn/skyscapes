@@ -24,6 +24,7 @@ _SHARED_GRIDS = frozenset(
         "ssa_grid",
         "g_grid",
         "cia",
+        "log_flux",
     )
 )
 

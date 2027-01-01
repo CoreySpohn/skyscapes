@@ -20,6 +20,7 @@ dependencies = [
     "astropy>=6.1",
     "equinox>=0.13.3",
     "exojax>=2.2",
+    "h5py>=3.11",
     "hwoutils[jax]>=4.0.0",
     "interpax>=0.3.16",
     "jax>=0.12.1",

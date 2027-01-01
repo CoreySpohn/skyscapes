@@ -18,10 +18,12 @@ from hwoutils.conversions import (
 from hwoutils.numerics import roundoff
 from optixstuff.spectral import Band, Knots, Quadrature
 
+from skyscapes.atmosphere_grid import GridAtmosphere, GridAxis, SpectralGrid
 from skyscapes.scene import (
     AbstractStar,
     BlackbodyStar,
     FlatStar,
+    GridStar,
     PrecomputedZodi,
     Star,
 )
@@ -54,6 +56,11 @@ def test_angular_diameter_contract(kind, precision):
         expected = (2 * radius * u.m / (np.asarray(distance) * u.pc)).to_value(
             u.arcsec, equivalencies=u.dimensionless_angles()
         )
+    elif kind is GridStar:
+        axis = GridAxis("teff_K", (5000.0, 6000.0))
+        grid = SpectralGrid([axis], [500.0, 600.0], np.ones((2, 1)))
+        star = kind(GridAtmosphere(grid, teff_K=5772.0), radius)
+        expected = BlackbodyStar(5772.0, radius).angular_diameter_arcsec(distance)
     else:
         assert kind is Star
         star = kind(
@@ -78,7 +85,7 @@ def test_angular_diameter_contract(kind, precision):
     )
     size = (
         (lambda s: s.radius_m)
-        if kind is BlackbodyStar
+        if kind in (BlackbodyStar, GridStar)
         else (lambda s: s.fixed_diameter_arcsec)
     )
     doubled = eqx.tree_at(size, star, jnp.asarray(2 * size(star)))
@@ -254,6 +261,12 @@ def test_photon_contract(kind, n_epochs):
             / np.expm1(6.62607015e-34 * 299792458.0 / (lam * 1.380649e-23 * 5772.0))
         )
         expected *= (6.957e8 / (10 * 3.085677581491367e16)) ** 2 * 1e-9
+    elif kind is GridStar:
+        # A bin starts at its lower edge, and the last one ends at 600 nm.
+        grid = SpectralGrid((), [500.0, 575.0, 600.0], [1.0, 3.0])
+        star = kind(GridAtmosphere(grid), 6.957e8, flux_scale=2.0)
+        expected = np.array([[1.0, 1.0], [3.0, 3.0]])
+        expected *= 2 * (6.957e8 / (10 * 3.085677581491367e16)) ** 2
     else:
         assert kind is Star
         star = kind(

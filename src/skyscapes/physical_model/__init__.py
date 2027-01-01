@@ -11,6 +11,7 @@ from .base import AbstractPhysicalModel, AbstractTimedModel
 from .blackbody import BlackbodyPhysicalModel
 from .cached import PrecomputedPhysicalModel
 from .grid import GridPhysicalModel
+from .grid_emission import GridEmissionModel
 from .lambertian import LambertianPhysicalModel, lambert_phase, reflected_contrast
 from .sum import SumPhysicalModel
 from .time_series import TimeSeriesPhysicalModel
@@ -28,6 +29,7 @@ __all__ = [
     "BlackbodyPhysicalModel",
     "ExoJaxEmissionModel",
     "ExoJaxPhysicalModel",
+    "GridEmissionModel",
     "GridPhysicalModel",
     "LambertianPhysicalModel",
     "PrecomputedPhysicalModel",
