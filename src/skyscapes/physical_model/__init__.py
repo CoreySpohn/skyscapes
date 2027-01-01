@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from hwoutils.lazy import lazy_names
 
-from ._layers import Reflection, reflect
+from ._layers import Response, respond
 from .base import AbstractPhysicalModel, AbstractTimedModel
 from .blackbody import BlackbodyPhysicalModel
 from .cached import PrecomputedPhysicalModel
@@ -33,10 +33,10 @@ __all__ = [
     "GridPhysicalModel",
     "LambertianPhysicalModel",
     "PrecomputedPhysicalModel",
-    "Reflection",
+    "Response",
     "SumPhysicalModel",
     "TimeSeriesPhysicalModel",
     "lambert_phase",
-    "reflect",
     "reflected_contrast",
+    "respond",
 ]

@@ -56,7 +56,7 @@ from jaxtyping import Array
 
 from ... import __version__
 from ..._tables import covered_wavelength
-from .._layers import Reflection, reflect_spectrum
+from .._layers import Response, respond_spectrum
 from ..cached import PrecomputedPhysicalModel
 from ..lambertian import project_reflected
 from .atmosphere import AbstractExoJaxModel, Atmosphere, _opacities
@@ -274,7 +274,7 @@ def _assemble_bulk(
 
 # Raise it when a setting of from_default_setup changes its meaning, so that no older
 # file is read again.
-_CACHE_KEY_VERSION = 8
+_CACHE_KEY_VERSION = 9
 
 
 def _cache_key(**settings: Any) -> str:
@@ -319,7 +319,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
 
     A number (6 is a good one) lights each place of the disk from the direction
     of the star and reads it from the direction of the observer: a solve with
-    that many Gauss directions per hemisphere (``reflect``), then an integral
+    that many Gauss directions per hemisphere (``respond``), then an integral
     over the lit disk. Colors and band depths change with the phase angle.
     Needs float64. One solve serves all phase angles, and its cost grows with
     the number of points of ``nu_grid``: build a grid no finer than needed.
@@ -658,7 +658,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         cover = of_planet(self._atmosphere().cloud_cover, k)
         return cover * columns[0] + (1 - cover) * columns[1]
 
-    def _reflection_one_planet(self, k: int) -> Reflection:
+    def _reflection_one_planet(self, k: int) -> Response:
         """Solve the k-th planet's atmosphere for every pair of directions."""
         gas, ground = self._layers_of(k)
         columns = [(*gas, deck) for deck in self._decks(k)]
@@ -673,7 +673,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         order = max(m.shape[0] for column in moments for m in column)
         waves = max(m.shape[1] for column in moments for m in column)
 
-        def solve(parts, column):
+        def layers(parts, column):
             total = sum(part.dtau_total for part in parts)
             safe = jnp.where(total > 0, total, 1.0)
             share = jnp.stack([part.dtau_scatter / safe for part in parts])
@@ -683,26 +683,25 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
                 )
                 for m in column
             ]
-            return reflect_spectrum(
-                total, share, jnp.stack(padded, axis=1), ground, self.directions
-            )
+            return total, share, jnp.stack(padded, axis=1), ground
 
-        solved = [solve(*pair) for pair in zip(columns, moments, strict=True)]
-        if len(solved) == 1:
-            return solved[0]
-        stacked = jax.tree.map(lambda *x: jnp.stack(x), *solved)
+        each = [layers(*pair) for pair in zip(columns, moments, strict=True)]
+        solved = respond_spectrum(
+            *(jnp.stack(x) for x in zip(*each, strict=True)), directions=self.directions
+        )
+        cover = jnp.ones(1)
+        if len(each) == 2:
+            share = of_planet(self._atmosphere().cloud_cover, k)
+            cover = jnp.stack([share, 1 - share])
         return eqx.tree_at(
-            lambda r: r.cover,
-            stacked,
-            of_planet(self._atmosphere().cloud_cover, k),
-            is_leaf=lambda x: x is None,
+            lambda r: r.cover, solved, cover, is_leaf=lambda x: x is None
         )
 
-    def reflection(self) -> Reflection:
+    def reflection(self) -> Response:
         """Solve every planet's atmosphere with ``directions``, once for all phases.
 
         Returns:
-            A ``Reflection`` whose arrays have a leading ``K`` axis, on
+            A ``Response`` whose arrays have a leading ``K`` axis, on
             ``nu_grid``.
 
         Raises:

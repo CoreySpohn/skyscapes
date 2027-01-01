@@ -1,9 +1,10 @@
-"""Light that a stack of scattering layers over a matte ground sends back.
+"""Light that stacks of scattering layers over a matte ground send out.
 
 Plane-parallel matrix method on ``n`` Gauss directions per hemisphere, one set of
 matrices for each Fourier term in azimuth. One solve serves every phase angle:
-``reflect`` returns the matrices and ``Reflection.contrast_curve`` reads them at
-each place of the disk.
+``respond`` returns the matrices and ``Response.contrast_curve`` reads them at
+each place of the disk. The heat of the layers and of the ground goes through the
+same layers, in the one Fourier term that all azimuths share.
 
 A homogeneous layer is solved exactly in its depth. With ``u = sqrt(w mu) I`` for
 the upward (+) and downward (-) intensities, the transfer equation is
@@ -30,7 +31,6 @@ and the contrast of a planet is ``(Rp / a)^2 / pi`` times the integral of
 
 from __future__ import annotations
 
-from dataclasses import replace
 from math import factorial
 
 import equinox as eqx
@@ -48,8 +48,9 @@ from scipy.special import lpmv
 _PLACES = 8
 # Wavelengths solved at a time; bounds the memory of a solve and of its slope.
 _BATCH = 100
-# Wavelengths that are solved in one section of a spectrum, and the most it holds.
-_SOLVED, _SECTION = 192, 8192
+# Wavelengths that are solved in one section of a spectrum, for the light of the star
+# and for the heat, and the most that a section holds.
+_SOLVED, _SOLVED_HEAT, _SECTION = 192, 384, 8192
 # Mean way through a layer, in depths, of the light that turns round below it.
 _SLANT = 4.0
 _RIDGE = 1e-10  # tol: algorithm, of the likeness of a column to itself
@@ -165,29 +166,28 @@ def _cut(moments, n):
     return padded[: 2 * n], padded[2 * n]
 
 
-def _matrices(depth, share, moments, ground, n):
-    """Solve one wavelength.
+def _layer_matrices(depth, share, moments, n, terms):
+    """Reflection and transmission of every layer at one wavelength.
 
     Args:
         depth: Layer depths, top first, shape (layers,).
         share: Share of each layer's depth scattered by each kind, (kinds, layers).
         moments: Legendre moments of each kind's phase function, (order, kinds).
-        ground: Albedo of the matte ground, scalar.
         n: Directions per hemisphere.
+        terms: Azimuth terms.
 
     Returns:
-        Azimuth terms of the reflection factor without light scattered once,
-        ``(n, n, n)``; the scaled depths ``(layers,)``; and the factor
+        Reflection, transmission and the scattering straight back, each
+        ``(terms, layers, n, n)``; the scaled depths ``(layers,)``; and the factor
         ``1 - share . cut`` of each layer, ``(layers,)``.
     """
     dtype = depth.dtype
-    terms, orders = n, 2 * n
+    orders = 2 * n
     mu, w = gauss_legendre_rule(0, 1, n)
     degree, azimuth = np.arange(orders), np.arange(terms)
     odd = jnp.asarray(((degree[None, :] + azimuth[:, None]) % 2), dtype)
     X = jnp.asarray(_associated_legendre(mu, terms, orders) * np.sqrt(w / mu), dtype)
-    stream = jnp.asarray(mu, dtype)
-    diagonal = jnp.diag(1 / stream)
+    diagonal = jnp.diag(1 / jnp.asarray(mu, dtype))
 
     resolved, cut = _cut(moments, n)
     keep = 1 - cut @ share
@@ -207,14 +207,32 @@ def _matrices(depth, share, moments, ground, n):
 
     E, F = jax.vmap(term)(odd, X)  # (terms, layers, n, n)
     reflection, transmission = jax.vmap(jax.vmap(_layer), (None, 0, 0))(scaled, E, F)
+    return reflection, transmission, (E - F) / 2, scaled, keep
 
+
+def _matrices(depth, share, moments, ground, n):
+    """Solve one wavelength for the light of the star.
+
+    The arguments are those of :func:`_layer_matrices`, and the albedo of the ground.
+
+    Returns:
+        Azimuth terms of the reflection factor without light scattered once,
+        ``(n, n, n)``; the scaled depths ``(layers,)``; and the factor
+        ``1 - share . cut`` of each layer, ``(layers,)``.
+    """
+    dtype = depth.dtype
+    mu, w = gauss_legendre_rule(0, 1, n)
+    reflection, transmission, back, scaled, keep = _layer_matrices(
+        depth, share, moments, n, n
+    )
     # Light scattered once at the nodes, to be taken out of the matrices.
+    stream = jnp.asarray(mu, dtype)
     air = 1 / stream[:, None] + 1 / stream[None, :]
     above = jnp.cumulative_sum(scaled[:-1], include_initial=True)
     seen = jnp.exp(-air * above[:, None, None]) * -jnp.expm1(
         -air * scaled[:, None, None]
     )
-    once = jnp.sum((E - F) / 2 / air * seen, axis=1)  # (terms, n, n)
+    once = jnp.sum(back / air * seen, axis=1)  # (terms, n, n)
 
     v = jnp.sqrt(jnp.asarray(w * mu, dtype))
     identity = jnp.eye(n, dtype=dtype)
@@ -229,8 +247,62 @@ def _matrices(depth, share, moments, ground, n):
         total, _ = jax.lax.scan(add, start, (r, t), reverse=True)
         return total
 
-    total = jax.vmap(stack)(jnp.arange(terms), reflection, transmission)
+    total = jax.vmap(stack)(jnp.arange(n), reflection, transmission)
     return (total - once) / (2 * jnp.outer(v, v)), scaled, keep
+
+
+def _heat(depth, share, moments, ground, heat, ground_heat, n):
+    """Heat that leaves the top at one wavelength, on ``n`` directions.
+
+    Each layer of one temperature sends ``(v - r v - t v) B`` up and down, which is what
+    it does not reflect or let through of even light ``B``. Light from below and its own
+    light are added to the stack from the ground up, as the matrices are.
+
+    Args:
+        depth: As in :func:`_layer_matrices`.
+        share: As there.
+        moments: As there.
+        ground: Albedo of the ground, scalar.
+        heat: Black-body radiance at the temperature of each layer, (layers,).
+        ground_heat: The same for the ground, scalar.
+        n: Directions per hemisphere.
+
+    Returns:
+        Radiance toward each direction, ``(n,)``.
+    """
+    mu, w = gauss_legendre_rule(0, 1, n)
+    v = jnp.sqrt(jnp.asarray(w * mu, depth.dtype))
+    identity = jnp.eye(n, dtype=depth.dtype)
+    reflection, transmission, *_ = _layer_matrices(depth, share, moments, n, 1)
+
+    def add(below, layer):
+        below, up = below
+        r, t, emitted = layer
+        own = (v - r @ v - t @ v) * emitted
+        sides = jnp.column_stack([below @ t, up + below @ own])
+        sides = jnp.linalg.solve(identity - below @ r, sides)
+        return (r + t @ sides[:, :n], own + t @ sides[:, n]), None
+
+    start = 2 * ground * jnp.outer(v, v), (1 - ground) * ground_heat * v
+    (_, up), _ = jax.lax.scan(
+        add, start, (reflection[0], transmission[0], heat), reverse=True
+    )
+    return up / v
+
+
+def _heat_unscattered(depth, share, moments, ground, heat, ground_heat, n):
+    """The part of :func:`_heat` that no layer scatters, exact in every direction."""
+    mu, w = (jnp.asarray(a, depth.dtype) for a in gauss_legendre_rule(0, 1, n))
+    keep = 1 - _cut(moments, n)[1] @ share
+    scaled = (keep * depth)[:, None]
+    emitted = ((1 - share.sum(0)) / keep * heat)[:, None] * -jnp.expm1(-scaled / mu)
+    above = jnp.cumsum(scaled, 0) - scaled
+    below = jnp.cumsum(scaled[::-1], 0)[::-1] - scaled
+    down = jnp.sum(emitted * jnp.exp(-below / mu), 0)
+    up = (1 - ground) * ground_heat + ground * 2 * jnp.sum(w * mu * down)
+    return jnp.sum(emitted * jnp.exp(-above / mu), 0) + up * jnp.exp(
+        -jnp.sum(scaled) / mu
+    )
 
 
 def _disk(phase_angle_rad):
@@ -302,60 +374,68 @@ def _once(phase, share, depth, keep, mu, mu0):
     return jnp.sum(scattered * each, -1) / (4 * (mu + mu0))
 
 
-class Reflection(eqx.Module):
-    """What a stack of layers over a ground sends back, for every pair of directions.
+class Response(eqx.Module):
+    """What columns of layers over a ground send out, for every pair of directions.
 
-    Made by ``reflect``. The wavelength axis comes first in the stored arrays.
+    Made by ``respond``. Every array starts with one entry for each column, ``C``, and
+    the wavelengths come next. A planet whose face is a mix of the columns is read with
+    ``cover``, the part of the face under each of them.
 
     Attributes:
         matrices: Azimuth terms of the reflection factor on the direction nodes,
-            without light scattered once, (waves, n, n, n).
-        depth: Layer depths after the cut of the forward peak, (waves, layers).
-        keep: Factor by which the cut scaled each depth, (waves, layers).
+            without light scattered once, (C, waves, n, n, n), or None if the light of
+            the star was not asked for.
+        depth: Layer depths after the cut of the forward peak, (C, waves, layers).
+        keep: Factor by which the cut scaled each depth, (C, waves, layers).
         share: Share of each layer's uncut depth scattered by each kind,
-            (waves, kinds, layers).
-        moments: Legendre moments of each kind, (order, kinds, waves or 1).
-        cover: None for one column. For a planet of two parts, the share of its
-            disk under the first; the arrays above then start with an axis of
-            length 2.
+            (C, waves, kinds, layers).
+        moments: Legendre moments of each kind, (C, order, kinds, waves or 1).
+        heat: Radiance that leaves the top toward each direction node, in the unit of
+            the radiance that was given, (C, waves, n), or None without heat.
+        cover: Part of the face under each column, (C,), for a planet that is read
+            without naming it, or None.
     """
 
-    matrices: Array
+    matrices: Array | None
     depth: Array
     keep: Array
     share: Array
     moments: Array
+    heat: Array | None = None
     cover: Array | None = None
 
-    def _mixed(self, read):
-        """``read`` each of the two columns and mix by their shares of the disk."""
-        one, two = (
-            read(jax.tree.map(lambda x, i=i: x[i], replace(self, cover=None)))
-            for i in (0, 1)
-        )
-        return self.cover * one + (1 - self.cover) * two
+    def _mix(self, columns, cover):
+        """Mix the columns along the first axis by their part of the face."""
+        cover = self.cover if cover is None else cover
+        if cover is None:
+            return columns
+        cover = jnp.asarray(cover, columns.dtype)
+        spare = columns.ndim - cover.ndim
+        return jnp.sum(cover.reshape(cover.shape + (1,) * spare) * columns, 0)
 
-    def _phase(self, legendre, i):
-        """Each kind's phase function at wavelength ``i``, shape angle + (kinds,)."""
-        moments = self.moments[..., i if self.moments.shape[-1] > 1 else 0]
-        degree = jnp.arange(moments.shape[0], dtype=moments.dtype)
-        return legendre @ ((2 * degree + 1)[:, None] * moments)
+    def _solved(self):
+        """What a read of the star's light takes, for a map over the columns."""
+        if self.matrices is None:
+            raise ValueError("the light of the star was not asked for in this solve")
+        return self.matrices, self.depth, self.keep, self.share, self.moments
 
     @eqx.filter_jit
-    def reflection_factor(self, mu, mu0, cos_azimuth) -> Array:
-        """Reflection factor at single places, shape (places, waves).
+    def reflection_factor(self, mu, mu0, cos_azimuth, cover=None) -> Array:
+        """Reflection factor at single places.
 
         Args:
             mu: Cosine of the angle from the normal to the observer, (places,).
             mu0: Cosine of the angle from the normal to the star, (places,).
             cos_azimuth: Cosine of the azimuth between the ways to the star and
                 to the observer, (places,).
+            cover: Part of each column, (C,) or (C, places), or None for every column
+                by itself.
 
         Returns:
-            ``r``, one for a matte white surface, shape ``(places, waves)``.
+            ``r``, one for a matte white surface, shape ``(C, places, waves)``, and
+            without ``C`` if a cover is given.
         """
-        if self.cover is not None:
-            return self._mixed(lambda r: r.reflection_factor(mu, mu0, cos_azimuth))
+        solved = self._solved()
         dtype = self.matrices.dtype
         mu, mu0, cos_azimuth = jnp.broadcast_arrays(
             *(jnp.atleast_1d(jnp.asarray(a, dtype)) for a in (mu, mu0, cos_azimuth))
@@ -368,36 +448,35 @@ class Reflection(eqx.Module):
         basis = _azimuth_basis(cos_azimuth, n)
         sines = jnp.sqrt((1 - mu**2) * (1 - mu0**2))
         cos_angle = -(mu * mu0 + sines * cos_azimuth)
-        legendre = _legendre(cos_angle, self.moments.shape[0])
+        legendre = _legendre(cos_angle, self.moments.shape[1])
 
-        def at_wave(i):
-            many = jnp.einsum("pm,pi,mij,pj->p", basis, a, self.matrices[i], b)
-            single = _once(
-                self._phase(legendre, i),
-                self.share[i],
-                self.depth[i],
-                self.keep[i],
-                mu,
-                mu0,
-            )
-            return single + many
+        def of_column(column):
+            matrices, depth, keep, share, moments = column
 
-        waves = jnp.arange(self.matrices.shape[0])
-        return jax.lax.map(at_wave, waves, batch_size=_BATCH).T
+            def at_wave(i):
+                many = jnp.einsum("pm,pi,mij,pj->p", basis, a, matrices[i], b)
+                phase = _phase(legendre, moments, i)
+                return many + _once(phase, share[i], depth[i], keep[i], mu, mu0)
+
+            return jax.lax.map(at_wave, jnp.arange(len(depth)), batch_size=_BATCH).T
+
+        return self._mix(jax.lax.map(of_column, solved), cover)
 
     @eqx.filter_jit
-    def contrast_curve(self, phase_angle_rad) -> Array:
+    def contrast_curve(self, phase_angle_rad, cover=None) -> Array:
         """Contrast of a planet of ``Rp = a`` at each phase angle and wavelength.
 
         Args:
             phase_angle_rad: Star-planet-observer phase angles [rad], any shape.
+            cover: Part of each column, shape ``(C,)``, or ``(C,)`` and the shape of
+                the phase angles if it changes. None gives every column by itself.
 
         Returns:
-            Shape ``phase_angle_rad.shape + (waves,)``. A matte white ball gives
-            2/3 of Lambert's phase function. Multiply by ``(Rp / a)**2``.
+            Shape ``(C,) + phase_angle_rad.shape + (waves,)``, and without ``C`` if a
+            cover is given. A matte white ball gives 2/3 of Lambert's phase function.
+            Multiply by ``(Rp / a)**2``.
         """
-        if self.cover is not None:
-            return self._mixed(lambda r: r.contrast_curve(phase_angle_rad))
+        solved = self._solved()
         angle = jnp.asarray(phase_angle_rad, self.matrices.dtype)
         # At new phase the lit disk has no width, and its places no direction.
         limit = jnp.pi - jnp.sqrt(jnp.finfo(angle.dtype).eps)
@@ -415,81 +494,219 @@ class Reflection(eqx.Module):
             _interpolation(nodes, mu0),
         )
         # The scattering angle is the same at every place of the disk.
-        legendre = _legendre(-jnp.cos(flat), self.moments.shape[0])
-
-        def at_wave(i):
-            many = jnp.einsum("pmij,mij->p", kernel, self.matrices[i])
-            single = _once(
-                self._phase(legendre, i)[:, None, :],
-                self.share[i],
-                self.depth[i],
-                self.keep[i],
-                mu,
-                mu0,
-            )
-            return many + jnp.sum(weight * single, -1)
-
-        waves = jnp.arange(self.matrices.shape[0])
+        legendre = _legendre(-jnp.cos(flat), self.moments.shape[1])
         # Each wavelength holds phases x places x layers: fewer at a time for
         # many phases.
         batch = max(1, _BATCH * 12 // max(flat.size, 12))
-        # The reverse slope reads a batch again, and keeps nothing of its places.
-        curve = jax.lax.map(jax.checkpoint(at_wave), waves, batch_size=batch)
-        return curve.T.reshape((*angle.shape, -1))
+
+        def of_column(column):
+            matrices, depth, keep, share, moments = column
+
+            # The reverse slope reads a batch again, and keeps nothing of its places.
+            @jax.checkpoint
+            def at_wave(i):
+                many = jnp.einsum("pmij,mij->p", kernel, matrices[i])
+                phase = _phase(legendre, moments, i)[:, None, :]
+                single = _once(phase, share[i], depth[i], keep[i], mu, mu0)
+                return many + jnp.sum(weight * single, -1)
+
+            curve = jax.lax.map(at_wave, jnp.arange(len(depth)), batch_size=batch)
+            return curve.T.reshape((*angle.shape, -1))
+
+        return self._mix(jax.lax.map(of_column, solved), cover)
+
+    def radiance(self, mu, cover=None) -> Array:
+        """Heat that a place sends toward the observer.
+
+        Args:
+            mu: Cosine of the angle from the normal to the observer, (places,).
+            cover: As in :meth:`reflection_factor`.
+
+        Returns:
+            Radiance in the unit that was given, shape ``(C, places, waves)``, and
+            without ``C`` if a cover is given.
+        """
+        heat = self._heat()
+        nodes = gauss_legendre_rule(0, 1, heat.shape[-1])[0]
+        weights = _interpolation(nodes, jnp.atleast_1d(jnp.asarray(mu, heat.dtype)))
+        return self._mix(jnp.einsum("pn,cwn->cpw", weights, heat), cover)
+
+    def heat_flux(self, cover=None) -> Array:
+        """Heat that leaves a unit of the surface into the half space above it.
+
+        Args:
+            cover: Part of each column, shape ``(C,)`` or ``(C, times)``, or None for
+                every column by itself.
+
+        Returns:
+            Flux in the unit of the radiance times steradian, ``pi B`` for a black
+            body, shape ``(C, waves)``. With a cover ``(waves,)`` or ``(times, waves)``.
+        """
+        heat = self._heat()
+        mu, w = gauss_legendre_rule(0, 1, heat.shape[-1])
+        flux = heat @ jnp.asarray(2 * np.pi * mu * w, heat.dtype)
+        cover = self.cover if cover is None else cover
+        if cover is None:
+            return flux
+        return jnp.einsum("c...,cw->...w", jnp.asarray(cover, heat.dtype), flux)
+
+    def _heat(self):
+        """The heat, if it was asked for."""
+        if self.heat is None:
+            raise ValueError("no heat was given to this solve")
+        return self.heat
 
 
-def _as_columns(dtau, share, moments, ground):
-    """Give the arguments of :func:`reflect` one precision and one order of axes."""
-    require_float64("A reflected-light solve with directions")
+def _phase(legendre, moments, i):
+    """Each kind's phase function at wavelength ``i``, shape angle + (kinds,).
+
+    Args:
+        legendre: Legendre polynomials at the scattering angles, angle + (order,).
+        moments: Moments of each kind, (order, kinds, waves or 1).
+        i: The wavelength.
+    """
+    moments = moments[..., i if moments.shape[-1] > 1 else 0]
+    degree = jnp.arange(moments.shape[0], dtype=moments.dtype)
+    return legendre @ ((2 * degree + 1)[:, None] * moments)
+
+
+class _Column(eqx.Module):
+    """The layers of one or of all columns, wavelengths before layers.
+
+    The shapes are those of one column. The heat is None if none is asked for.
+    """
+
+    depth: Array  # (waves, layers)
+    share: Array  # (waves, kinds, layers)
+    moments: Array  # (order, kinds, waves or 1)
+    ground: Array  # (waves,)
+    heat: Array | None  # (waves, layers)
+    ground_heat: Array | None  # (waves,)
+
+    def at(self, i):
+        """The values of wavelength ``i``."""
+        k = i if self.moments.shape[-1] > 1 else 0
+        own = () if self.heat is None else (self.heat[i], self.ground_heat[i])
+        return self.depth[i], self.share[i], self.moments[..., k], self.ground[i], *own
+
+
+def _as_columns(depth, share, moments, ground, heat, ground_heat):
+    """Give the arguments of :func:`respond` one precision and one order of axes."""
+    require_float64("A solve with directions")
+    if (heat is None) != (ground_heat is None):
+        raise ValueError("give the heat of the layers and of the ground together")
     # The widest float, which the line above made float64.
     dtype = jax.dtypes.canonicalize_dtype(float)
-    dtau, share, moments, ground = (
-        jnp.asarray(a, dtype) for a in (dtau, share, moments, ground)
+    depth, share, moments, ground = (
+        jnp.asarray(a, dtype) for a in (depth, share, moments, ground)
     )
-    if moments.ndim == 2:
+    if moments.ndim == 3:
         moments = moments[..., None]
-    ground = jnp.broadcast_to(ground, (dtau.shape[1],))
-    return dtau, jnp.moveaxis(share, -1, 0), moments, ground  # (waves, kinds, layers)
+    sizes = len(depth), depth.shape[-1]
+    if heat is not None:
+        heat = jnp.broadcast_to(jnp.asarray(heat, dtype), depth.shape)
+        heat = jnp.moveaxis(heat, -1, 1)
+        ground_heat = jnp.broadcast_to(jnp.asarray(ground_heat, dtype), sizes)
+    return _Column(
+        jnp.moveaxis(depth, -1, 1),
+        jnp.moveaxis(share, -1, 1),
+        moments,
+        jnp.broadcast_to(ground, sizes),
+        heat,
+        ground_heat,
+    )
+
+
+def _each_column(solve, columns: _Column, starlight: bool):
+    """Solve one column after the other, and keep only what they answer."""
+    if len(columns.depth) == 1:
+        one = solve(jax.tree.map(lambda x: x[0], columns))
+        solved = jax.tree.map(lambda x: x[None], one)
+    else:
+        # The reverse slope solves a column again, or it would hold all of them.
+        solved = jax.lax.map(jax.checkpoint(solve), columns)
+    matrices, depth, keep, heat = solved
+    return Response(
+        matrices if starlight else None,
+        depth,
+        keep,
+        columns.share,
+        columns.moments,
+        heat,
+    )
+
+
+def _scaled(column: _Column, directions):
+    """Depths after the cut of the forward peak, and the factor of the cut."""
+    _, cut = _cut(column.moments, directions)
+    cut = jnp.broadcast_to(cut, (len(cut), len(column.depth)))
+    keep = 1 - jnp.einsum("kw,wkl->wl", cut, column.share)
+    return keep * column.depth, keep
+
+
+def _solve_all(column: _Column, directions, starlight):
+    """Solve every wavelength of a column."""
+
+    def at_wave(i):
+        *layers, ground = column.at(i)[:4]
+        both = [None, None]
+        if starlight:
+            both[0] = _matrices(*layers, ground, directions)[0]
+        if column.heat is not None:
+            both[1] = _heat(*column.at(i), directions)
+        return both
+
+    waves = jnp.arange(len(column.depth))
+    matrices, heat = jax.lax.map(jax.checkpoint(at_wave), waves, batch_size=_BATCH)
+    return matrices, *_scaled(column, directions), heat
 
 
 # A loop outside of a compiled function is a new program at every call.
 @eqx.filter_jit
-def reflect(dtau, share, moments, ground, directions: int) -> Reflection:
-    """Solve a stack of layers over a matte ground, once for all phase angles.
+def respond(
+    depth,
+    share,
+    moments,
+    ground,
+    heat=None,
+    ground_heat=None,
+    *,
+    directions: int,
+    starlight: bool = True,
+) -> Response:
+    """Solve columns of layers over a matte ground, once for all phase angles.
 
     Args:
-        dtau: Optical depth of each layer, top first, shape (layers, waves).
+        depth: Optical depth of each layer, top first, shape (columns, layers, waves).
         share: Share of each layer's depth that each kind of scatterer scatters,
-            shape (kinds, layers, waves). The sum over kinds is the single
+            shape (columns, kinds, layers, waves). The sum over kinds is the single
             scattering albedo, between 0 and 1.
         moments: Legendre moments ``chi_l`` of each kind's phase function
             ``sum_l (2 l + 1) chi_l P_l(cos)``, with ``chi_0 = 1``, shape
-            (order, kinds) or (order, kinds, waves). Moments past ``order`` are
-            zero; give enough for the series to reach the phase function.
-        ground: Albedo of the ground, shape (waves,).
+            (columns, order, kinds) or (columns, order, kinds, waves). Moments past
+            ``order`` are zero; give enough for the series to reach the phase function.
+        ground: Albedo of the ground, shape (columns, waves).
+        heat: Radiance of a black body at the temperature of each layer, in any unit,
+            shape (columns, layers, waves), or None for the light of the star alone.
+        ground_heat: The same for the ground, shape (columns, waves).
         directions: Gauss directions per hemisphere, also the number of azimuth
             terms. At least 2.
+        starlight: Whether the light of the star is solved. Without it only the heat is.
 
     Returns:
-        A :class:`Reflection`.
+        A :class:`Response`.
 
     Raises:
         hwoutils.precision.PrecisionError: If float64 is not enabled.
     """
-    dtau, share, moments, ground = _as_columns(dtau, share, moments, ground)
-
-    def at_wave(i):
-        k = i if moments.shape[-1] > 1 else 0
-        return _matrices(dtau[:, i], share[i], moments[..., k], ground[i], directions)
-
-    matrices, depth, keep = jax.lax.map(
-        jax.checkpoint(at_wave), jnp.arange(ground.size), batch_size=_BATCH
+    columns = _as_columns(depth, share, moments, ground, heat, ground_heat)
+    return _each_column(
+        lambda column: _solve_all(column, directions, starlight), columns, starlight
     )
-    return Reflection(matrices, depth, keep, share, moments)
 
 
-def _shares_of_solved(absorbed, turning, rest):
-    """Choose the columns of a section to solve, and mix every point from them.
+def _shares_of_solved(absorbed, turning, rest, count):
+    """Choose the points of a section to solve, and mix every point from them.
 
     With the scattering held, what a column sends back is a sum over the paths of the
     light, each dimmed by ``exp`` of the absorption along it. So two columns are alike
@@ -503,10 +720,11 @@ def _shares_of_solved(absorbed, turning, rest):
         absorbed: Absorption on the way down to each layer, (layers, points).
         turning: Share of the light that turns round in each layer, (layers,).
         rest: All else in which two columns differ, each of order one, (what, points).
+        count: How many points are solved.
 
     Returns:
-        The chosen points ``(solved,)``, and the weight of each of them in every
-        point, ``(points, solved)``.
+        The chosen points ``(count,)``, and the weight of each of them in every
+        point, ``(points, count)``.
     """
 
     def alike(absorbed, rest, j):
@@ -524,54 +742,45 @@ def _shares_of_solved(absorbed, turning, rest):
         return (jnp.maximum(left - column**2, 0.0), known.at[i].set(column)), j
 
     start = jax.lax.stop_gradient(turning) @ (1 / (1 + 2 * _SLANT * fixed[0]))
-    known = jnp.zeros((_SOLVED, start.size), start.dtype)
-    _, chosen = jax.lax.scan(choose, (start, known), jnp.arange(_SOLVED))
+    known = jnp.zeros((count, start.size), start.dtype)
+    _, chosen = jax.lax.scan(choose, (start, known), jnp.arange(count))
     # Compared again in the backward pass, which else would keep every layer.
     each = jax.checkpoint(lambda j: alike(absorbed, rest, j))
-    likeness = jax.lax.map(each, chosen)  # (solved, points)
-    among = likeness[:, chosen] + _RIDGE * jnp.eye(_SOLVED, dtype=start.dtype)
+    likeness = jax.lax.map(each, chosen)  # (count, points)
+    among = likeness[:, chosen] + _RIDGE * jnp.eye(count, dtype=start.dtype)
     return chosen, jax.scipy.linalg.solve(among, likeness, assume_a="pos").T
 
 
-@eqx.filter_jit
-def reflect_spectrum(dtau, share, moments, ground, directions: int) -> Reflection:
-    """Solve a spectrum: as :func:`reflect`, for wavelengths in order on a fine grid.
-
-    A grid that resolves the lines of a gas has a hundred thousand points, and their
-    columns differ in little but the depth of the gas. In each section of the spectrum
-    192 columns are solved, and all others are mixed from them. Light scattered once
-    is exact at every point, as in :func:`reflect`. Up to 384 wavelengths are all
-    solved.
-
-    Args:
-        dtau: As in :func:`reflect`, with the wavelengths in order.
-        share: As in :func:`reflect`. What scatters may change along the spectrum as
-            smoothly as the scattering of a gas or a cloud does.
-        moments: As in :func:`reflect`.
-        ground: As in :func:`reflect`.
-        directions: As in :func:`reflect`.
-
-    Returns:
-        A :class:`Reflection`.
-    """
-    waves = jnp.shape(dtau)[1]
-    if waves <= 2 * _SOLVED:
-        return reflect(dtau, share, moments, ground, directions)
-    dtau, share, moments, ground = _as_columns(dtau, share, moments, ground)
+def _sections(waves: int):
+    """Points of every section, (sections, points). The last ones may overlap."""
     count = -(-waves // _SECTION)
     size = -(-waves // count)
-    # Sections of one size. The last ones overlap by the points that are missing.
-    points = np.linspace(0, waves - size, count).round().astype(int)[:, None]
-    points = points + np.arange(size)
-    place = jnp.linspace(-1.0, 1.0, size)
+    first = np.linspace(0, waves - size, count).round().astype(int)
+    return first[:, None] + np.arange(size)
 
-    straight = 1 - (
-        moments[1] if len(moments) > 1 else 0 * moments[0]
-    )  # (kinds, waves)
-    scattered = dtau * jnp.einsum(
-        "wkl,kw->lw", share, jnp.broadcast_to(straight, (share.shape[1], waves))
-    )
-    absorbed = dtau * (1 - share.sum(1)).T
+
+def _mixed(column: _Column, points, count, relative_heat=None):
+    """Points to solve in every section and their weights in all the others.
+
+    Args:
+        column: The layers.
+        points: From :func:`_sections`.
+        count: How many points are solved in each section.
+        relative_heat: None to compare the light of the star. Else the heat of the
+            layers ``(waves, layers)`` and of the ground ``(waves,)``, of order one.
+
+    Returns:
+        The solved points ``(sections, count)``, and the weights
+        ``(sections, points, count)``.
+    """
+    waves = len(column.depth)
+    first = column.moments[min(1, len(column.moments) - 1)]
+    straight = 1 - first if len(column.moments) > 1 else 0 * first + 1
+    straight = jnp.broadcast_to(straight, (len(straight), waves))
+    depth = column.depth.T
+    scattered = depth * jnp.einsum("wkl,kw->lw", column.share, straight)
+    absorbed = depth * (1 - column.share.sum(1)).T
+    place = jnp.linspace(-1.0, 1.0, points.shape[1])
 
     def section(at):
         turned = scattered[:, at].mean(1)
@@ -583,28 +792,127 @@ def reflect_spectrum(dtau, share, moments, ground, directions: int) -> Reflectio
         ]
         turned = turned / jnp.where(above[-1] > 0, above[-1], 1.0)
         turning = jnp.append(turned, 0.05 + 0.3 * jnp.exp(-above[-1]))
+        turning = jnp.tile(turning / turning.sum() / 2, 2)
+        if relative_heat is not None:
+            # Heat counts from where it comes, half of the weight.
+            air, ground = relative_heat
+            way = ways[0]
+            born = (
+                absorbed[:, at] * air[at].T * jnp.exp(-1.66 * (way - absorbed[:, at]))
+            )
+            below = (1 - column.ground[at]) * ground[at] * jnp.exp(-1.66 * way[-1])
+            born = jnp.append(born.mean(1), below.mean())
+            born = born / jnp.where(born.sum() > 0, born.sum(), 1.0)
+            turning = (turning + jnp.append(born, 0 * born)) / 2
         ways = [jnp.concatenate([way, way[-1:]]) for way in ways]
-        turning = turning / turning.sum() / len(ways)
-        return _shares_of_solved(
-            jnp.concatenate(ways),
-            jnp.tile(turning, len(ways)),
-            jnp.stack([place, 2 * ground[at], jnp.log1p(scattered[:, at].sum(0))]),
-        )
+        thick = jnp.log1p(scattered[:, at].sum(0))
+        rest = jnp.stack([place, 2 * column.ground[at], thick])
+        return _shares_of_solved(jnp.concatenate(ways), turning, rest, count)
 
     chosen, weights = jax.lax.map(section, jnp.asarray(points))
-    solved = jnp.take_along_axis(jnp.asarray(points), chosen, 1).ravel()
-    exact = reflect(
-        dtau[:, solved],
-        jnp.moveaxis(share[solved], 0, -1),
-        moments[..., solved] if moments.shape[-1] > 1 else moments,
-        ground[solved],
-        directions,
-    ).matrices
-    exact = exact.reshape(count, _SOLVED, *exact.shape[1:])
+    return jnp.take_along_axis(jnp.asarray(points), chosen, 1), weights
+
+
+def _spread(points, values, waves):
+    """Put the values of overlapping sections on the whole spectrum."""
+    whole = jnp.zeros((waves, *values.shape[2:]), values.dtype)
+    return whole.at[points].set(values)
+
+
+def _mix_starlight(column: _Column, points, directions):
+    """Azimuth terms of every wavelength, from those of a few."""
+    solved, weights = _mixed(column, points, _SOLVED)
+
+    def at_wave(i):
+        return _matrices(*column.at(i)[:4], directions)[0]
+
+    exact = jax.lax.map(jax.checkpoint(at_wave), solved.ravel(), batch_size=_BATCH)
+    exact = exact.reshape(*solved.shape, *exact.shape[1:])
     mixed = jnp.einsum("cps,csmij->cpmij", weights, exact)
-    matrices = jnp.zeros((waves, *mixed.shape[2:])).at[points].set(mixed)
-    _, cut = _cut(moments, directions)
-    keep = 1 - jnp.einsum(
-        "kw,wkl->wl", jnp.broadcast_to(cut, (share.shape[1], waves)), share
-    )
-    return Reflection(matrices, keep * dtau.T, keep, share, moments)
+    return _spread(points, mixed, len(column.depth))
+
+
+def _mix_heat(column: _Column, points, directions):
+    """Radiance of every wavelength: what is easy exactly, and the rest from a few.
+
+    Heat that is not scattered is exact in every direction. The scattered rest is
+    solved in two directions at every wavelength and read on a straight line in ``mu``.
+    What that misses is small, and is mixed from wavelengths with all directions.
+    """
+    nodes, two = (gauss_legendre_rule(0, 1, n)[0] for n in (directions, 2))
+    ahead = jnp.asarray((nodes - two[0]) / (two[1] - two[0]), column.depth.dtype)
+
+    @jax.checkpoint
+    def easy(i):
+        layers = column.at(i)
+        rest = _heat(*layers, 2) - _heat_unscattered(*layers, 2)
+        straight = rest[0] + ahead * (rest[1] - rest[0])
+        return _heat_unscattered(*layers, directions) + straight
+
+    @jax.checkpoint
+    def exact(i):
+        return _heat(*column.at(i), directions)
+
+    waves = len(column.depth)
+    near = jax.lax.map(easy, jnp.arange(waves), batch_size=_BATCH)
+    # Errors are mixed relative to the hottest layer, or a steep Planck law would count.
+    hottest = jnp.maximum(column.heat.max(1), column.ground_heat)
+    hottest = jax.lax.stop_gradient(jnp.where(hottest > 0, hottest, 1.0))
+    relative = column.heat / hottest[:, None], column.ground_heat / hottest
+    solved, weights = _mixed(column, points, _SOLVED_HEAT, relative)
+    flat = solved.ravel()
+    missed = jax.lax.map(exact, flat, batch_size=_BATCH) - near[flat]
+    missed = (missed / hottest[flat, None]).reshape(*solved.shape, -1)
+    mixed = jnp.einsum("cps,csn->cpn", weights, missed)
+    return near + _spread(points, mixed, waves) * hottest[:, None]
+
+
+@eqx.filter_jit
+def respond_spectrum(
+    depth,
+    share,
+    moments,
+    ground,
+    heat=None,
+    ground_heat=None,
+    *,
+    directions: int,
+    starlight: bool = True,
+) -> Response:
+    """Solve a spectrum: as :func:`respond`, for wavelengths in order on a fine grid.
+
+    A grid that resolves the lines of a gas has a hundred thousand points, and their
+    columns differ in little but the depth of the gas. In each section of the spectrum
+    192 points are solved for the light of the star and 384 for the heat, and all others
+    are mixed from them. Light scattered once is exact at every point, as in
+    :func:`respond`, and so is heat that is not scattered. Up to 384 wavelengths are
+    all solved.
+
+    Args:
+        depth: As in :func:`respond`, with the wavelengths in order.
+        share: As in :func:`respond`. What scatters may change along the spectrum as
+            smoothly as the scattering of a gas or a cloud does.
+        moments: As in :func:`respond`.
+        ground: As in :func:`respond`.
+        heat: As in :func:`respond`.
+        ground_heat: As in :func:`respond`.
+        directions: As in :func:`respond`.
+        starlight: As in :func:`respond`.
+
+    Returns:
+        A :class:`Response`.
+    """
+    columns = _as_columns(depth, share, moments, ground, heat, ground_heat)
+    waves = columns.depth.shape[1]
+    points = _sections(waves)
+
+    def solve(column):
+        if waves <= 2 * _SOLVED:
+            return _solve_all(column, directions, starlight)
+        return (
+            _mix_starlight(column, points, directions) if starlight else None,
+            *_scaled(column, directions),
+            None if heat is None else _mix_heat(column, points, directions),
+        )
+
+    return _each_column(solve, columns, starlight)

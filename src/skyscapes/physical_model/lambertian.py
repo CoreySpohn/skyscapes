@@ -16,7 +16,7 @@ from jaxtyping import Array
 
 from .._dtype import _working_dtype
 from .._repr import fmt_scalar_or_array
-from ._layers import Reflection
+from ._layers import Response
 from .base import AbstractPhysicalModel
 
 
@@ -148,7 +148,7 @@ def _sample_spectrum(spectrum, nu_grid, wavelength_nm, dtype):
 
 
 def project_reflected(
-    reflectivity: Array | Reflection,
+    reflectivity: Array | Response,
     nu_grid: Array,
     *,
     phase_angle_rad: Array,
@@ -167,7 +167,7 @@ def project_reflected(
 
     Args:
         reflectivity: Plane-parallel reflectivity ``R(nu)``, shape ``(K, n_nu)``, or a
-            ``Reflection``, one solve per planet along a leading ``K`` axis.
+            ``Response``, one solve per planet along a leading ``K`` axis.
         nu_grid: Ascending wavenumber grid [cm^-1], shape ``(n_nu,)``.
         phase_angle_rad: Star-planet-observer phase angle, shape ``(K, T)``.
         star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
@@ -177,7 +177,7 @@ def project_reflected(
     Returns:
         Contrast, shape ``(W, K, T)``.
     """
-    directions = isinstance(reflectivity, Reflection)
+    directions = isinstance(reflectivity, Response)
     dtype = _working_dtype(
         reflectivity.matrices if directions else reflectivity,
         wavelength_nm,

@@ -574,9 +574,9 @@ has the same colors and the same depth of every band at every phase. The factor
 2/3 and Lambert's curve are those of a matte ball, not of an atmosphere.
 
 With a number, each place of the disk is lit from the direction of the star and
-read from the direction of the observer. {func}`~skyscapes.physical_model.reflect`
+read from the direction of the observer. {func}`~skyscapes.physical_model.respond`
 solves the layers once for that many Gauss directions per hemisphere, and the
-{class}`~skyscapes.physical_model.Reflection` it returns gives the light at any
+{class}`~skyscapes.physical_model.Response` it returns gives the light at any
 phase angle. Gas and cloud keep their own phase functions, light scattered once
 takes them in full, and no factor is applied afterwards.
 

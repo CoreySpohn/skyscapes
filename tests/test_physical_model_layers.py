@@ -1,4 +1,4 @@
-"""Light a stack of layers over a ground sends back: answers from outside the code.
+"""Light a stack of layers over a ground sends out: answers from outside the code.
 
 The solver takes depths, shares, moments of the phase function and the albedo of
 the ground, so these tests need no gases and no ExoJAX.
@@ -15,8 +15,8 @@ import numpy as np
 import pytest
 from hwoutils.precision import PrecisionError
 
-from skyscapes.physical_model import _layers, lambert_phase, reflect
-from skyscapes.physical_model._layers import _tanh_over_root, reflect_spectrum
+from skyscapes.physical_model import _layers, lambert_phase, respond
+from skyscapes.physical_model._layers import _tanh_over_root, respond_spectrum
 
 pytestmark = pytest.mark.float64_only(reason="the solve with directions is float64")
 
@@ -35,11 +35,17 @@ def padded(*moments):
     return jnp.stack([jnp.pad(jnp.asarray(m), (0, order - len(m))) for m in moments], 1)
 
 
+def one_column(*layers, directions, solver=respond, **options):
+    """Solve one column, given without the axis of columns."""
+    layers = (jnp.asarray(x)[None] for x in layers)
+    return solver(*layers, directions=directions, **options)
+
+
 @functools.partial(jax.jit, static_argnums=4)
 def curve(dtau, share, moments, ground, directions, alpha):
-    """``reflect`` and its curve as one compiled program."""
-    solved = reflect(dtau, share, moments, ground, directions)
-    return solved.contrast_curve(alpha)
+    """The curve of one column as one compiled program."""
+    solved = one_column(dtau, share, moments, ground, directions=directions)
+    return solved.contrast_curve(alpha)[0]
 
 
 def once_over_disk(alpha, tau, phase_value):
@@ -181,8 +187,12 @@ def test_thin_layer_scattered_twice():
     mu = nodes[[2, 5, 6, 3]]
     mu0 = nodes[[4, 1, 6, 7]]
     cos_azimuth = np.array([0.9, -0.4, -1.0, 0.2])
-    solved = reflect(
-        jnp.full((1, 1), tau), jnp.ones((1, 1, 1)), padded(moments), [0.0], n
+    solved = one_column(
+        jnp.full((1, 1), tau),
+        jnp.ones((1, 1, 1)),
+        padded(moments),
+        [0.0],
+        directions=n,
     )
     sines = np.sqrt((1 - mu**2) * (1 - mu0**2))
     once = (
@@ -190,7 +200,7 @@ def test_thin_layer_scattered_twice():
         * -np.expm1(-tau * (1 / mu + 1 / mu0))
         / (4 * (mu + mu0))
     )
-    got = solved.reflection_factor(mu, mu0, cos_azimuth)[:, 0] - once
+    got = solved.reflection_factor(mu, mu0, cos_azimuth)[0, :, 0] - once
     want = [twice(*place) for place in zip(mu, mu0, cos_azimuth, strict=True)]
     np.testing.assert_allclose(got, want, rtol=1e-2)
 
@@ -215,7 +225,7 @@ def test_source_and_observer_change_places():
     Whole numbers for the cosines read as fractions do, and the value at the limb is
     the limit of the values beside it.
     """
-    solved = reflect(*mixed_layers(), 5)
+    solved = one_column(*mixed_layers(), directions=5)
     factor = eqx.filter_jit(solved.reflection_factor)
     rng = np.random.default_rng(3)
     mu, mu0, cos_azimuth = rng.uniform(0.02, 1.0, (3, 6))
@@ -225,7 +235,7 @@ def test_source_and_observer_change_places():
         rtol=1e-12,
     )
     np.testing.assert_array_equal(factor(1, 1, 1), factor(1.0, 1.0, 1.0))
-    limb, beside = factor(jnp.array([0.0, 1e-9]), 0.5, 0.3)
+    limb, beside = factor(jnp.array([0.0, 1e-9]), 0.5, 0.3)[0]
     np.testing.assert_allclose(limb, beside, rtol=1e-7)
 
 
@@ -275,7 +285,7 @@ def test_slopes_are_those_of_differences():
 
     @jax.jit
     def total(dtau, share, ground, alpha):
-        solved = reflect(dtau, share, moments, ground, 3)
+        solved = one_column(dtau, share, moments, ground, directions=3)
         return jnp.sum(solved.contrast_curve(alpha))
 
     slopes = jax.grad(total, (0, 1, 2, 3))(*inputs)
@@ -333,7 +343,7 @@ def test_refuses_float32_session():
     jax.config.update("jax_enable_x64", False)
     try:
         with pytest.raises(PrecisionError, match="float64"):
-            reflect(np.ones((1, 1)), np.ones((1, 1, 1)), np.ones((1, 1)), [0.0], 2)
+            respond(*(np.ones((1,) * n) for n in (3, 4, 3, 2)), directions=2)
     finally:
         jax.config.update("jax_enable_x64", True)
 
@@ -345,14 +355,14 @@ def test_thick_bottom_keeps_the_depth_above_it():
     layer so neither has an almost singular transfer matrix. At the limb
     and away from direction nodes the single-scattering correction matters.
     """
-    solved = reflect(
-        jnp.array([[0.5, 0.5], [1e5, 1e16]]),
-        jnp.array([[[0.0, 0.0], [0.5, 0.5]]]),
+    solved = one_column(
+        [[0.5, 0.5], [1e5, 1e16]],
+        [[[0.0, 0.0], [0.5, 0.5]]],
         jnp.ones((1, 1)),
         jnp.zeros(2),
-        2,
+        directions=2,
     )
-    values = solved.reflection_factor(0.1, 0.2, 0.0)[0]
+    values = solved.reflection_factor(0.1, 0.2, 0.0)[0, 0]
     np.testing.assert_array_max_ulp(values[0], values[1], 32)
 
 
@@ -380,13 +390,190 @@ def test_a_spectrum_from_a_few_of_its_columns(monkeypatch):
         absorbed = amount * (high * np.exp(-5 * p) + low * p**3)
         total = gas + cloud + absorbed
         share = jnp.stack([gas / total, cloud / total])
-        return solver(total, share, moments, ground, 3).contrast_curve(alpha)
+        solved = one_column(total, share, moments, ground, directions=3, solver=solver)
+        return solved.contrast_curve(alpha)[0]
 
     slope = [jnp.array(1.0)], [jnp.array(1.0)]
     (exact, by_all), (mixed, by_few) = (
         jax.jvp(lambda x, f=f: spectrum(f, x), *slope)
-        for f in (reflect, reflect_spectrum)
+        for f in (respond, respond_spectrum)
     )
     np.testing.assert_allclose(mixed, exact, rtol=0, atol=2e-3 * float(exact.max()))
     np.testing.assert_allclose(mixed.mean(1), exact.mean(1), rtol=1e-4)
     np.testing.assert_allclose(by_few.mean(1), by_all.mean(1), rtol=1e-3)
+
+
+def planck(nm, kelvin):
+    """Black-body radiance per wavelength, without its constants."""
+    return nm**-5.0 / np.expm1(1.438777e7 / (nm * kelvin))
+
+
+NODES, WEIGHTS = (np.polynomial.legendre.leggauss(6)[i] / 2 for i in (0, 1))
+NODES = NODES + 0.5
+
+
+@pytest.mark.parametrize("ground", [0.0, 0.3, 1.0])
+def test_one_temperature_sends_out_what_it_does_not_reflect(ground):
+    """Kirchhoff: own heat and reflected even light of that temperature are its light.
+
+    Any depth, a cloud in the middle, a layer that loses nothing. The phase functions
+    end at the order that six directions resolve, so no forward peak is set apart.
+    """
+    depth = np.array([[1e-9, 0.2], [3.0, 0.7], [0.5, 1e4], [1e-3, 2.0]])
+    share = np.array([[0.1, 0.9], [0.05, 0.1], [0.3, 0.0], [1.0, 0.5]])[None, :, :]
+    share = np.concatenate(
+        [share, np.array([0, 0.9, 0.4, 0])[None, :, None] * (1 - share)]
+    )
+    moments = padded(RAYLEIGH, henyey_greenstein(0.7, 12))
+    light = np.array([2.0, 5.0])
+    solved = one_column(
+        depth,
+        share,
+        moments,
+        np.full(2, ground),
+        np.broadcast_to(light, depth.shape),
+        light,
+        directions=6,
+    )
+    # Even light: every direction, and every azimuth.
+    mu, mu0, azimuth = np.meshgrid(
+        NODES, NODES, 2 * np.pi * np.arange(24) / 24, indexing="ij"
+    )
+    factor = solved.reflection_factor(mu.ravel(), mu0.ravel(), np.cos(azimuth).ravel())
+    factor = factor.reshape(6, 6, 24, 2).mean(2)
+    reflected = np.einsum("ijw,j->iw", factor, 2 * WEIGHTS * NODES) * light
+    total = solved.radiance(NODES)[0] + reflected
+    np.testing.assert_allclose(total, np.broadcast_to(light, (6, 2)), rtol=1e-10)
+
+
+@pytest.mark.parametrize("share", [0.5, 0.95])
+def test_deep_warm_air_shines_by_the_h_function(share):
+    """Half a space of one temperature that scatters evenly: ``sqrt(1 - w) H(mu) B``.
+
+    Chandrasekhar (1960), Radiative Transfer, Ch. V. Fails if light that is scattered on
+    its way out is lost or counted twice.
+    """
+    x, w = np.polynomial.legendre.leggauss(200)
+    x, w = (x + 1) / 2, w / 2
+    h = np.ones(200)
+    for _ in range(300):
+        kernel = (x[None, :] / (x[:, None] + x[None, :])) @ (w * h)
+        h = 1 / (np.sqrt(1 - share) + share / 2 * kernel)
+    ones = np.ones((1, 1))
+    solved = one_column(
+        1e6 * ones, share * ones[None], ones, [0.0], ones, [1.0], directions=16
+    )
+    mu = (np.polynomial.legendre.leggauss(16)[0] + 1) / 2
+    mu = mu[mu > 0.1]
+    want = np.sqrt(1 - share) * np.interp(mu, x, h)
+    np.testing.assert_allclose(solved.radiance(mu)[0, :, 0], want, rtol=1e-3)
+
+
+def test_clear_air_sends_out_the_sum_of_its_layers():
+    """Without scattering a layer is dimmed by those above it, and a matte ground
+    sends back what comes down. Worked out here with exponentials alone.
+    """
+    rng = np.random.default_rng(1)
+    depth = 10 ** rng.uniform(-9, 1, (12, 5))
+    heat = np.linspace(1, 4, 12)[:, None] * np.ones(5)
+    ground, below = 0.25, 6.0
+    through = np.exp(-depth[None] / NODES[:, None, None])
+    emitted = heat * -np.expm1(-depth[None] / NODES[:, None, None])
+    up, down = np.zeros((6, 5)), np.zeros((6, 5))
+    for layer in range(12):
+        down = down * through[:, layer] + emitted[:, layer]
+    up = (1 - ground) * below + ground * 2 * (WEIGHTS * NODES) @ down
+    for layer in reversed(range(12)):
+        up = up * through[:, layer] + emitted[:, layer]
+    nothing, even = np.zeros((1, 12, 5)), np.ones((1, 1))
+    arguments = depth, nothing, even, np.full(5, ground), heat, np.full(5, below)
+    solved = one_column(*arguments, directions=6, starlight=False)
+    np.testing.assert_allclose(solved.radiance(NODES)[0], up, rtol=1e-10)
+    flux = 2 * np.pi * (WEIGHTS * NODES) @ up
+    np.testing.assert_allclose(solved.heat_flux()[0], flux, rtol=1e-10)
+    with pytest.raises(ValueError, match="light of the star"):
+        solved.contrast_curve(1.0)
+
+
+def giant(waves, layers):
+    """A cloudy giant at 1.6 um, 300 to 2500 K, with the lines of an invented gas."""
+    rng = np.random.default_rng(0)
+    x = np.arange(waves)
+    centers = rng.uniform(-50, waves + 50, waves // 16)
+    strength = 10 ** rng.uniform(-4, 1.5, centers.size)
+    edges = np.geomspace(1e-5, 30.0, layers + 1)
+    p, dp = np.sqrt(edges[1:] * edges[:-1]), np.diff(edges)
+    width = 1 + 40 * p
+    lines = sum(
+        s * width[:, None] / ((x - c) ** 2 + width[:, None] ** 2)
+        for s, c in zip(strength, centers, strict=True)
+    )
+    kelvin = 900 * (p / 0.1) ** 0.17 + 300
+    cloud = np.exp(-0.5 * (np.log10(p / 0.5) / 0.2) ** 2)
+    cloud = 5.0 * (cloud / cloud.sum())[:, None] * np.ones(waves)
+    depth = lines * dp[:, None] + cloud
+    nm = np.linspace(1600.0, 1600.0 + 22.5 * waves / 8192, waves)
+    heat = planck(nm, kelvin[:, None]) / planck(1600.0, 1200.0)
+    below = planck(nm, kelvin[-1] * 1.02) / planck(1600.0, 1200.0)
+    moments = henyey_greenstein(0.6, 64)[:, None]
+    return depth, (0.9 * cloud / depth)[None], moments, np.zeros(waves), heat, below
+
+
+@pytest.mark.medium(reason="every wavelength of a small spectrum solved, 10 s")
+def test_the_heat_of_a_spectrum_from_a_few_of_its_columns():
+    """Two columns, with and without the cloud, against a solve of all 1200 points.
+
+    The cloud hides a hot ground that shines between the lines. Fails if scattered heat
+    is mixed from the wrong points, if a column takes the answer of the other, or if the
+    slope in the depth of the gas is lost.
+    """
+    *cloudy, ground, heat, below = giant(1200, 30)
+    gas = cloudy[0] * (1 - cloudy[1][0] / 0.9)
+
+    def flux(solver, amount):
+        depth = jnp.stack([cloudy[0] + (amount - 1) * gas, amount * gas])
+        share = jnp.stack([cloudy[1][0] * cloudy[0] / depth[0], 0 * gas])[:, None]
+        twice = (jnp.stack([x, x]) for x in (cloudy[2], ground, heat, below))
+        solved = solver(depth, share, *twice, directions=6, starlight=False)
+        return solved.heat_flux()
+
+    (exact, by_all), (mixed, by_few) = (
+        jax.jvp(lambda x, f=f: flux(f, x), [jnp.array(1.0)], [jnp.array(1.0)])
+        for f in (respond, respond_spectrum)
+    )
+    brightest = exact.max(1, keepdims=True)
+    assert np.all(abs(mixed - exact) < 5e-4 * brightest)
+    np.testing.assert_allclose(mixed.mean(1), exact.mean(1), rtol=2e-5)
+    np.testing.assert_allclose(mixed[1], exact[1], rtol=1e-9)
+    np.testing.assert_allclose(by_few.mean(1), by_all.mean(1), rtol=1e-3)
+
+
+def test_columns_mix_by_their_part_of_the_face():
+    """A cover that changes with the phase, and the same program without compilation."""
+    clear, clouded = mixed_layers(), list(mixed_layers())
+    clouded[0] = clouded[0] * 3
+    both = [jnp.stack(pair) for pair in zip(clear, clouded, strict=True)]
+    warm = jnp.ones((2, 3, 2)) * jnp.array([1.0, 4.0])[:, None, None], jnp.ones((2, 2))
+    solved = respond(*both, *warm, directions=3)
+    alpha = jnp.array([0.4, 1.3])
+    cover = jnp.array([[0.2, 0.9], [0.8, 0.1]])
+    each = jnp.stack([curve(*column, 3, alpha) for column in (clear, clouded)])
+    want = jnp.sum(cover[:, :, None] * each, 0)
+    np.testing.assert_allclose(solved.contrast_curve(alpha, cover), want, rtol=1e-12)
+    flux = solved.heat_flux()
+    np.testing.assert_allclose(solved.heat_flux(cover), cover.T @ flux, rtol=1e-12)
+    with jax.disable_jit():
+        slow = respond(
+            *(x[:1, ..., :1] for x in both[:2]),
+            *(both[2][:1], both[3][:1, :1]),
+            *(w[:1, ..., :1] for w in warm),
+            directions=2,
+        )
+    fast = respond(
+        *(x[:1, ..., :1] for x in both[:2]),
+        *(both[2][:1], both[3][:1, :1]),
+        *(w[:1, ..., :1] for w in warm),
+        directions=2,
+    )
+    np.testing.assert_allclose(slow.matrices, fast.matrices, rtol=1e-12)
+    np.testing.assert_allclose(slow.heat, fast.heat, rtol=1e-12)

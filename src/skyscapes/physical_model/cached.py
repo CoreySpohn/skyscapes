@@ -6,7 +6,7 @@ radiative transfer once. ``contrast`` becomes a linear interpolation +
 Lambert phase + ``(Rp/d)^2`` lookup, which takes less than a millisecond.
 
 A source model with ``directions`` has no reflectivity that serves all phases.
-Its solve (a :class:`~skyscapes.physical_model.Reflection`) is stored instead,
+Its solve (a :class:`~skyscapes.physical_model.Response`) is stored instead,
 and each call reads it at the phase angles asked for.
 
 Use cases:
@@ -19,7 +19,7 @@ Not for HMC retrievals where parameters vary -- the underlying
 expensive model is the right tool there.
 
 The cache file format is a NumPy ``.npz`` containing ``reflectivity``
-(or the arrays of a ``Reflection``), ``nu_grid``, and an integer
+(or the arrays of a ``Response``), ``nu_grid``, and an integer
 ``cache_format_version`` array checked on load.
 """
 
@@ -37,19 +37,19 @@ from optixstuff.spectral import Knots
 
 from .._repr import indent
 from .._tables import covered_wavelength, wavenumber_knots
-from ._layers import Reflection
+from ._layers import Response
 from .base import AbstractPhysicalModel
 from .lambertian import project_reflected
 
 # Bump when the cache file layout changes in a way that invalidates
 # previously-saved caches.
-CACHE_FORMAT_VERSION = 2
-_REFLECTION_ARRAYS = ("matrices", "depth", "keep", "share", "moments")
+CACHE_FORMAT_VERSION = 3
+_RESPONSE_ARRAYS = ("matrices", "depth", "keep", "share", "moments")
 
 
 def _as_reflected(value):
     """Keep a solve with directions; make anything else a float leaf."""
-    return value if isinstance(value, Reflection) else as_float_leaf(value)
+    return value if isinstance(value, Response) else as_float_leaf(value)
 
 
 class PrecomputedPhysicalModel(AbstractPhysicalModel):
@@ -60,14 +60,14 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
             on the wavenumber grid, shape ``(K, n_nu)``. Already
             includes all the physics of the original physical model
             (absorption, Rayleigh, clouds, surface). For a source model
-            with ``directions``, its ``Reflection`` with a leading ``K`` axis.
+            with ``directions``, its ``Response`` with a leading ``K`` axis.
         nu_grid: Wavenumber grid [cm^-1], ascending, shape ``(n_nu,)``: static
             float64 host data, the exact values the source model was built on. A
             table in ascending wavelength is turned round first, grid and spectrum.
         n_nu: Length of ``nu_grid`` (static for JIT).
     """
 
-    reflectivity: Array | Reflection = eqx.field(converter=_as_reflected)
+    reflectivity: Array | Response = eqx.field(converter=_as_reflected)
     nu_grid: HostGrid = eqx.field(static=True, converter=HostGrid)
     n_nu: int = eqx.field(static=True)
 
@@ -87,7 +87,7 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
     @property
     def directions(self) -> int | str:
         """How the source atmosphere was lit: a number, or ``"column"``."""
-        if isinstance(self.reflectivity, Reflection):
+        if isinstance(self.reflectivity, Response):
             return self.reflectivity.matrices.shape[-1]
         return "column"
 
@@ -158,8 +158,8 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
             if "reflectivity" in data:
                 reflectivity = jnp.asarray(data["reflectivity"])
             else:
-                reflectivity = Reflection(
-                    *(jnp.asarray(data[name]) for name in _REFLECTION_ARRAYS),
+                reflectivity = Response(
+                    *(jnp.asarray(data[name]) for name in _RESPONSE_ARRAYS),
                     cover=jnp.asarray(data["cover"]) if "cover" in data else None,
                 )
             nu_grid = np.asarray(data["nu_grid"], dtype=np.float64)
@@ -186,7 +186,7 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
         else:
             arrays = {
                 name: np.asarray(getattr(self.reflectivity, name))
-                for name in _REFLECTION_ARRAYS
+                for name in _RESPONSE_ARRAYS
             }
             if self.reflectivity.cover is not None:
                 arrays["cover"] = np.asarray(self.reflectivity.cover)

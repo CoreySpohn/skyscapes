@@ -16,10 +16,11 @@ clouds at two phases.
 
 ## One layer of gas over the ground
 
-{func}`~skyscapes.physical_model.reflect` solves an atmosphere from the star to the ground and back. It knows no
+{func}`~skyscapes.physical_model.respond` solves an atmosphere from the star to the ground and back. It knows no
 gases. It takes the optical depth of each layer (top first), the share of it that each kind of scatterer
 scatters, the shape of that scattering, the albedo of the ground, and a number of directions. One solve
-serves every phase angle.
+serves every phase angle. Every array starts with an axis of columns, because a planet can be part clear and part
+clouded. Here there is one column.
 
 Here one layer absorbs and does not scatter, over a ground that reflects 15 percent. Its optical depth is different at each of
 the four "wavelengths" of the example.
@@ -31,20 +32,19 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 
-from skyscapes.physical_model import reflect
+from skyscapes.physical_model import respond
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
 
 depth = np.array([0.0, 0.1, 0.3, 1.0])
-scatters = jnp.zeros((1, 1, 4))  # (kinds, layers, wavelengths): nothing scatters
-even = np.zeros((128, 1))  # how it would scatter, as Legendre moments
-even[0] = 1.0
-ground = jnp.full(4, 0.15)
-solved = reflect(jnp.asarray(depth)[None], scatters, even, ground, 6)
+scatters = np.zeros((1, 1, 1, 4))  # (columns, kinds, layers, wavelengths): nothing
+even = np.ones((1, 1, 1))  # how it would scatter, as Legendre moments
+ground = np.full((1, 4), 0.15)
+solved = respond(depth[None, None], scatters, even, ground, directions=6)
 
 phases_deg = np.array([60.0, 120.0])  # 0 is a full planet, 180 a new one
-curve = np.asarray(solved.contrast_curve(jnp.radians(phases_deg)))
+curve = np.asarray(solved.contrast_curve(jnp.radians(phases_deg))[0])
 print(curve.round(4))
 ```
 
@@ -85,12 +85,12 @@ ax.legend(frameon=False)
 plt.show()
 ```
 
-The dots are `reflect` and the lines the sum. The same gas takes more light from the crescent than from the
+The dots are `respond` and the lines the sum. The same gas takes more light from the crescent than from the
 gibbous planet. A model that has one spectrum for all phases cannot know that.
 
 ## An Earth with water
 
-{class}`~skyscapes.physical_model.ExoJaxPhysicalModel` gives `reflect` a real atmosphere. An
+{class}`~skyscapes.physical_model.ExoJaxPhysicalModel` gives `respond` a real atmosphere. An
 {class}`~skyscapes.physical_model.exojax.Atmosphere` says what the planet is: how much of each gas, as the
 logarithm of its share of the mass, the temperatures, the ground, the clouds and the gravity. Here half of the planet lies under
 a cloud. `cloud_cover` is that half, and the rest is clear sky.
