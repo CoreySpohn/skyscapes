@@ -67,11 +67,17 @@ def _associated_legendre(mu, terms, orders):
 
 def _legendre(x, orders):
     """Legendre polynomials P_0 ... P_(orders-1) at ``x``, along a last axis."""
-    values = [jnp.ones_like(x), x]
-    for ell in range(1, orders - 1):
-        higher = (2 * ell + 1) * x * values[ell] - ell * values[ell - 1]
-        values.append(higher / (ell + 1))
-    return jnp.stack(values[:orders], -1)
+
+    # A loop: 256 orders written out take a compiler gigabytes.
+    def step(pair, ell):
+        lower, value = pair
+        higher = ((2 * ell + 1) * x * value - ell * lower) / (ell + 1)
+        return (value, higher), lower
+
+    _, values = jax.lax.scan(
+        step, (jnp.ones_like(x), x), jnp.arange(1, orders + 1, dtype=x.dtype)
+    )
+    return jnp.moveaxis(values, 0, -1)
 
 
 def _tanh_over_root_values(eigenvalues, half):
@@ -329,11 +335,10 @@ class Reflection(eqx.Module):
         )
         return self.cover * one + (1 - self.cover) * two
 
-    def _phase(self, cos_angle, i):
+    def _phase(self, legendre, i):
         """Each kind's phase function at wavelength ``i``, shape angle + (kinds,)."""
         moments = self.moments[..., i if self.moments.shape[-1] > 1 else 0]
         degree = jnp.arange(moments.shape[0], dtype=moments.dtype)
-        legendre = _legendre(cos_angle, moments.shape[0])
         return legendre @ ((2 * degree + 1)[:, None] * moments)
 
     @eqx.filter_jit
@@ -363,11 +368,12 @@ class Reflection(eqx.Module):
         basis = _azimuth_basis(cos_azimuth, n)
         sines = jnp.sqrt((1 - mu**2) * (1 - mu0**2))
         cos_angle = -(mu * mu0 + sines * cos_azimuth)
+        legendre = _legendre(cos_angle, self.moments.shape[0])
 
         def at_wave(i):
             many = jnp.einsum("pm,pi,mij,pj->p", basis, a, self.matrices[i], b)
             single = _once(
-                self._phase(cos_angle, i),
+                self._phase(legendre, i),
                 self.share[i],
                 self.depth[i],
                 self.keep[i],
@@ -409,12 +415,12 @@ class Reflection(eqx.Module):
             _interpolation(nodes, mu0),
         )
         # The scattering angle is the same at every place of the disk.
-        cos_angle = -jnp.cos(flat)
+        legendre = _legendre(-jnp.cos(flat), self.moments.shape[0])
 
         def at_wave(i):
             many = jnp.einsum("pmij,mij->p", kernel, self.matrices[i])
             single = _once(
-                self._phase(cos_angle, i)[:, None, :],
+                self._phase(legendre, i)[:, None, :],
                 self.share[i],
                 self.depth[i],
                 self.keep[i],
@@ -427,7 +433,8 @@ class Reflection(eqx.Module):
         # Each wavelength holds phases x places x layers: fewer at a time for
         # many phases.
         batch = max(1, _BATCH * 12 // max(flat.size, 12))
-        curve = jax.lax.map(at_wave, waves, batch_size=batch)
+        # The reverse slope reads a batch again, and keeps nothing of its places.
+        curve = jax.lax.map(jax.checkpoint(at_wave), waves, batch_size=batch)
         return curve.T.reshape((*angle.shape, -1))
 
 
