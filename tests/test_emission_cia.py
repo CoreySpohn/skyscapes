@@ -352,6 +352,30 @@ def test_repeated_temperature_only_replaces_covered_frequencies(tmp_path):
     )
 
 
+def test_a_temperature_without_a_measurement_is_read_from_its_neighbors(tmp_path):
+    """Sets of one band that cover different ranges, as those of O2-O2 near 577 nm.
+
+    Fails if the set at 250 K, which begins at 200 per cm, reads as zero below that and
+    opens a gap in temperature there. Ten roundings cover three interpolations.
+    """
+    _write_cia(
+        tmp_path / FILES["O2-O2"],
+        "O2-O2",
+        [
+            (200, [100, 400], [1e-44, 1e-44]),
+            (300, [100, 400], [3e-44, 3e-44]),
+            (250, [200, 500], [5e-44, 5e-44]),
+        ],
+    )
+    cia = load_cia("O2-O2", tmp_path, np.array([50, 150, 300, 450]))
+    np.testing.assert_allclose(
+        cia.coefficient_matrix_nm5(jnp.array([200.0, 250.0, 275.0])),
+        [[0, 1e-9, 1e-9, 5e-9], [0, 2e-9, 5e-9, 5e-9], [0, 2.5e-9, 4e-9, 5e-9]],
+        rtol=float(ulps(10, 1.0)),
+        atol=0,
+    )
+
+
 def test_emission_model_refuses_a_shared_layer_array(constant_engines):
     """Fails if a layer-length array is accepted where a per-planet one is required.
 

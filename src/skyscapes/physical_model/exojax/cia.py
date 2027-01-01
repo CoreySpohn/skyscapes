@@ -136,6 +136,29 @@ def _read_blocks(path: Path, pair: str):
     return blocks
 
 
+def _fill_from_other_temperatures(rows: dict[float, np.ndarray]) -> None:
+    """Read a temperature that was not measured at a wavenumber from those that were.
+
+    The sets of one band end at different wavenumbers. A missing value is no zero, and
+    is read on a straight line in temperature, with the ends held. Where no temperature
+    was measured it is zero.
+    """
+    at = np.array(sorted(rows))
+    table = np.stack([rows[t] for t in at])
+    measured = np.isfinite(table)
+    patterns, which = np.unique(measured, axis=1, return_inverse=True)
+    for i, known in enumerate(patterns.T):
+        columns = which.ravel() == i
+        if not known.any():
+            table[:, columns] = 0.0
+        elif not known.all():
+            have = table[np.ix_(known, columns)]
+            table[:, columns] = np.stack(
+                [np.interp(at, at[known], column) for column in have.T], axis=1
+            )
+    rows.update(zip(at.tolist(), table, strict=True))
+
+
 def load_cia(pair: str, directory: str | Path | None, nu_grid: Array) -> TabulatedCIA:
     """Load cached bands and prepare their coefficients on ``nu_grid``.
 
@@ -143,7 +166,8 @@ def load_cia(pair: str, directory: str | Path | None, nu_grid: Array) -> Tabulat
     including unsorted temperature sets with different spectral coverage.
     At a repeated temperature, later blocks take precedence only inside their
     coverage. Adjacent bands retain separate temperature grids and add in any
-    small edge overlap; spectral gaps remain zero.
+    small edge overlap; spectral gaps remain zero. Where a band was not measured at
+    one of its temperatures, the others give the value there.
 
     Args:
         pair: Collision pair, a key of ``CIA_FILES`` such as ``"N2-N2"``.
@@ -182,8 +206,9 @@ def load_cia(pair: str, directory: str | Path | None, nu_grid: Array) -> Tabulat
         rows = {}
         for _, (t, nu, coefficient) in sorted(band, key=lambda item: item[0]):
             covered = (nu_grid >= nu[0]) & (nu_grid <= nu[-1])
-            row = rows.setdefault(t, np.zeros_like(nu_grid, dtype=float))
+            row = rows.setdefault(t, np.full(nu_grid.shape, np.nan))
             row[covered] = np.interp(nu_grid[covered], nu, coefficient)
+        _fill_from_other_temperatures(rows)
         if not any(np.any(row) for row in rows.values()):
             continue
         ordered = sorted(rows)
