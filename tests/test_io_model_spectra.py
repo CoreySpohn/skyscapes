@@ -73,3 +73,15 @@ def test_bins_hold_all_the_light_between_their_edges():
     )
     with pytest.raises(ValueError, match="only from 2995"):
         mean_photon_flux(wave, flux, [2990.0, 3000.0])
+
+
+def test_a_dark_bin_after_bright_light_keeps_its_photons():
+    """Fails if a bin is the difference of two running sums, which is zero here.
+
+    The dark half is 1e-20 of the bright one, as deep bands of cold objects are.
+    """
+    wave = np.linspace(1000.0, 1100.0, 1001)
+    flux = np.where(wave < 1050.0, 1.0, 1e-20)
+    means = mean_photon_flux(wave, flux, [1000.0, 1040.0, 1060.0, 1080.0])
+    middle = 1070.0 * 1e-9 / (h * c)
+    np.testing.assert_allclose(means[2], 1e-20 * middle, rtol=1e-12)

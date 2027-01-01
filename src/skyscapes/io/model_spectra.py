@@ -12,6 +12,7 @@ its bright parts.
 """
 
 from os import PathLike
+from typing import TextIO
 
 import astropy.units as u
 import numpy as np
@@ -19,7 +20,7 @@ from hwoutils.constants import c, h, nm2m
 
 
 def read_model_spectrum(
-    path: str | PathLike,
+    path: str | PathLike | TextIO,
     *,
     wavelength_unit: str,
     flux_unit: str,
@@ -33,7 +34,7 @@ def read_model_spectrum(
     Rows may be in any order, and of rows with one wavelength the first is kept.
 
     Args:
-        path: Text file, which may be compressed with gzip.
+        path: Text file, which may be compressed with gzip, or an open one.
         wavelength_unit: Unit of the wavelength as astropy writes it, such as
             ``"AA"`` or ``"um"``.
         flux_unit: Unit of the flux density, per wavelength or per frequency, such as
@@ -97,13 +98,12 @@ def mean_photon_flux(
             f"from {wave[0]:g} to {wave[-1]:g} nm"
         )
     photons = np.asarray(flux_w_m2_nm, dtype=np.float64) * wave * nm2m / (h * c)
-    steps = np.diff(wave)
-    cells = (photons[..., 1:] + photons[..., :-1]) / 2 * steps
-    below = np.concatenate(
-        (np.zeros((*photons.shape[:-1], 1)), np.cumsum(cells, axis=-1)), axis=-1
-    )
-    cell = np.clip(np.searchsorted(wave, edges, side="right") - 1, 0, wave.size - 2)
-    past = edges - wave[cell]
-    slope = np.diff(photons, axis=-1)[..., cell] / steps[cell]
-    upto = below[..., cell] + photons[..., cell] * past + slope * past**2 / 2
-    return np.diff(upto, axis=-1) / np.diff(edges)
+    points = np.union1d(edges, wave[(wave > edges[0]) & (wave < edges[-1])])
+    cell = np.clip(np.searchsorted(wave, points, side="right") - 1, 0, wave.size - 2)
+    share = (points - wave[cell]) / np.diff(wave)[cell]
+    values = photons[..., cell] * (1 - share) + photons[..., cell + 1] * share
+    # Each bin has a sum of its own. In the difference of two running sums a bin in a
+    # deep band would drown in the rounding of the light before it.
+    light = (values[..., 1:] + values[..., :-1]) / 2 * np.diff(points)
+    first = np.searchsorted(points, edges[:-1])
+    return np.add.reduceat(light, first, axis=-1) / np.diff(edges)
