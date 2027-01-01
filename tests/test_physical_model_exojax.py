@@ -179,6 +179,7 @@ def make_physical_model(
         nu_grid=nu_grid,
         n_nu=n_nu,
         directions=directions,
+        cia=(),
     )
 
 
@@ -887,6 +888,7 @@ def test_numpy_profiles_slice_per_planet_and_shared_arrays_are_refused():
             "nu_grid",
             "n_nu",
             "directions",
+            "cia",
         )
     }
     with pytest.raises(ValueError, match="layer count"):

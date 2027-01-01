@@ -1,4 +1,10 @@
-"""Local HITRAN CIA tables (Karman et al. 2019, Icarus 328, 160).
+"""Absorption by colliding pairs of molecules, from local HITRAN CIA tables.
+
+Two molecules absorb together while they collide, at wavelengths where neither absorbs
+alone. The depth of a layer goes as the product of both densities, so with the square of
+the density of the air. Reflected and thermal light read the same depth,
+:func:`pair_optical_depth`. The tables are those of Karman et al. (2019), Icarus 328,
+160.
 
 ExoJAX 2.5's reader assumes a single rectangular spectral grid. Four of
 these files instead contain multiple bands, changing grids, and sometimes
@@ -16,7 +22,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from exojax.database.cia.io import read_cia
-from hwoutils.constants import cm2nm
+from exojax.utils.constants import m_u
+from hwoutils.constants import J2erg, bar2dyn_cm2, cm2nm, k_B, nm2cm
 from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
@@ -27,11 +34,30 @@ CIA_FILES = {
     "O2-N2": "O2-N2_2024.cia",
     "CO2-CO2": "CO2-CO2_2024.cia",
     "N2-H2O": "N2-H2O_2018.cia",
+    "H2-H2": "H2-H2_2011.cia",
+    "H2-He": "H2-He_2011.cia",
 }
 
 
+def prepare_pairs(
+    pairs: tuple[str, ...], directory: str | Path | None
+) -> dict[str, Path]:
+    """Find the file of every pair, before anything slow is built.
+
+    Args:
+        pairs: Keys of ``CIA_FILES``, each once.
+        directory: See :func:`cia_path`.
+
+    Returns:
+        Path of the file of each pair.
+    """
+    if len(set(pairs)) != len(pairs):
+        raise ValueError("cia_pairs must not contain duplicates")
+    return {pair: cia_path(pair, directory) for pair in pairs}
+
+
 class TabulatedCIA(eqx.Module):
-    """CIA coefficients [nm^5 molecule^-2] on the emission spectral grid.
+    """CIA coefficients [nm^5 molecule^-2] on the spectral grid of a model.
 
     Bands carry independent temperature grids. Outside each spectral block
     the coefficient is zero; temperatures clamp to each band's endpoints.
@@ -76,6 +102,53 @@ class TabulatedCIA(eqx.Module):
                 temperature_K, temperatures, coefficients
             )
         return result
+
+
+def pair_optical_depth(
+    tables: tuple[TabulatedCIA, ...],
+    shares: dict[str, Array],
+    *,
+    temperature_K: Array,
+    pressure_bar: Array,
+    pressure_width_bar: Array,
+    mean_molecular_weight: Array,
+    gravity_cgs: Array,
+) -> Array:
+    """Optical depth of every layer by pairs: ``k n_a n_b dz``.
+
+    The thickness of a layer is hydrostatic, ``dz = k_B T / (mu m_u g) dP / P``. Two
+    partners of one kind give the square of their density, without a factor of two.
+
+    Args:
+        tables: Coefficients of each pair, at least one.
+        shares: Part of the molecules that each partner makes up, a scalar or one value
+            for each layer.
+        temperature_K: Layer temperatures [K], shape ``(n_layers,)``.
+        pressure_bar: Pressure at the middle of each layer [bar].
+        pressure_width_bar: Difference of pressure across each layer [bar].
+        mean_molecular_weight: Mean mass of a molecule [u], a scalar or by layer.
+        gravity_cgs: Gravity [cm/s^2], a scalar.
+
+    Returns:
+        Optical depth, shape ``(n_layers, n_nu)``.
+    """
+    k_cgs = k_B * J2erg
+    # Lengths in nm: in cm the coefficients are below the range of float32.
+    per_nm3 = pressure_bar * (bar2dyn_cm2 * nm2cm**3 / k_cgs) / temperature_K
+    thickness_nm = (
+        (k_cgs * cm2nm / m_u)
+        * temperature_K
+        / (mean_molecular_weight * gravity_cgs)
+        * pressure_width_bar
+        / pressure_bar
+    )
+    column = per_nm3**2 * thickness_nm
+    depth = jnp.zeros(())
+    for table in tables:
+        a, b = table.partners
+        amount = shares[a] * shares[b] * column
+        depth = depth + table.coefficient_matrix_nm5(temperature_K) * amount[:, None]
+    return depth
 
 
 def cia_path(pair: str, directory: str | Path | None) -> Path:

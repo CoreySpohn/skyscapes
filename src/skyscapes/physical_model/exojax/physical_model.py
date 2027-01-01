@@ -60,6 +60,7 @@ from .._layers import Reflection, reflect_spectrum
 from ..cached import PrecomputedPhysicalModel
 from ..lambertian import project_reflected
 from .atmosphere import AbstractExoJaxModel, Atmosphere, _opacities
+from .cia import TabulatedCIA, load_cia, prepare_pairs
 from .components import (
     MOLECULE_RECIPES,
     Absorption,
@@ -146,6 +147,8 @@ def build_exojax_engines(
     pressure_btm_bar: float = 1.0e0,
     databases_dir: str | None = None,
     crit: float = 0.0,
+    cia_pairs: tuple[str, ...] = (),
+    cia_dir: str | Path | None = None,
 ) -> dict:
     """Build the heavy shared engines and pre-built per-species data.
 
@@ -181,14 +184,21 @@ def build_exojax_engines(
         databases_dir: ExoJAX line-list cache.
         crit: Weakest line that is read, by its strength at 296 K
             [cm^-1/(molecule cm^-2)]. The default takes all.
+        cia_pairs: Pairs of molecules that absorb while they collide, keys of
+            :data:`~skyscapes.physical_model.exojax.cia.CIA_FILES` such as
+            ``"O2-O2"``. None by default: the files of HITRAN are not downloaded
+            for you. ``left_out()`` of the model names those that its air lacks.
+        cia_dir: Folder of these files, default ``~/.cache/skyscapes/cia``.
 
     Returns:
         Dict for :meth:`ExoJaxPhysicalModel.from_engines`.
         Keys: ``rt_engine``, ``nu_grid``,
         ``n_nu``, ``species_prebuilt`` (dict mapping name to
         ``{molmass, opa, rayleigh_xs}``), ``bulk_prebuilt``
-        (dict with ``{name, molmass, rayleigh_xs}`` or ``None``).
+        (dict with ``{name, molmass, rayleigh_xs}`` or ``None``) and
+        ``cia_prebuilt`` (tuple of the tables of the pairs).
     """
+    prepare_pairs(cia_pairs, cia_dir)
     uses_line_lists = any(
         name in MOLECULE_RECIPES and MOLECULE_RECIPES[name].psg_xs_url is None
         for name in molecules
@@ -245,6 +255,7 @@ def build_exojax_engines(
         "n_nu": int(nu_grid.shape[0]),
         "species_prebuilt": species_prebuilt,
         "bulk_prebuilt": bulk_prebuilt,
+        "cia_prebuilt": tuple(load_cia(pair, cia_dir, nu_grid) for pair in cia_pairs),
     }
 
 
@@ -336,6 +347,9 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
     Water at 940 nm (0.534)    0.622  0.601  0.545  0.501  0.447  0.389
     =========================  =====  =====  =====  =====  =====  =====
 
+    Pairs of colliding molecules absorb only if ``cia_pairs`` names them.
+    :meth:`left_out` lists what a model lacks, with sizes.
+
     Neither treats polarization (for deep clear gas the geometric albedo is 6
     percent higher with it), the round shape of the air near the limb (do not
     trust phase angles beyond 150 degrees), the glint of an ocean, or weather
@@ -360,6 +374,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         n_nu: Length of ``nu_grid`` (static for JIT).
         directions: Gauss directions per hemisphere (at least 2), or
             ``"column"``. Static.
+        cia: Tables of the pairs of molecules that absorb while they collide.
     """
 
     atmosphere: Atmosphere | None
@@ -373,6 +388,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
     nu_grid: HostGrid = eqx.field(static=True, converter=HostGrid)
     n_nu: int = eqx.field(static=True)
     directions: int | str = eqx.field(static=True)
+    cia: tuple[TabulatedCIA, ...]
 
     def __check_init__(self):
         """Refuse a number of directions that is neither a count nor "column"."""
@@ -408,6 +424,8 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         pressure_btm_bar: float = 1.0e0,
         databases_dir: str | None = None,
         crit: float = 0.0,
+        cia_pairs: tuple[str, ...] = (),
+        cia_dir: str | Path | None = None,
     ) -> ExoJaxPhysicalModel:
         """Build the engines for an atmosphere's gases and the model, in one call.
 
@@ -427,6 +445,8 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
             pressure_btm_bar: See :func:`build_exojax_engines`.
             databases_dir: See :func:`build_exojax_engines`.
             crit: See :func:`build_exojax_engines`.
+            cia_pairs: See :func:`build_exojax_engines`.
+            cia_dir: See :func:`build_exojax_engines`.
 
         Returns:
             An :class:`ExoJaxPhysicalModel`.
@@ -443,6 +463,8 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
             pressure_btm_bar=pressure_btm_bar,
             databases_dir=databases_dir,
             crit=crit,
+            cia_pairs=cia_pairs,
+            cia_dir=cia_dir,
         )
         return cls.from_engines(engines, atmosphere, directions=directions)
 
@@ -475,6 +497,7 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
             nu_grid=engines["nu_grid"],
             n_nu=engines["n_nu"],
             directions=directions,
+            cia=engines.get("cia_prebuilt", ()),
         )
 
     @classmethod
@@ -486,7 +509,8 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         ``log_mmr``, which also widens the lines of the gas), surface albedo, and
         clouds, but **INERT IN TEMPERATURE** -- the
         ``xsmatrix`` is precomputed at the atmosphere's temperatures, so changing
-        ``tp_profile`` no longer changes the spectrum. To fit temperature, use
+        ``tp_profile`` no longer changes what the gases absorb. Pairs of colliding
+        molecules do follow it. To fit temperature, use
         :meth:`from_default_setup` (the full per-eval recompute) instead. Single
         planet only (``K == 1``).
 
@@ -575,11 +599,31 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
         abs_c = self.absorption.compute(
             gases, shares, Tarr, pressure, gravity, self.rt_engine
         )
+        if self.cia:
+            abs_c = abs_c._replace(
+                dtau_total=abs_c.dtau_total + self._pair_depth(k, self.cia)
+            )
         scat_c = self.scattering.compute(
             gases, self.bulk, gravity, self.rt_engine, n_layers, self.n_nu
         )
         ground = air.surface.compute_refl(k, self.knots.nm[::-1])
         return (abs_c, scat_c), ground
+
+    def _omissions(self) -> dict[str, str]:
+        """What no setting of the model adds, by name."""
+        missing = {
+            "own heat": "of an Earth, more than the reflected light beyond 4 micron",
+            "polarization": "deep clear gas is 6 percent brighter with it",
+            "round shape of the air": "do not trust phase angles beyond 150 deg",
+            "glint of an ocean": "at crescent phases, no size known here",
+            "continuum of water": "no size known here",
+        }
+        if self.directions == "column":
+            missing["angles"] = (
+                "over the solve with directions, an Earth is 1.2 times as bright at "
+                "phase angles of 30 and 60 deg and 0.4 at 135"
+            )
+        return missing
 
     def _decks(self, k: int):
         """The cloud layers of planet ``k``: one, or two parts of its disk."""
@@ -794,6 +838,8 @@ class ExoJaxPhysicalModel(AbstractExoJaxModel):
             f"clouds={type(air.clouds).__name__}, "
             f"surface={type(air.surface).__name__}",
         ]
+        if self.pairs_left_out():
+            lines.append(f"  Pairs left out: {', '.join(self.pairs_left_out())}")
         max_show = 3
         pressure = self.rt_engine.pressure
         # The mixing ratios shown are those of the bottom layer.

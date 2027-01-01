@@ -8,18 +8,23 @@ the radiative-transfer engine and the wavenumber grid.
 
 from __future__ import annotations
 
+from abc import abstractmethod
 from typing import Any, ClassVar
 
 import equinox as eqx
 import jax
+import jax.numpy as jnp
+import numpy as np
 from hwoutils.leaves import HostGrid, as_float_leaf, optional, require_increasing
 from jaxtyping import Array
 from optixstuff.spectral import Knots
 
+from ..._dtype import _working_dtype
 from ..._gravity import log_gravity_cgs_at
 from ..._tables import wavenumber_knots
 from ...geometry import Geometry
 from ..base import AbstractPhysicalModel
+from .cia import CIA_FILES, TabulatedCIA, pair_optical_depth
 from .components import (
     AbstractClouds,
     AbstractMmrProfile,
@@ -30,7 +35,22 @@ from .components import (
     NoCloud,
 )
 from .components.base import of_planet
-from .components.species import _check_species_planet_axis
+from .components.species import BULK_GAS_RECIPES, _check_species_planet_axis
+
+# Share of the light that the tables of HITRAN take away, where it is largest. Clear air
+# at 1 bar, and 3 times its depth: down and up at the places that give most light.
+_PAIR_SIZES = {
+    "O2-O2": "on an Earth 3 percent at 477 and 630 nm, 5 at 578 and 1066, 8 at 1266, "
+    "24 at 6420; in pure oxygen 43 to 83 percent from 477 to 1266 nm",
+    "O2-N2": "on an Earth 1 percent at 765 nm, 12 at 1267, 32 at 4290, 63 at 6420",
+    "N2-N2": "on an Earth 13 to 80 percent from 3990 to 4590 nm",
+    "N2-H2O": "on an Earth 6 percent at 4200 nm",
+    "CO2-CO2": "in pure carbon dioxide 8 percent at 2460 nm, and 55 percent to all at "
+    "3320 to 3740 and 6730 to 8360",
+    "H2-H2": "above 1 bar of a Jupiter all at 2110 to 2390 nm and beyond 12 micron",
+    "H2-He": "above 1 bar of a Jupiter 56 to 92 percent at 2210 to 2380 nm, and 55 to "
+    "64 beyond 15 micron",
+}
 
 
 class Gas(eqx.Module):
@@ -96,10 +116,10 @@ class Atmosphere(eqx.Module):
             varied through the mass, or beside a planet of unknown mass (NaN).
         surface_temperature_K: Ground temperature [K], shape ``(K,)``, or None
             for the temperature profile at the surface pressure.
-        cia_vmr: Volume fractions of collision partners absent from
-            ``species``.
-        mean_molecular_weight: Mean molecular mass [u], used for
-            collision-induced absorption only.
+        cia_vmr: Volume fractions of collision partners that are neither in
+            ``species`` nor the bulk gas.
+        mean_molecular_weight: Mean molecular mass [u], read by the absorption of
+            colliding pairs only, or None for that of the gases and the bulk gas.
     """
 
     species: tuple[Gas, ...] = eqx.field(converter=_gases)
@@ -118,7 +138,9 @@ class Atmosphere(eqx.Module):
         default=None, converter=optional(as_float_leaf)
     )
     cia_vmr: dict[str, Array] = eqx.field(default_factory=dict, converter=_leaf_dict)
-    mean_molecular_weight: Array = eqx.field(default=28.97, converter=as_float_leaf)
+    mean_molecular_weight: Array | None = eqx.field(
+        default=None, converter=optional(as_float_leaf)
+    )
 
     def __check_init__(self):
         """Refuse a gas named twice, and a second cloud deck with no share."""
@@ -153,6 +175,12 @@ class Atmosphere(eqx.Module):
         )
 
 
+def _names(atmosphere: Atmosphere) -> set[str]:
+    """Names of everything that the air is said to hold."""
+    bulk = () if atmosphere.bulk is None else (atmosphere.bulk,)
+    return {g.name for g in atmosphere.species} | set(atmosphere.cia_vmr) | set(bulk)
+
+
 def _opacities(atmosphere, species_prebuilt, *, builder):
     """Pick from the engines' opacity data what the atmosphere's gases need."""
     missing = [g.name for g in atmosphere.species if g.name not in species_prebuilt]
@@ -178,6 +206,7 @@ class AbstractExoJaxModel(AbstractPhysicalModel):
     opacities: eqx.AbstractVar[tuple[MolecularSpecies, ...]]
     rt_engine: eqx.AbstractVar[Any]
     nu_grid: eqx.AbstractVar[HostGrid]
+    cia: eqx.AbstractVar[tuple[TabulatedCIA, ...]]
 
     # The spectrum is points on the grid, a straight line in wavenumber between
     # two of them.
@@ -191,7 +220,12 @@ class AbstractExoJaxModel(AbstractPhysicalModel):
             self._check_atmosphere(self.atmosphere)
 
     def _check_atmosphere(self, atmosphere: Atmosphere) -> None:
-        """Refuse gases without opacities and arrays without the planet axis."""
+        """Refuse gases without opacities, pairs without partners, and short arrays."""
+        missing = {p for c in self.cia for p in c.partners} - _names(atmosphere)
+        if missing:
+            raise ValueError(
+                f"Supply cia_vmr for unmodeled CIA partners: {sorted(missing)}"
+            )
         wanted = sorted(gas.name for gas in atmosphere.species)
         have = sorted(s.name for s in self.opacities)
         if wanted != have:
@@ -250,3 +284,74 @@ class AbstractExoJaxModel(AbstractPhysicalModel):
             )
             for s in self.opacities
         )
+
+    def layer_temperature(self, k: int = 0) -> Array:
+        """Layer temperatures [K] of planet ``k``, shape ``(n_layers,)``.
+
+        Args:
+            k: Planet index along the ``K`` axis.
+
+        Returns:
+            Layer temperatures [K], shape ``(n_layers,)``.
+        """
+        return self._atmosphere().tp_profile.compute_Tarr(self.rt_engine, k)
+
+    def _pair_depth(self, k: int, tables: tuple[TabulatedCIA, ...]) -> Array:
+        """Optical depth by colliding pairs in the layers of planet ``k``."""
+        air, temperature = self._atmosphere(), self.layer_temperature(k)
+        dtype = _working_dtype(temperature, air.log_gravity_cgs)
+        pressure = jnp.asarray(np.asarray(self.rt_engine.pressure), dtype=dtype)
+        gases = self._gases_at(k)
+        mass = {s.name: s.profile.evaluate(pressure) for s in gases}
+        molmass = {s.name: s.molmass for s in gases}
+        if air.bulk is not None:
+            mass[air.bulk] = jnp.maximum(1.0 - sum(mass.values()), 0.0) + mass.get(
+                air.bulk, 0.0
+            )
+            molmass[air.bulk] = BULK_GAS_RECIPES[air.bulk].molmass
+        moles = {name: m / molmass[name] for name, m in mass.items()}
+        weight = air.mean_molecular_weight
+        if weight is None:
+            if not moles:
+                raise ValueError("state mean_molecular_weight for air without gases")
+            weight = sum(mass.values()) / sum(moles.values())
+        shares = {n: m * weight for n, m in moles.items()}
+        # A bulk gas is a rest, and gives way to a share that is stated.
+        named = {s.name for s in gases}
+        shares |= {n: v for n, v in air.cia_vmr.items() if n not in named}
+        return pair_optical_depth(
+            tables,
+            shares,
+            temperature_K=temperature,
+            pressure_bar=pressure,
+            pressure_width_bar=jnp.asarray(np.asarray(self.rt_engine.dParr), dtype),
+            mean_molecular_weight=weight,
+            gravity_cgs=self._gravity(k),
+        )
+
+    def pairs_left_out(self) -> tuple[str, ...]:
+        """Pairs that the air holds and HITRAN has tables for, and the model lacks.
+
+        Returns:
+            Names for ``cia_pairs``.
+        """
+        have = {"-".join(table.partners) for table in self.cia}
+        names = _names(self._atmosphere())
+        return tuple(
+            pair
+            for pair in CIA_FILES
+            if pair not in have and set(pair.split("-")) <= names
+        )
+
+    def left_out(self) -> dict[str, str]:
+        """What the light of this model lacks, with its size where one is known.
+
+        Returns:
+            A line for each missing part of the physics, by name.
+        """
+        missing = {f"pair {pair}": _PAIR_SIZES[pair] for pair in self.pairs_left_out()}
+        return missing | self._omissions()
+
+    @abstractmethod
+    def _omissions(self) -> dict[str, str]:
+        """What no setting of the model adds, by name."""

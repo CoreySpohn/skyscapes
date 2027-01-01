@@ -1,4 +1,7 @@
-"""CIA file, interpolation and hydrostatic optical-depth contracts."""
+"""Absorption by colliding pairs, in thermal and in reflected light.
+
+The tables are made up. What HITRAN holds is read only from a local copy.
+"""
 
 from pathlib import Path
 from unittest.mock import patch
@@ -14,11 +17,13 @@ from skyscapes.physical_model.exojax import (
     Atmosphere,
     ConstantMmr,
     ExoJaxEmissionModel,
+    ExoJaxPhysicalModel,
     FlatSurface,
     Gas,
     PolynomialTPProfile,
     StratosphericPeakMmr,
     build_exojax_emission_engines,
+    build_exojax_engines,
     emission,
 )
 from skyscapes.physical_model.exojax.cia import load_cia
@@ -29,6 +34,8 @@ FILES = {
     "O2-N2": "O2-N2_2024.cia",
     "CO2-CO2": "CO2-CO2_2024.cia",
     "N2-H2O": "N2-H2O_2018.cia",
+    "H2-H2": "H2-H2_2011.cia",
+    "H2-He": "H2-He_2011.cia",
 }
 CACHE = Path.home() / ".cache" / "skyscapes" / "cia"
 
@@ -44,6 +51,7 @@ def _write_cia(path, pair, blocks):
 def _air(species=(), coefficients=((250.0,),), **kwargs):
     """A black ground at 300 K under the gases given as (name, profile)."""
     planets = len(coefficients)
+    kwargs = {"mean_molecular_weight": 28.97} | kwargs
     return Atmosphere(
         species=tuple(Gas(name, profile) for name, profile in species),
         tp_profile=PolynomialTPProfile(coefficients=jnp.asarray(coefficients)),
@@ -175,7 +183,7 @@ def test_cia_uses_profile_vmr_and_hydrostatic_column(constant_engines):
     """
     species = (("O2", ConstantMmr(jnp.array([np.log10(0.2 * 32.0 / 28.97)]))),)
     model = _model(constant_engines, species=species, cia_vmr={"N2": 0.78})
-    actual = model._cia_optical_depth(0, model.cia)
+    actual = model._pair_depth(0, model.cia)
     pressure = np.asarray(model.rt_engine.pressure)
     width = np.asarray(model.rt_engine.dParr)
     n = pressure * 1e6 / (1.380649e-16 * 250)
@@ -271,8 +279,8 @@ def test_cia_profiles_follow_planet_and_layer(constant_engines):
         _engines(constant_engines, species),
         _air(species, ((250.0,), (250.0,)), cia_vmr={"N2": 0.78, "O2": 0.0}),
     )
-    tau0 = model._cia_optical_depth(0, model.cia)
-    tau1 = model._cia_optical_depth(1, model.cia)
+    tau0 = model._pair_depth(0, model.cia)
+    tau1 = model._pair_depth(1, model.cia)
     np.testing.assert_allclose(tau1, 0.1 * tau0, rtol=float(ulps(20, 1.0)))
     pressure = np.asarray(model.rt_engine.pressure)
     reduced = np.asarray(tau0[:, 0]) / (pressure * model.rt_engine.dParr)
@@ -395,3 +403,122 @@ def test_emission_model_refuses_a_shared_layer_array(constant_engines):
         build(ok)
     with pytest.raises(ValueError, match="layer count"):
         build(jnp.full((3,), -1.0))
+
+
+def _oxygen(folder, ground_bar=1.0, **settings):
+    """Pure oxygen at 250 K in reflected light, and the record of its air.
+
+    The pair absorbs between 800 and 1000 nm, and nothing else does.
+    """
+    band = [(t, [10000, 12500], [3e-46, 3e-46]) for t in (200, 300)]
+    _write_cia(folder / FILES["O2-O2"], "O2-O2", band)
+    engines = build_exojax_engines(
+        molecules=(),
+        bulk_gas=None,
+        low_nm=700.0,
+        high_nm=1000.0,
+        n_wavenumbers=24,
+        pressure_btm_bar=ground_bar,
+        cia_dir=folder,
+        **settings,
+    )
+    air = Atmosphere(
+        species={"O2": jnp.array([0.0])},
+        tp_profile=PolynomialTPProfile(coefficients=jnp.array([[250.0]])),
+        surface=FlatSurface(log_albedo=jnp.log10(jnp.array([0.3]))),
+        log_gravity_cgs=jnp.array([3.0]),
+        bulk=None,
+    )
+    return _engines(engines, (("O2", None),)), air
+
+
+def _depth_of_oxygen(ground_bar):
+    """Depth of isothermal oxygen: ``k (p / k_B T)^2 H / 2``, in cgs."""
+    thermal = 1.380649e-16 * 250.0
+    height = thermal / (32.0 * 1.66053906660e-24 * 1e3)
+    return 3e-46 * (ground_bar * 1e6 / thermal) ** 2 * height / 2
+
+
+@pytest.mark.float64_only(reason="the solve with directions is in float64")
+def test_pairs_darken_reflected_light_by_the_square_of_the_air(tmp_path):
+    """The depth and the light at full phase against both formulas, at 1 and 2 bar.
+
+    Nothing scatters, so the ground is seen through the air twice, and the geometric
+    albedo is ``2 A`` times the integral of ``mu^2 exp(-2 depth / mu)``. Fails if the
+    depth goes as the density and not its square, if the mean weight is that of dry air,
+    or if the band is not in the light. A layer reads the pressure at its middle:
+    0.2 percent with 100 layers.
+    """
+    mu, weight = np.polynomial.legendre.leggauss(200)
+    mu, weight = (mu + 1) / 2, weight / 2
+    for ground_bar in (1.0, 2.0):
+        engines, air = _oxygen(tmp_path, ground_bar, cia_pairs=("O2-O2",))
+        model = ExoJaxPhysicalModel.from_engines(engines, air, directions=8)
+        depth = _depth_of_oxygen(ground_bar)
+        total = np.asarray(model._pair_depth(0, model.cia)).sum(axis=0)
+        nu = np.asarray(model.nu_grid)
+        np.testing.assert_allclose(total[nu < 12400], depth, rtol=3e-3)
+        assert np.all(total[nu > 12600] == 0)
+        light = model.contrast_cube(
+            jnp.zeros((1, 1)), jnp.ones((1, 1)), jnp.array([720.0, 950.0]), jnp.ones(1)
+        )[:, 0, 0]
+        seen = 3 * np.sum(weight * mu**2 * np.exp(-2 * depth / mu))
+        np.testing.assert_allclose(light[1] / light[0], seen, rtol=3e-3)
+        assert 0.3 < seen < 0.95
+
+
+@pytest.mark.float64_only(reason="central differences")
+def test_thermal_and_reflected_light_read_one_depth(tmp_path):
+    """One record of air on one grid gives both models the same depth, to rounding.
+
+    The slope with the share of oxygen, whose rest is nitrogen, agrees with differences.
+    Fails if the two models weigh the air or its partners apart.
+    """
+    _write_cia(
+        tmp_path / FILES["O2-N2"], "O2-N2", [(250, [9000, 13000], [1e-45, 3e-45])]
+    )
+    _oxygen(tmp_path)
+    grid = dict(
+        molecules=(),
+        low_nm=800.0,
+        high_nm=1000.0,
+        n_wavenumbers=12,
+        n_layers=10,
+        pressure_top_bar=1e-4,
+        cia_pairs=("O2-N2", "O2-O2"),
+        cia_dir=tmp_path,
+    )
+    species = (("O2", ConstantMmr(jnp.array([-0.6]))),)
+    air = _air(species, mean_molecular_weight=None)
+    thermal = ExoJaxEmissionModel.from_engines(
+        _engines(build_exojax_emission_engines(**grid), species), air
+    )
+    reflected = ExoJaxPhysicalModel.from_engines(
+        _engines(build_exojax_engines(**grid), species), air, directions="column"
+    )
+    both = [model._pair_depth(0, model.cia) for model in (thermal, reflected)]
+    np.testing.assert_allclose(*both, rtol=1e-13)
+    assert np.all(both[0] > 0)
+
+    def light(log_mmr):
+        air = _air((("O2", ConstantMmr(log_mmr)),), mean_molecular_weight=None)
+        model = eqx.tree_at(lambda m: m.atmosphere, reflected, air)
+        return jnp.sum(model._pair_depth(0, model.cia))
+
+    at, step = jnp.array([-0.6]), 1e-5
+    slope = (light(at + step) - light(at - step)) / (2 * step)
+    np.testing.assert_allclose(jax.grad(light)(at)[0], slope, rtol=1e-7)
+
+
+def test_a_model_names_the_pairs_that_it_lacks(tmp_path):
+    """Fails if a pair of the air is missing in silence, or a loaded one is named."""
+    engines, air = _oxygen(tmp_path)
+    model = ExoJaxPhysicalModel.from_engines(engines, air, directions="column")
+    assert model.pairs_left_out() == ("O2-O2",)
+    assert "pair O2-O2" in model.left_out()
+    assert "angles" in model.left_out()
+    assert "O2-O2" in repr(model)
+    engines, air = _oxygen(tmp_path, cia_pairs=("O2-O2",))
+    model = ExoJaxPhysicalModel.from_engines(engines, air, directions=6)
+    assert model.pairs_left_out() == ()
+    assert "angles" not in model.left_out()

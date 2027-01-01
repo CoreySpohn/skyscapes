@@ -52,7 +52,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from exojax.rt import ArtEmisPure
-from exojax.utils.constants import m_u
 from hwoutils import constants as const
 from hwoutils.constants import Rearth2AU
 from hwoutils.conversions import (
@@ -73,7 +72,7 @@ from jaxtyping import Array
 from ..._dtype import _working_dtype
 from ..base import AbstractTimedModel
 from .atmosphere import AbstractExoJaxModel, Atmosphere, _opacities
-from .cia import TabulatedCIA, cia_path, load_cia
+from .cia import TabulatedCIA, load_cia, prepare_pairs
 from .components import Absorption, MolecularSpecies
 from .components.base import of_planet
 from .components.species import (
@@ -194,8 +193,9 @@ def build_exojax_emission_engines(
             the cache is empty).
         crit: Weakest line that is read, by its strength at 296 K
             [cm^-1/(molecule cm^-2)].
-        cia_pairs: Optional HITRAN CIA pairs: N2-N2, O2-O2, O2-N2,
-            CO2-CO2, N2-H2O. Empty by default, preserving line-only results.
+        cia_pairs: Optional HITRAN CIA pairs, keys of
+            :data:`~skyscapes.physical_model.exojax.cia.CIA_FILES` such as
+            ``"O2-O2"``. Empty by default, preserving line-only results.
         cia_dir: Local CIA cache, default ``~/.cache/skyscapes/cia``.
             Missing files raise FileNotFoundError; CIA is never downloaded.
 
@@ -207,11 +207,8 @@ def build_exojax_emission_engines(
     """
     if molecules:
         require_float64("ExoJAX line opacity")
-    if len(set(cia_pairs)) != len(cia_pairs):
-        raise ValueError("cia_pairs must not contain duplicates")
     # Fail before building line engines, which may otherwise fetch line lists.
-    for pair in cia_pairs:
-        cia_path(pair, cia_dir)
+    prepare_pairs(cia_pairs, cia_dir)
     if databases_dir is None:
         databases_dir = str(Path.home() / ".cache" / "skyscapes" / "exojax")
     Path(databases_dir).mkdir(parents=True, exist_ok=True)
@@ -286,18 +283,7 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
     nu_grid: HostGrid = eqx.field(static=True, converter=HostGrid)
     n_nu: int = eqx.field(static=True)
     surface_pressure_bar: float = eqx.field(static=True)
-    cia: tuple[TabulatedCIA, ...] = ()
-
-    def _check_atmosphere(self, atmosphere: Atmosphere) -> None:
-        """Also require a volume fraction for every other collision partner."""
-        super()._check_atmosphere(atmosphere)
-        names = {gas.name for gas in atmosphere.species}
-        partners = {p for c in self.cia for p in c.partners}
-        missing = partners - names - atmosphere.cia_vmr.keys()
-        if missing:
-            raise ValueError(
-                f"Supply cia_vmr for unmodeled CIA partners: {sorted(missing)}"
-            )
+    cia: tuple[TabulatedCIA, ...]
 
     @classmethod
     def from_default_setup(
@@ -378,55 +364,14 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
             cia=engines.get("cia_prebuilt", ()),
         )
 
-    def _cia_optical_depth(self, k: int, cia: tuple[TabulatedCIA, ...]) -> Array:
-        """CIA layer depth: k_CIA n_a n_b dz, with lengths in nanometers.
-
-        Hydrostatic dz = k_B T / (mean_mass m_u g) * Delta P / P.
-        Identical partners use n_a squared, without an extra factor of two.
-        Reference: Karman et al. (2019), Icarus 328, 160.
-        """
-        temperature = self.layer_temperature(k)
-        air = self._atmosphere()
-        dtype = _working_dtype(temperature, air.log_gravity_cgs)
-        pressure = jnp.asarray(np.asarray(self.rt_engine.pressure), dtype=dtype)
-        pressure_widths = jnp.asarray(np.asarray(self.rt_engine.dParr), dtype=dtype)
-        gravity = self._gravity(k)
-        k_cgs = const.k_B * const.J2erg
-        per_nm3 = const.bar2dyn_cm2 * const.nm2cm**3
-        density_per_nm3 = pressure * (per_nm3 / k_cgs) / temperature
-        dz_nm = (
-            (k_cgs * const.cm2nm / m_u)
-            * temperature
-            / (air.mean_molecular_weight * gravity)
-            * pressure_widths
-            / pressure
-        )
-        vmrs = dict(air.cia_vmr)
-        for species in self._gases_at(k):
-            vmrs[species.name] = (
-                species.profile.evaluate(pressure)
-                * air.mean_molecular_weight
-                / species.molmass
-            )
-        dtau = 0.0
-        for continuum in cia:
-            a, b = continuum.partners
-            column = vmrs[a] * vmrs[b] * density_per_nm3**2 * dz_nm
-            dtau = (
-                dtau + continuum.coefficient_matrix_nm5(temperature) * column[:, None]
-            )
-        return dtau
-
-    def layer_temperature(self, k: int = 0) -> Array:
-        """Layer temperatures [K] of planet ``k``, shape ``(n_layers,)``.
-
-        Args:
-            k: Planet index along the ``K`` axis.
-
-        Returns:
-            Layer temperatures [K], shape ``(n_layers,)``.
-        """
-        return self._atmosphere().tp_profile.compute_Tarr(self.rt_engine, k)
+    def _omissions(self) -> dict[str, str]:
+        """What no setting of the model adds, by name."""
+        return {
+            "scattering": "clouds and haze neither hide the warm air below nor "
+            "reflect; a giant with a cloud of optical depth 3 is 2 to 3 times too "
+            "bright at 1.1 to 1.6 micron and 20 to 30 percent at 4.5 to 10 micron",
+            "day and night": "every place of the planet shines alike",
+        }
 
     def _emergent_flux_one_planet(self, k: int) -> Array:
         """Emergent flux of planet ``k`` [erg/s/cm^2/cm^-1], shape ``(n_nu,)``."""
@@ -462,8 +407,9 @@ class ExoJaxEmissionModel(AbstractExoJaxModel, AbstractTimedModel):
         def leaving(piece):
             dtau, wavelength_nm, reflected, tables = piece
             n_nu = len(wavelength_nm)
-            cia = [c.part(t, n_nu) for c, t in zip(self.cia, tables, strict=True)]
-            dtau = dtau + self._cia_optical_depth(k, cia)
+            if self.cia:
+                parts = zip(self.cia, tables, strict=True)
+                dtau = dtau + self._pair_depth(k, [c.part(t, n_nu) for c, t in parts])
             photons = planck_photon_radiance(wavelength_nm, temperatures[:, None])
             source = jnp.pi * w_per_nm_per_m2_to_cgs_per_wavenumber(
                 photons_per_nm_per_m2_to_w_per_nm_per_m2(photons, wavelength_nm),

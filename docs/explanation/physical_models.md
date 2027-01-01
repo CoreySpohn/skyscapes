@@ -496,6 +496,23 @@ Left out are
   940 nm, and 5 to 9 percent in that at 820 nm. Do not read an amount of water off such a planet with this model.
 - the **continuum** of water and the mixing of close lines.
 
+**Pairs of colliding molecules** absorb only if `cia_pairs` names them, because the
+[HITRAN files](https://hitran.org/cia/) have to be fetched by hand (see
+[thermal emission](../how-to/thermal_emission.md#collision-induced-absorption)). Two
+molecules of oxygen absorb together near 477, 578, 630, 1066 and 1266 nm, and the depth
+goes as the square of the density of the air. So these bands tell much oxygen under a high
+pressure from little. In clear air, for light that crosses 3 times the vertical depth, the
+pair takes away
+
+| Air of 1 bar | 477 nm | 578 nm | 630 nm | 1066 nm | 1266 nm |
+|---|---:|---:|---:|---:|---:|
+| Earth, 21 percent of oxygen | 0.03 | 0.05 | 0.03 | 0.05 | 0.08 |
+| pure oxygen | 0.43 | 0.61 | 0.46 | 0.67 | 0.83 |
+
+of the light. A model without the pair takes the second planet for one with another gas.
+Pairs of oxygen and nitrogen take 0.12 at 1267 nm on an Earth. `model.left_out()` lists
+what a model lacks, with sizes, and names the pairs first.
+
 The model was compared with a complete sum, a Voigt function for each line in each layer. These are the largest differences of the
 light sent back in the bands of water, averaged at a resolution of 140, in parts per thousand:
 
