@@ -12,7 +12,8 @@ simple non-RT physical models (Lambertian, grid) live one level up in
 
 from __future__ import annotations
 
-from .atmosphere import Atmosphere, Gas, log_gravity_cgs_from_mass_radius
+from ..._gravity import log_gravity_cgs_from_mass_radius
+from .atmosphere import Atmosphere, Gas
 from .components import (
     MOLECULE_RECIPES,
     Absorption,

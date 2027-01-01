@@ -19,8 +19,10 @@ _LAZY = {
     "get_earth_like_planet_indices": "exovista",
     "mean_photon_flux": "model_spectra",
     "phoenix_surface_flux": "phoenix",
+    "read_atmo2020_tracks": "cooling_tracks",
     "read_hpic": "hpic",
     "read_model_spectrum": "model_spectra",
+    "read_sonora_tracks": "cooling_tracks",
 }
 __all__ = sorted(_LAZY)
 __getattr__, __dir__ = lazy_names(__name__, _LAZY)

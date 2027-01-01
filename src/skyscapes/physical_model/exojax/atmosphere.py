@@ -12,13 +12,11 @@ from typing import Any, ClassVar
 
 import equinox as eqx
 import jax
-import jax.numpy as jnp
-from hwoutils import constants as const
-from hwoutils.constants import G_si, Mearth2kg, Msun2kg, Rearth2m
 from hwoutils.leaves import HostGrid, as_float_leaf, optional, require_increasing
 from jaxtyping import Array
 from optixstuff.spectral import Knots
 
+from ..._gravity import log_gravity_cgs_at
 from ..._tables import wavenumber_knots
 from ...geometry import Geometry
 from ..base import AbstractPhysicalModel
@@ -33,22 +31,6 @@ from .components import (
 )
 from .components.base import of_planet
 from .components.species import _check_species_planet_axis
-
-_DEX = 0.02  # tol: physical, a gravity that is written with three digits
-
-
-def log_gravity_cgs_from_mass_radius(mass_Mearth: Array, radius_Rearth: Array) -> Array:
-    """Log10 surface gravity [cm/s^2] from mass and radius in Earth units.
-
-    Args:
-        mass_Mearth: Planet mass [Earth masses].
-        radius_Rearth: Planet radius [Earth radii].
-
-    Returns:
-        Log10 of the surface gravity in cm/s^2, same shape as the inputs.
-    """
-    g_si = G_si * mass_Mearth * Mearth2kg / (radius_Rearth * Rearth2m) ** 2
-    return jnp.log10(g_si * (const.nm2cm / const.nm2m))
 
 
 class Gas(eqx.Module):
@@ -165,19 +147,7 @@ class Atmosphere(eqx.Module):
             EquinoxRuntimeError: If a stated gravity is not that of the planet's
                 mass and radius. A planet of unknown mass, or of none, takes any.
         """
-        # Idle slots have neither mass nor radius; keep their slopes finite.
-        mass = jnp.where(geometry.present, geometry.mass_Msun, 1.0)
-        radius = jnp.where(geometry.present, geometry.Rp_Rearth, 1.0)
-        own = log_gravity_cgs_from_mass_radius(mass * (Msun2kg / Mearth2kg), radius)
-        stated = self.log_gravity_cgs
-        if stated is not None:
-            differs = geometry.present & (mass > 0) & (jnp.abs(stated - own) > _DEX)
-            own = eqx.error_if(
-                stated,
-                differs,
-                "the atmosphere states another gravity than the mass and radius of "
-                "its planet give: leave log_gravity_cgs out",
-            )
+        own = log_gravity_cgs_at(geometry, self.log_gravity_cgs)
         return eqx.tree_at(
             lambda a: a.log_gravity_cgs, self, own, is_leaf=lambda x: x is None
         )
