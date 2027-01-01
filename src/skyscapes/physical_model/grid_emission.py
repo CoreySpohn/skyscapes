@@ -2,18 +2,18 @@
 
 from typing import ClassVar
 
+import jax
 import jax.numpy as jnp
 from hwoutils.constants import Rearth2m, pc2m
-from jaxtyping import Array
 from optixstuff.spectral import Knots
 
 from .._repr import fmt_scalar_or_array
 from ..atmosphere_grid import GridAtmosphere
 from ..geometry import Geometry
-from .base import AbstractTimedModel
+from .base import AbstractPhysicalModel
 
 
-class GridEmissionModel(AbstractTimedModel):
+class GridEmissionModel(AbstractPhysicalModel):
     """Planets that shine with the spectra of a family of model atmospheres.
 
     The light at the observer is that of the surface times ``(Rp / d)^2``. The radius
@@ -25,10 +25,12 @@ class GridEmissionModel(AbstractTimedModel):
 
     Attributes:
         atmosphere: The family and the parameters of each planet, shape ``(K,)``.
+        lights: Own light alone.
         spectral_degree: 0; the photon density is constant in each bin.
     """
 
     atmosphere: GridAtmosphere
+    lights: ClassVar[tuple[str, ...]] = ("own",)
     spectral_degree: ClassVar[int] = 0
     _knot_method = "bins"
 
@@ -48,21 +50,15 @@ class GridEmissionModel(AbstractTimedModel):
         """
         return GridEmissionModel(self.atmosphere.at_geometry(geometry))
 
-    def _photon_flux_density(
-        self,
-        wavelength_nm: Array,
-        *,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        Rp_Rearth: Array,
-        time_d: Array,
-        star,
-        dist_pc: Array,
-    ) -> Array:
-        """Observer photon flux [ph/s/m^2/nm], shape ``(K, T)``."""
-        surface = self.atmosphere.photon_flux_density(wavelength_nm)
-        flux = surface * (Rp_Rearth * Rearth2m / (dist_pc * pc2m)) ** 2
-        return flux[:, None] * jnp.ones_like(phase_angle_rad)
+    def _read(self, wavelength_nm, geometry, lights):
+        """Light of the surface, thinned by ``(Rp / d)^2``."""
+        surface = jax.vmap(self.atmosphere.photon_flux_density)(
+            jnp.asarray(wavelength_nm)
+        )
+        flux = (
+            surface * (geometry.Rp_Rearth * Rearth2m / (geometry.dist_pc * pc2m)) ** 2
+        )
+        return None, flux[..., None] * jnp.ones_like(geometry.phase_rad)
 
     def __repr__(self) -> str:
         """The parameters and the grid.

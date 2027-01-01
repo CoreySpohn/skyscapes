@@ -27,6 +27,7 @@ from optixstuff.grids import PixelGrid, SkyOrientation
 from optixstuff.spectral import Band, Quadrature, Resolution, Transmission
 
 from skyscapes.disk import ExovistaDisk
+from skyscapes.geometry import Geometry
 from skyscapes.physical_model import (
     AbstractPhysicalModel,
     BlackbodyPhysicalModel,
@@ -392,51 +393,62 @@ def test_sum_flux_preserves_components_bins_and_gradients():
         eqx.tree_at(lambda s: s.star, system, dark).planet_flux_densities(
             wavelength, times
         ),
-        emitted.physical_model._photon_flux_density(
-            wavelength, emitted.Rp_Rearth, dist_pc=system.dist_pc
-        )[:, None]
-        * jnp.ones((1, 2)),
+        emitted.physical_model.own_flux_density(
+            wavelength,
+            Geometry.at_phase(
+                jnp.zeros((1, 2)), 1.0, emitted.Rp_Rearth, dist_pc=system.dist_pc
+            ),
+        ),
         rtol=1e-12,
         atol=0,
     )
 
 
-def test_sum_requires_a_component_and_stellar_context():
-    """Fails if an empty sum constructs or contrast silently lacks a host star."""
+def test_a_sum_has_each_light_once():
+    """Fails if an empty sum constructs, or if two parts reflect the same starlight."""
     with pytest.raises(ValueError, match="component"):
         SumPhysicalModel(())
-    model = SumPhysicalModel((LambertianPhysicalModel(jnp.array([0.3])),))
-    args = (jnp.zeros((1, 1)), jnp.ones((1, 1)), jnp.asarray(500.0), jnp.ones(1))
-    with pytest.raises(ValueError, match="star"):
-        model.contrast(*args)
-    with pytest.raises(ValueError, match="star"):
-        model.contrast_at_time(*args, time_d=jnp.zeros(1))
+    gray, warm = (
+        LambertianPhysicalModel(jnp.array([0.3])),
+        BlackbodyPhysicalModel(jnp.array([800.0])),
+    )
+    with pytest.raises(ValueError, match="both have reflected light"):
+        SumPhysicalModel((gray, warm, gray))
+    seen = Geometry.at_phase([[0.0]], 1.0, 1.0)
+    with pytest.raises(ValueError, match="needs the star"):
+        SumPhysicalModel((gray, warm)).contrast(500.0, seen)
 
 
-def test_planet_flux_preserves_keyword_only_model_overrides(precision):
-    """Fails if the default flux hook breaks existing keyword-only time hooks."""
+def test_a_scene_names_the_planet_that_lacks_a_light():
+    """One planet reflects and glows, and the next one only glows."""
+    both = Planet(
+        jnp.ones(1),
+        SumPhysicalModel(
+            (LambertianPhysicalModel(0.3), BlackbodyPhysicalModel(jnp.array([800.0])))
+        ),
+    )
+    warm = Planet(jnp.ones(1), BlackbodyPhysicalModel(jnp.array([800.0])))
+    scene = _system(FlatStar(3.0), (both, warm), a_AU=jnp.array([1.0, 3.0]))
+    wave, time = jnp.asarray(500.0), jnp.zeros(1)
+    assert scene.own_flux_densities(wave, time).shape == (2, 1)
+    with pytest.raises(
+        ValueError, match=r"planets\[1\]: BlackbodyPhysicalModel has no"
+    ):
+        scene.reflected_contrasts(wave, time)
 
-    class KeywordModel(AbstractPhysicalModel):
-        def contrast(
-            self, phase_angle_rad, star_planet_distance_AU, wavelength_nm, Rp_Rearth
-        ):
-            raise AssertionError("The time-aware override must be used")
 
-        def contrast_at_time(
-            self,
-            *,
-            phase_angle_rad,
-            star_planet_distance_AU,
-            wavelength_nm,
-            Rp_Rearth,
-            time_d,
-            star=None,
-            dist_pc=None,
-        ):
-            return jnp.ones_like(phase_angle_rad) * (time_d + 1) * 1e-10
+def test_a_model_of_time_is_read_at_the_dates(precision):
+    """Fails if a scene loses the dates on the way to a model."""
+
+    class Brightening(AbstractPhysicalModel):
+        lights = ("reflected",)
+
+        def _read(self, wavelength_nm, geometry, lights):
+            ones = jnp.ones((len(wavelength_nm), *geometry.phase_rad.shape))
+            return ones * (geometry.time_d + 1) * 1e-10, None
 
     planet = eqx.tree_at(
-        lambda p: p.physical_model, _make_planet(0.3, 1.0), KeywordModel()
+        lambda p: p.physical_model, _make_planet(0.3, 1.0), Brightening()
     )
     star = FlatStar(3.0)
     actual = _system(star, (planet,)).planet_flux_densities(
@@ -777,18 +789,11 @@ def _independent_observables(system, times, index=0):
         reference.phase_angle_rad,
         reference.distance_AU,
     )
-    geometry = dict(
-        phase_angle_rad=phase,
-        star_planet_distance_AU=distance,
-        Rp_Rearth=planet.Rp_Rearth,
-        time_d=times,
-        star=star,
-        dist_pc=system.dist_pc,
+    seen = Geometry.at_phase(
+        phase, distance, planet.Rp_Rearth, dist_pc=system.dist_pc, time_d=times
     )
-    contrast = planet.physical_model.contrast_at_time(
-        wavelength_nm=jnp.asarray(500.0), **geometry
-    )
-    flux = planet.physical_model.photon_flux_density(jnp.asarray(500.0), **geometry)
+    contrast = planet.physical_model.contrast(500.0, seen, star)
+    flux = planet.physical_model.photon_flux_density(500.0, seen, star)
     positions = r[:, :2, :].transpose(1, 0, 2) * (rad2arcsec / (system.dist_pc * pc2AU))
     stellar_reference = two_body_reference(
         times, **elements, star_mass_kg=ms, planet_mass_kg=mp, dist_pc=system.dist_pc

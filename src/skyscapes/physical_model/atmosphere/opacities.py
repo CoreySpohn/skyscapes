@@ -41,6 +41,7 @@ from .record import Atmosphere
 # Moments of (3/4)(1 + cos^2).
 _RAYLEIGH = (1.0, 0.0, 0.1)
 _BOLTZMANN = k_B * J2erg
+_DEEPER = 1e-9  # tol: physical, how far the ground may pass the last edge
 # Shares of a gas at which a fit at fixed temperatures keeps its cross-sections. Between
 # them they are read on a straight line, so strength and strength times width are right
 # at every share.
@@ -65,6 +66,10 @@ class GasOpacity(eqx.Module):
 class Air(eqx.Module):
     """The state of one column of air at the pressures between the layers.
 
+    The first of these pressures below the ground is the last one that the light needs.
+    All deeper ones have the temperature and the shares of that one, because a profile
+    may have no meaning far below the ground.
+
     Attributes:
         pressure_bar: These pressures [bar], ``(layers + 1,)``.
         temperature_K: Temperature there [K].
@@ -78,6 +83,11 @@ class Air(eqx.Module):
     shares: dict[str, Array]
     ground_bar: Array
     gravity_cgs: Array
+
+
+def _needed(edges: Array, ground: Array) -> Array:
+    """Which edges bound a layer with air in it."""
+    return jnp.concatenate([jnp.ones(1, bool), edges[:-1] < ground])
 
 
 class AbstractOpacities(eqx.Module):
@@ -130,23 +140,27 @@ class AbstractOpacities(eqx.Module):
             Its state there.
 
         Raises:
-            EquinoxRuntimeError: If the ground lies deeper than the last layer.
+            EquinoxRuntimeError: If the ground lies deeper than the last layer, or if
+                no pressure at the ground carries the gases.
         """
         edges = self.edges_bar.array()
         ground = atmosphere.ground_pressure_bar()
         if ground is None:
             ground = edges[-1]
         deepest = self.edges_bar.values[-1]
+        # Written so that NaN, for air that no ground bears, is refused too.
         ground = eqx.error_if(
             ground,
-            ground > deepest * (1 + 1e-9),  # tol: physical
+            ~(ground <= deepest * (1 + _DEEPER)),
             f"the air reaches deeper than the last layer, {deepest:g} bar: give the "
             "opacities more edges_bar",
         )
+        read = jnp.max(jnp.where(_needed(edges, ground), edges, 0.0))
+        read = jnp.minimum(edges, read)
         return Air(
             edges,
-            atmosphere.tp_profile.temperature(edges),
-            atmosphere.number_shares(edges),
+            atmosphere.tp_profile.temperature(read),
+            atmosphere.number_shares(read),
             ground,
             atmosphere.gravity_cgs(),
         )
@@ -212,7 +226,9 @@ class AbstractOpacities(eqx.Module):
         )
 
     def pairs_left_out(self) -> tuple[str, ...]:
-        """Pairs of the gases that HITRAN has in this range and that are missing here.
+        """Pairs of the gases that have a table in this range and are missing here.
+
+        It knows the pairs of ``CIA_FILES``. HITRAN has more of them.
 
         Returns:
             Their names.
@@ -296,13 +312,15 @@ class Opacities(AbstractOpacities):
             high_nm: Long-wavelength end of the range [nm].
             edges_bar: Pressures between the layers [bar], the top first. The ground of
                 every planet has to lie among them. Twenty layers for each factor of ten
-                are good to 0.1 percent of the light.
+                are good to 0.1 percent of the light. Where the share of a gas changes
+                tenfold in a tenth of a decade just above the ground, they make it 2
+                percent too thick: take more there.
             resolving_power: Resolving power of the grid, 600000 by default. Bands of
                 lines come out too dark on a coarse grid, and a warning says so. Time
                 and memory grow with it and with the range.
             n_wavenumbers: Number of points, in place of ``resolving_power``.
-            without_pairs: Pairs to leave out, such as ``"H2-He"``. All others that the
-                gases form and that HITRAN has in the range are read.
+            without_pairs: Pairs to leave out, such as ``"H2-He"``. All others of
+                ``CIA_FILES`` that the gases form in the range are read.
             databases_dir: Folder of the line lists, default
                 ``~/.cache/skyscapes/exojax``.
             cia_dir: Folder of the files of pairs, default ``~/.cache/skyscapes/cia``.
@@ -432,6 +450,8 @@ class PrecomputedOpacities(AbstractOpacities):
     def _gas_absorption(self, air: Air, weight: Array) -> Array:
         """Read each gas at its share."""
         total = jnp.zeros((len(self.edges_bar), len(self.nu_grid)), dtype=weight.dtype)
+        # A kept temperature may have no meaning below the ground.
+        needed = _needed(air.pressure_bar, air.ground_bar)[:, None]
         for name in air.shares:
             if name in self.kept:
                 share = air.shares[name]
@@ -442,6 +462,8 @@ class PrecomputedOpacities(AbstractOpacities):
                     )
                 )(jnp.eye(len(KEPT_SHARES)))
                 total = total + jnp.einsum(
-                    "se,sew->ew", parts * share / weight, self.kept[name]
+                    "se,sew->ew",
+                    parts * share / weight,
+                    jnp.where(needed, self.kept[name], 0.0),
                 )
         return total

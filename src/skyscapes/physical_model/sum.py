@@ -1,7 +1,6 @@
-"""Additive radiative components sharing one planet's geometry and radius."""
+"""Reflected light from one model and own light from another, for the same planets."""
 
 import equinox as eqx
-import jax
 import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array
@@ -9,106 +8,102 @@ from optixstuff.spectral import Knots, spectral_breaks
 
 from .._tables import SMOOTH_DEGREE, in_common_range
 from ..geometry import Geometry
-from .base import AbstractPhysicalModel, AbstractTimedModel
+from .base import AbstractPhysicalModel
 
 
-def _same_record(one, other) -> bool:
-    """Whether two records are one: the same structure over the same leaves."""
-    leaves, structure = jax.tree.flatten(one)
-    other_leaves, other_structure = jax.tree.flatten(other)
-    return structure == other_structure and all(
-        a is b for a, b in zip(leaves, other_leaves, strict=True)
-    )
+def _added(one, other):
+    """Sum of two parts, either of which may be missing."""
+    if one is None or other is None:
+        return other if one is None else one
+    return one + other
 
 
-class SumPhysicalModel(AbstractTimedModel):
-    """Sum photon flux from a nonempty tuple of physical models.
+class SumPhysicalModel(AbstractPhysicalModel):
+    """Planets whose reflected light and own light come from different models.
 
-    All components receive the same radius, orbit geometry, epochs and host
-    star. Their parameters remain differentiable PyTree leaves. Contrast is
-    the summed observer flux divided by the stellar flux.
+    A matte ball and a black body, for example, or a matte ball and a grid of model
+    atmospheres. Each light comes from one component: two of them with the same light
+    are refused, because a planet has one surface. A ``LayeredPhysicalModel`` computes
+    both lights itself and needs no sum.
 
     The sum merges knots within the common wavelength range. When a component
-    is tabulated, the summed flux is integrated as one table on that union;
-    otherwise each component keeps its own node form (contrast or flux).
-
-    One planet has one atmosphere. Components built from the same
-    ``Atmosphere`` record hand it to the sum, which holds it once, at
-    ``atmosphere``; ``parts`` gives each component with it again. Components
-    built from two records are refused.
+    is tabulated, the summed flux is integrated as one table on that union.
 
     Attributes:
-        components: Physical models describing the same ``K`` planets. An
-            ExoJAX model here carries no atmosphere of its own.
-        atmosphere: The record its ExoJAX components read, or None.
+        components: Models of the same ``K`` planets, whose ``lights`` differ.
     """
 
-    components: tuple[AbstractPhysicalModel, ...]
-    atmosphere: eqx.Module | None
+    components: tuple[AbstractPhysicalModel, ...] = eqx.field(converter=tuple)
 
-    def __init__(self, components, atmosphere=None):
-        """Move the components' one atmosphere to the sum.
-
-        Args:
-            components: Physical models of the same planets. A sum among them
-                is taken apart into its components.
-            atmosphere: The record the components read, if they do not bring
-                it themselves.
-
-        Raises:
-            ValueError: For no component, or for a second atmosphere.
-        """
-        if not components:
+    def __check_init__(self):
+        """Refuse an empty sum and a light that comes twice."""
+        if not self.components:
             raise ValueError("SumPhysicalModel needs at least one component")
-        flat = []
-        for component in components:
-            if isinstance(component, SumPhysicalModel):
-                flat.extend((c, component.atmosphere) for c in component.components)
-            else:
-                flat.append((component, None))
-        held = []
-        for component, shared in flat:
-            own = getattr(component, "atmosphere", None)
-            if own is not None:
-                component = eqx.tree_at(lambda c: c.atmosphere, component, None)
-            elif hasattr(component, "atmosphere"):
-                own = shared
-            if own is not None:
-                if atmosphere is None:
-                    atmosphere = own
-                elif not _same_record(own, atmosphere):
-                    raise ValueError(
-                        "one planet has one atmosphere: build every component "
-                        "from the same Atmosphere record"
-                    )
-            if atmosphere is not None and hasattr(component, "atmosphere"):
-                component._check_atmosphere(atmosphere)
-            held.append(component)
-        self.components = tuple(held)
-        self.atmosphere = atmosphere
+        for light in ("reflected", "own"):
+            twice = [type(c).__name__ for c in self.components if light in c.lights]
+            if len(twice) > 1:
+                raise ValueError(
+                    f"{' and '.join(twice)} both have {light} light: a planet sends it "
+                    "once"
+                )
 
     @property
-    def parts(self) -> tuple[AbstractPhysicalModel, ...]:
-        """The components, each with the sum's atmosphere."""
-        return tuple(
-            eqx.tree_at(
-                lambda c: c.atmosphere,
-                component,
-                self.atmosphere,
-                is_leaf=lambda x: x is None,
-            )
-            if self.atmosphere is not None and hasattr(component, "atmosphere")
-            else component
-            for component in self.components
-        )
+    def lights(self) -> tuple[str, ...]:
+        """The lights of all components."""
+        return tuple(sorted(light for c in self.components for light in c.lights))
+
+    def _read(self, wavelength_nm, geometry, lights):
+        """Each light from the component that has it."""
+        contrast, flux = None, None
+        for component in self.components:
+            wanted = tuple(light for light in lights if light in component.lights)
+            if wanted:
+                one, other = component._read(wavelength_nm, geometry, wanted)
+                # A table over time holds own light too as a ratio to the star.
+                contrast, flux = _added(contrast, one), _added(flux, other)
+        return contrast, flux
+
+    def _component_with(self, light: str) -> AbstractPhysicalModel:
+        """The one component that has a light."""
+        self._require(light)
+        return next(c for c in self.components if light in c.lights)
+
+    def reflected_contrast(self, wavelength_nm: Array, geometry: Geometry) -> Array:
+        """The reflected light of the component that has it.
+
+        Args:
+            wavelength_nm: Wavelengths [nm], any shape.
+            geometry: Geometry of the ``K`` planets at ``T`` times.
+
+        Returns:
+            Contrast, shape ``(K, T) + wavelength_nm.shape``.
+        """
+        part = self._component_with("reflected")
+        return part.reflected_contrast(wavelength_nm, geometry)
+
+    def own_flux_density(self, wavelength_nm: Array, geometry: Geometry) -> Array:
+        """The own light of the component that has it.
+
+        Args:
+            wavelength_nm: Wavelengths [nm], any shape.
+            geometry: Geometry of the ``K`` planets at ``T`` times.
+
+        Returns:
+            Photon flux density [ph s^-1 m^-2 nm^-1], shape
+            ``(K, T) + wavelength_nm.shape``.
+        """
+        return self._component_with("own").own_flux_density(wavelength_nm, geometry)
 
     def at_geometry(self, geometry: Geometry) -> "SumPhysicalModel":
-        """Share one geometry among reflected and emitted components."""
-        components = tuple(c.at_geometry(geometry) for c in self.components)
-        atmosphere = self.atmosphere
-        if atmosphere is not None:
-            atmosphere = atmosphere.at_geometry(geometry)
-        return SumPhysicalModel(components, atmosphere)
+        """Give every component the one geometry.
+
+        Args:
+            geometry: Geometry of the planets, from a ``Scene``.
+
+        Returns:
+            The sum of the components made ready.
+        """
+        return SumPhysicalModel(tuple(c.at_geometry(geometry) for c in self.components))
 
     @property
     def _tabulated(self) -> bool:
@@ -160,77 +155,3 @@ class SumPhysicalModel(AbstractTimedModel):
         if self._tabulated:
             return self.knots.nm
         return spectral_breaks(*self.components)
-
-    def node_photon_flux_density(
-        self,
-        quadrature,
-        resolution,
-        time_d: Array,
-        *,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        Rp_Rearth: Array,
-        star,
-        star_nodes: Array,
-        dist_pc: Array,
-    ) -> Array:
-        """Summed node-effective flux; one table when any component declares knots.
-
-        Args:
-            quadrature: Band rule from ``optixstuff.spectral.Quadrature.build``.
-            resolution: ``optixstuff.spectral.Resolution`` from
-                ``scene.resolution(quadrature)``.
-            time_d: Observation times in days from the scene epoch, shape ``(T,)``.
-            phase_angle_rad: Phase angle [rad], shape ``(K, T)``.
-            star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
-            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``.
-            star: Host ``AbstractStar``.
-            star_nodes: The host star's node-effective flux, shape ``(W, Q, T)``.
-            dist_pc: Distance of the system from the observer [pc].
-
-        Returns:
-            Node-effective photon flux density, shape ``(W, Q, K, T)``.
-        """
-        arguments = dict(
-            time_d=time_d,
-            phase_angle_rad=phase_angle_rad,
-            star_planet_distance_AU=star_planet_distance_AU,
-            Rp_Rearth=Rp_Rearth,
-            star=star,
-            star_nodes=star_nodes,
-            dist_pc=dist_pc,
-        )
-        if self._tabulated:
-            return super().node_photon_flux_density(quadrature, resolution, **arguments)
-        return sum(
-            part.node_photon_flux_density(quadrature, resolution, **arguments)
-            for part in self.parts
-        )
-
-    def _photon_flux_density(
-        self,
-        wavelength_nm: Array,
-        *,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        Rp_Rearth: Array,
-        time_d: Array,
-        star,
-        dist_pc: Array,
-    ) -> Array:
-        """Summed observer photon flux [ph/s/m^2/nm], shape ``(K, T)``.
-
-        ``time_d`` is days from the scene epoch.
-        """
-        return sum(
-            part._photon_flux_density(
-                wavelength_nm,
-                phase_angle_rad=phase_angle_rad,
-                star_planet_distance_AU=star_planet_distance_AU,
-                Rp_Rearth=Rp_Rearth,
-                time_d=time_d,
-                star=star,
-                dist_pc=dist_pc,
-            )
-            for part in self.parts
-        )

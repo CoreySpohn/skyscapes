@@ -17,6 +17,7 @@ from optixstuff.spectral import Band, Quadrature
 from orbix.system import FrameOrbit
 
 from skyscapes.disk import AYOExozodi
+from skyscapes.geometry import Geometry
 from skyscapes.population import (
     HostStars,
     OccurrencePopulation,
@@ -454,10 +455,12 @@ def test_type_photometry(process, marks):
     # Verify the physical-model hook independently of the population accessor.
     geom = single.ephemeris(jnp.array([0.0]))
     expected = LambertianPhysicalModel(albedo[0]).contrast(
-        geom.phase_angle_rad(jnp.array([1]), 0),
-        geom.distance_AU(jnp.array([1]), 0),
-        jnp.asarray(600.0),
-        single.planets[0].Rp_Rearth,
+        600.0,
+        Geometry.at_phase(
+            geom.phase_angle_rad(jnp.array([1]), 0),
+            geom.distance_AU(jnp.array([1]), 0),
+            single.planets[0].Rp_Rearth,
+        ),
     )
     np.testing.assert_allclose(
         actual[0], expected, rtol=float(roundoff(1.0, n_ops=16, dtype=expected.dtype))

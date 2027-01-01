@@ -1,91 +1,131 @@
-# Get the thermal-emission spectrum of a planet
+# Get the heat that a planet sends out
 
-{class}`~skyscapes.physical_model.ExoJaxEmissionModel` computes the thermal-infrared
-spectrum of a planet. It shares the species records, HITRAN opacity engines and
-mixing-ratio profiles of the reflected-light
-{class}`~skyscapes.physical_model.ExoJaxPhysicalModel`, and it needs the HITRAN line
-lists for each molecule in the ExoJAX cache (they are downloaded on first use).
-The blocks on this page need those line lists, so they are shown and not executed.
+In the thermal infrared a planet is seen by its own heat. Where the air is clear of gas that absorbs, the warm ground is seen, and
+in a band of lines the cold air high above it. {class}`~skyscapes.physical_model.LayeredPhysicalModel` computes this light from the
+same layers, clouds and ground as the light that the planet reflects.
+The blocks on this page need lists of lines from HITRAN, which are downloaded at their first use, so they are shown and not executed.
 
-## Compute an Earth twin at 10 pc
+## Compute an Earth at 10 pc
 
-The temperature-pressure profile is the polynomial
-$T(P) = \sum_i a_i (\log_{10} P[\mathrm{bar}])^i$ of
-{class}`~skyscapes.physical_model.exojax.PolynomialTPProfile`; the
-coefficients and mass-mixing ratios below describe a cloud-free Earth twin
-(Alei et al. 2024, A&A 689, A245).
-
-Line opacities need float64. The line list of a gas is downloaded from HITRAN the first
-time that it is used, to `~/.cache/skyscapes/exojax`: a few minutes and 90 MB for water.
-All isotopologues of a gas are read, in the shares found on Earth.
-`from_engines` accepts prebuilt opacity implementations and calls their
-`xsmatrix(temperature, pressure, share)` for one layer at a time, with arrays of one number, where `share` is the part of the
-molecules that are the gas. It returns an array of shape `(1, n_nu)`. External engines retain their own precision requirements.
+The temperature is a polynomial in the logarithm of the pressure,
+$T(P) = \sum_i a_i (\log_{10} P[\mathrm{bar}])^i$
+({class}`~skyscapes.physical_model.atmosphere.PolynomialTPProfile`). The coefficients below and the amounts of the gases describe an Earth
+without clouds (Alei et al. 2024, A&A 689, A245). An amount is the logarithm of the part of the molecules. Nitrogen has no lines. It
+makes the weight of the air, so it is given by its pressure at the ground.
 
 ```python notest
-import jax.numpy as jnp
 import numpy as np
 from hwoutils.precision import enable_x64
-from skyscapes.physical_model import ExoJaxEmissionModel
-from skyscapes.physical_model.exojax import (
+from skyscapes.geometry import Geometry
+from skyscapes.physical_model import LayeredPhysicalModel
+from skyscapes.physical_model.atmosphere import (
     Atmosphere,
+    ConstantProfile,
     FlatSurface,
+    Opacities,
+    PartialPressureProfile,
     PolynomialTPProfile,
 )
 
-enable_x64()  # HITRAN line opacity requires float64
+enable_x64()  # lines need float64
 
-air = Atmosphere(
-    species={
-        "H2O": jnp.array([-3.0]),
-        "CO2": jnp.array([-3.387]),
-        "O3": jnp.array([-6.523]),
-        "CH4": jnp.array([-5.770]),
-        "N2O": jnp.array([-6.495]),
+earth = Atmosphere(
+    gases={
+        "N2": PartialPressureProfile(0.0),
+        "H2O": ConstantProfile(-2.79),
+        "CO2": ConstantProfile(-3.57),
+        "O3": ConstantProfile(-6.74),
+        "CH4": ConstantProfile(-5.51),
+        "N2O": ConstantProfile(-6.67),
     },
-    tp_profile=PolynomialTPProfile(
-        coefficients=jnp.array([[285.218, 146.626, 99.703, 23.120, 1.674]])
-    ),
-    surface=FlatSurface(log_albedo=jnp.array([-1.0])),
-    log_gravity_cgs=jnp.array([2.9917]),
+    tp_profile=PolynomialTPProfile([285.218, 146.626, 99.703, 23.120, 1.674]),
+    surface=FlatSurface(log_albedo=-1.0),
+    log_gravity_cgs=2.9917,
 )
-model = ExoJaxEmissionModel.from_default_setup(
-    air, surface_pressure_bar=10**0.006
+opacities = Opacities.from_hitran(
+    tuple(earth.gases),
+    low_nm=10000.0,
+    high_nm=11000.0,
+    edges_bar=np.geomspace(1e-4, 1.1, 81),
 )
+model = LayeredPhysicalModel(earth, opacities, directions="column", lights=("own",))
 
-nu = np.asarray(model.nu_grid.values)  # wavenumbers [cm^-1], ascending
-flux_jy = model.flux_density_jy(
-    1e7 / nu, Rp_Rearth=jnp.array([1.0]), distance_pc=10.0
-)  # shape (n_nu, K)
+seen = Geometry.at_phase([[0.0]], 1.0, 1.0, dist_pc=10.0)
+wavelength_nm = model.knots.nm
+flux = model.own_flux_density(wavelength_nm, seen)[0, 0]  # photons/s/m^2/nm
 ```
 
-That is every line on its own: 919000 points. An instrument sees means over its bins. For a resolution of 100:
+That is every line on its own. An instrument sees means over its bins. For a resolution of 100:
 
 ```python notest
-def in_bins(values, nu, edges_nm):
+def in_bins(values, wavelength_nm, edges_nm):
     """Mean of a spectrum over each bin, by the trapezium rule."""
-    steps = (values[1:] + values[:-1]) / 2 * np.diff(nu)
+    steps = (values[1:] + values[:-1]) / 2 * np.diff(wavelength_nm)
     area = np.concatenate([[0.0], np.cumsum(steps)])
-    at = 1e7 / edges_nm
-    return np.diff(np.interp(at, nu, area)) / np.diff(at)
+    return np.diff(np.interp(edges_nm, wavelength_nm, area)) / np.diff(edges_nm)
 
 
-edges_nm = np.geomspace(4000.0, 18500.0, 154)
-seen_jy = in_bins(np.asarray(flux_jy[:, 0]), nu, edges_nm)
+edges_nm = np.geomspace(10000.0, 11000.0, 10)
+binned = in_bins(np.asarray(flux), wavelength_nm, edges_nm)
 ```
 
-The window at 11 microns sees the warm ground, the band of CO2 at 15 microns sees the cold tropopause, and the band of ozone
-at 9.6 microns sits in between. `model.brightness_temperature()`, of shape `(K, n_nu)`, gives the temperature that each point of the
-grid sees.
+`directions="column"` solves two streams. Clear air is exact with it, because heat that is not scattered is followed along six directions.
+Under a cloud that scatters much, give a number of directions ([how the layers are solved](../explanation/physical_models.md#how-the-layers-are-solved-directions)).
+
+## Reflected light and heat of one planet
+
+`lights` names the lights that are solved. Leave it out and the model has both, from one set of layers. Then
+`model.photon_flux_density(wavelength_nm, seen, star)` adds them, and a `Scene` does so for every planet. Near 3 to 4 microns an
+Earth reflects about as much as it glows, and both come through the same bands.
+
+One `Atmosphere` may serve two models with opacities of their own, one for the visible and one for the infrared. In a fit the
+two then share one amount of each gas and one temperature profile.
+
+**Clouds** hide the warm air below them, and what they scatter back stays in the warm layers. The emissivity of the
+ground is one less its albedo, and the ground sends back what the air sends down. `temperature_K` of the surface gives the ground a temperature of its own.
+
+(collision-induced-absorption)=
+## Absorption by colliding pairs
+
+Two molecules absorb together while they collide, also where neither absorbs alone. The
+depth goes as the square of the density. `Opacities.from_hitran` takes every pair of the gases that
+has a table in the range. HITRAN has no interface to fetch the tables, so you place the
+[files](https://hitran.org/cia/) in `~/.cache/skyscapes/cia/` yourself, or name another folder with `cia_dir`:
+
+| Pair | Cached filename |
+| --- | --- |
+| N2-N2 | `N2-N2_2021.cia` |
+| O2-O2 | `O2-O2_2024.cia` |
+| O2-N2 | `O2-N2_2024.cia` |
+| CO2-CO2 | `CO2-CO2_2024.cia` |
+| N2-H2O | `N2-H2O_2018.cia` |
+| H2-H2 | `H2-H2_2011.cia` |
+| H2-He | `H2-He_2011.cia` |
+
+A missing file raises `FileNotFoundError`, which says where the file belongs and where it comes from. To do without a pair, name it in
+`without_pairs`; `model.left_out()` then lists it with the size of what is missing. HITRAN has more pairs, of carbon dioxide and
+methane with other gases, which are not read here. `left_out()` names them too.
+
+The HITRAN CIA set is described by Karman et al. (2019), *Icarus* **328**,
+160-175. ExoJAX 2.5's native reader handles N2-H2O, and a local block reader
+handles the other files, whose grids vary between bands and temperatures.
+Coefficients are interpolated linearly in wavenumber and temperature,
+with zero absorption outside tabulated spectral blocks. Negative experimental
+baseline samples are floored at zero before interpolation. Temperatures outside
+a band's tabulated range use its nearest endpoint. This avoids ExoJAX
+`OpaCIA`'s next-bin spectral lookup and preserves positive tabulated values.
+
+Blocks overlapping by at least half the narrower spectral interval are treated
+as measurements of the same band. At repeated temperatures, later measurements
+replace earlier ones only within their own coverage; adjacent bands remain
+separate and add where their edges overlap.
 
 (thermal-spectral-grid)=
-## Thermal spectral grid
-
-How fine must the grid be, and what does it cost?
+## How fine the grid must be
 
 `resolving_power` says how close the points stand: a wavelength over the step between two of them. The default is 600000, as for
 reflected light and for the same reason. High up, where the air is thin, a line is no wider than the motion of its molecules makes
-it, and [the grid must follow that](../explanation/physical_models.md#exojax-spectral-grid-notes). A coarser grid makes such lines too
+it, and [the grid must follow that](../explanation/physical_models.md#spectral-grid-notes). A coarser grid makes such lines too
 wide.
 
 This is the largest error of the flux of the Earth above, averaged at a resolution of 100, in percent. It is measured against a grid of
@@ -104,129 +144,14 @@ the library warns. At a resolution of 1000 the default is within 0.8 percent. Fo
 and 0.9 at 1000, and 300000 gives 7 and 10 percent too little. Next to a complete sum of Voigt functions over the same lines, the
 default is within 0.1 percent in each of the five bands.
 
-The other choices matter less. The four angles of the engine give the flux within 0.07 percent of what 32 give, and 100 layers
-within 0.14 percent of 200. 25 layers are off by up to 3 percent.
+**Layers.** With twice the layers of the example the flux, averaged at a resolution of 100, changes by less than 0.01 percent.
 
-A right spectrum takes time. The model above, with its five gases and 100 layers, takes about five minutes on one core of a laptop and
-2.4 GB. Its reverse slope takes some four times as long and 3 to 4.5 GB. The time grows with the number of
-points, layers and gases, so take only the part of the spectrum that you need. Lines up to 600 cm$^{-1}$ beyond the ends are
-summed too, for their wings, so half the range takes more than half the time:
-
-```python notest
-window = ExoJaxEmissionModel.from_default_setup(
-    air, surface_pressure_bar=10**0.006, low_nm=10000.0, high_nm=11000.0
-)
-```
-
-For a look at a whole spectrum, `resolving_power=5e4, n_layers=25` takes ten seconds. The table says how wrong it is, and the library
-warns. `n_wavenumbers` sets the number of points itself and overrides `resolving_power`.
-
-## One atmosphere for reflected and thermal light
-
-{class}`~skyscapes.physical_model.exojax.Atmosphere` states each fact of the
-planet once: gravity, gases, bulk gas, temperatures, clouds and ground. Hand
-the same record to both models. A
-{class}`~skyscapes.physical_model.SumPhysicalModel` of the two then holds it at
-`model.atmosphere`, so a fit moves one gravity, one amount of each gas and one
-temperature profile; `model.parts` gives each component with the record again.
-
-The emissivity of the ground is one minus the albedo of `surface`. Leave
-`log_gravity_cgs` as None for a planet read through a `Scene`, whose mass and
-radius give it.
-
-## Collision-induced absorption
-
-Two molecules absorb together while they collide, also where neither absorbs alone. The
-depth goes as the square of the density. The thermal and the reflected-light model take
-the same `cia_pairs` and read the same depth from one `Atmosphere`. No pair is on by
-default, and `model.left_out()` names the pairs that the air holds and the model lacks,
-with their sizes.
-
-To include the O2-O2 and N2-N2 absorption, name the pairs when the model is built. The
-block below goes on from the model above.
-
-```python notest
-import equinox as eqx
-
-air = eqx.tree_at(lambda a: a.cia_vmr, air, {"O2": jnp.array(0.21)})
-model = ExoJaxEmissionModel.from_default_setup(
-    air, surface_pressure_bar=10**0.006, cia_pairs=("O2-O2", "N2-N2")
-)
-```
-
-Each partner has to be known. A gas of `species` counts with its own profile, and the
-bulk gas with what the others leave. `cia_vmr` gives the constant **volume** mixing ratio
-of a partner that is not a gas of `species`. A missing partner raises an error. The mean
-molecular weight is that of the gases and the bulk gas, unless `mean_molecular_weight`
-states it.
-
-HITRAN supplies coefficients in cm^5 molecule^-2. The loader converts them
-on the host to nm^5 molecule^-2 before building the table.
-`coefficient_matrix_nm5` returns these nanometer-based coefficients. CIA uses
-`k_CIA * n_a * n_b * dz`, with densities in molecules per nm^3 and
-hydrostatic layer thickness in nm. Identical partners contribute once.
-
-Place the desired [HITRAN CIA](https://hitran.org/cia/) files in
-`~/.cache/skyscapes/cia/`, or supply `cia_dir`:
-
-| Pair | Cached filename |
-| --- | --- |
-| N2-N2 | `N2-N2_2021.cia` |
-| O2-O2 | `O2-O2_2024.cia` |
-| O2-N2 | `O2-N2_2024.cia` |
-| CO2-CO2 | `CO2-CO2_2024.cia` |
-| N2-H2O | `N2-H2O_2018.cia` |
-| H2-H2 | `H2-H2_2011.cia` |
-| H2-He | `H2-He_2011.cia` |
-
-CIA files are never downloaded automatically. A missing file raises
-`FileNotFoundError` with its expected path and the HITRAN link. For reusable
-engines, pass `cia_pairs` and `cia_dir` to `build_exojax_emission_engines` or
-`build_exojax_engines`, then `from_engines(engines, air)`.
-
-The HITRAN CIA set is described by Karman et al. (2019), *Icarus* **328**,
-160-175. ExoJAX 2.5's native reader handles N2-H2O, and a local block reader
-handles the other files, whose grids vary between bands and temperatures.
-Coefficients are interpolated linearly in wavenumber and temperature,
-with zero absorption outside tabulated spectral blocks. Negative experimental
-baseline samples are floored at zero before interpolation. Temperatures outside
-a band's tabulated range use its nearest endpoint. This avoids ExoJAX
-`OpaCIA`'s next-bin spectral lookup and preserves positive tabulated values.
-
-Blocks overlapping by at least half the narrower spectral interval are treated
-as measurements of the same band. At repeated temperatures, later measurements
-replace earlier ones only within their own coverage; adjacent bands remain
-separate and add where their edges overlap.
-
-## What the model solves
-
-Ozone and sulfur dioxide use cross-section tables in the reflected-light
-model, and those tables stop short of the infrared. The thermal builder always
-uses HITRAN lines, so the 9.6 micron ozone band is present.
-
-Atmospheric layer boundaries span `pressure_top_bar` to exactly
-`surface_pressure_bar`. Opacity and atmospheric temperatures use the geometric
-layer centers; the default ground temperature uses the profile at the exact
-surface boundary. The hydrostatic column mass is the pressure difference
-divided by gravity (Pierrehumbert 2010, *Principles of Planetary Climate*, Ch. 4).
-The formal transfer solution and angular flux integral follow Rybicki and
-Lightman (1979), *Radiative Processes in Astrophysics*, Sec. 1.4.
-
-`flux_density_jy` uses linear interpolation in wavenumber to preserve
-nonnegative flux. Requested wavelengths outside the engine's spectral grid
-return NaN, including under JIT.
-
-## Reflected light on the same axis
-
-`ExoJaxPhysicalModel.contrast_cube` returns planet-to-star flux ratios, with
-wavelength first; how that model is lit is its `directions`
-([reflected light](reflected_light.md)). Multiplying by the stellar flux density in Jy puts reflected
-and thermal light on one axis. Each model covers the range that it is built
-for with `low_nm` and `high_nm`: 400 to 1000 nm for reflected light and 4000 to
-18500 nm for thermal light unless you say otherwise.
+**Cost.** The example has 57000 points, 80 layers and five gases with lines. It took 170 seconds and 1.2 GB of memory on one core of a laptop,
+and nearly all of that goes into adding up lines. While the temperatures stay as they are, `opacities.at_state(earth)` adds them up once for many
+calls.
 
 ## What is left out
 
-- There is no scattering (clouds and Rayleigh) in the thermal solver.
-- The planet is a uniformly emitting disk: no day-night contrast and no phase
-  dependence.
+- The planet glows evenly: there is no day and night, and no change with phase.
+- The continuum of water, which fills the window at 11 microns of a humid planet.
+- Winds, and the round shape of the air at the limb.

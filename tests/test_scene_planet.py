@@ -15,6 +15,7 @@ from hwoutils.testing import ulps
 from orbix.equations.orbit import mean_motion, period_n
 from orbix.system import Ephemeris
 
+from skyscapes.geometry import Geometry
 from skyscapes.physical_model import LambertianPhysicalModel, lambert_phase
 from skyscapes.scene import FlatStar, Planet, Scene, lambertian_from_area
 
@@ -106,10 +107,12 @@ def test_planet_separation_and_contrast_match_orbix():
     old_model = LambertianPhysicalModel(Ag=jnp.ones_like(area))
     eph = p.ephemeris(time_d)
     old = old_model.contrast(
-        eph.phase_angle_rad(eph.scene_planet_indices, 0),
-        eph.distance_AU(eph.scene_planet_indices, 0),
         None,
-        jnp.sqrt(area) / Rearth2AU,
+        Geometry.at_phase(
+            eph.phase_angle_rad(eph.scene_planet_indices, 0),
+            eph.distance_AU(eph.scene_planet_indices, 0),
+            jnp.sqrt(area) / Rearth2AU,
+        ),
     )
     _, direct, _ = lambertian_from_area(eph, area)
     np.testing.assert_allclose(
@@ -142,16 +145,16 @@ def test_planet_photon_flux_density_formula_phase_and_jax():
     wave = jnp.array([[500.0, 550.0], [600.0, 700.0]])
     eph = p.ephemeris(times)
     model = p.planets[0].physical_model
-    geometry = dict(
-        phase_angle_rad=eph.phase_angle_rad(jnp.array([1]), 0),
-        star_planet_distance_AU=eph.distance_AU(jnp.array([1]), 0),
-        Rp_Rearth=p.planets[0].Rp_Rearth,
-        star=p.star,
+    seen = Geometry.at_phase(
+        eph.phase_angle_rad(jnp.array([1]), 0),
+        eph.distance_AU(jnp.array([1]), 0),
+        p.planets[0].Rp_Rearth,
         dist_pc=p.dist_pc,
+        time_d=times,
     )
 
     def evaluate(w):
-        return model.photon_flux_density(w, times, **geometry)
+        return model.photon_flux_density(w, seen, p.star)
 
     beta = np.array([np.pi / 2, np.pi / 6])
     phase = (np.sin(beta) + (np.pi - beta) * np.cos(beta)) / np.pi
@@ -413,14 +416,12 @@ def test_scene_mass_and_observables(mass):
     )
     scale = rad2arcsec / (p.dist_pc * pc2AU)
     old_position = jnp.stack([r[:, 0, :] * scale, r[:, 1, :] * scale])
-    old_contrast = p.planets[0].physical_model.contrast_at_time(
-        phase_angle_rad=phase,
-        star_planet_distance_AU=dist,
-        wavelength_nm=jnp.asarray(600.0),
-        Rp_Rearth=p.planets[0].Rp_Rearth,
-        time_d=times,
-        star=p.star,
-        dist_pc=p.dist_pc,
+    old_contrast = p.planets[0].physical_model.contrast(
+        600.0,
+        Geometry.at_phase(
+            phase, dist, p.planets[0].Rp_Rearth, dist_pc=p.dist_pc, time_d=times
+        ),
+        p.star,
     )
     system = Scene(p.star, p.planets, p.dynamics)
     np.testing.assert_allclose(
@@ -510,14 +511,16 @@ def test_planet_flux_scale_is_applied_once_beside_the_radius():
     time_d, wave = jnp.array([0.0, 30.0]), jnp.asarray(550.0)
     eph = scene.ephemeris(time_d)
     model = scene.planets[0].physical_model
-    direct = model.contrast_at_time(
-        phase_angle_rad=eph.phase_angle_rad(eph.scene_planet_indices, 0),
-        star_planet_distance_AU=eph.distance_AU(eph.scene_planet_indices, 0),
-        wavelength_nm=wave,
-        Rp_Rearth=scene.planets[0].Rp_Rearth,
-        time_d=time_d,
-        star=scene.star,
-        dist_pc=10.0,
+    direct = model.contrast(
+        wave,
+        Geometry.at_phase(
+            eph.phase_angle_rad(eph.scene_planet_indices, 0),
+            eph.distance_AU(eph.scene_planet_indices, 0),
+            scene.planets[0].Rp_Rearth,
+            dist_pc=10.0,
+            time_d=time_d,
+        ),
+        scene.star,
     )
     base = scene.contrasts(wave, time_d)
     np.testing.assert_array_equal(base, direct)

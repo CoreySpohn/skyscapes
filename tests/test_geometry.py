@@ -1,5 +1,7 @@
 """Sky-frame dynamics and a rotating, spatially resolved albedo law."""
 
+from typing import ClassVar
+
 import equinox as eqx
 import ineedvalidation as vv
 import jax
@@ -99,12 +101,12 @@ class _GrayContrast(AbstractPhysicalModel):
     """Disk integral shared by all wavelengths at the requested times."""
 
     values: Array
+    lights: ClassVar[tuple[str, ...]] = ("reflected",)
 
-    def contrast(
-        self, phase_angle_rad, star_planet_distance_AU, wavelength_nm, Rp_Rearth
-    ):
-        """Return the prepared (planet, time) ratios."""
-        return self.values
+    def _read(self, wavelength_nm, geometry, lights):
+        """The prepared (planet, time) ratios at every wavelength."""
+        shape = len(wavelength_nm), *self.values.shape
+        return jnp.broadcast_to(self.values, shape), None
 
 
 class _TwoTonePhysicalModel(AbstractPhysicalModel):
@@ -122,6 +124,7 @@ class _TwoTonePhysicalModel(AbstractPhysicalModel):
     obliquity_rad: Array = eqx.field(converter=as_float_leaf)
     azimuth_rad: Array = eqx.field(converter=as_float_leaf)
     longitude_rad: Array = eqx.field(converter=as_float_leaf)
+    lights: ClassVar[tuple[str, ...]] = ("reflected",)
 
     def at_geometry(self, geometry: Geometry) -> AbstractPhysicalModel:
         """Integrate the illuminated, visible part of each patch once.
@@ -167,11 +170,9 @@ class _TwoTonePhysicalModel(AbstractPhysicalModel):
         )
         return _GrayContrast(light * size**2)
 
-    def contrast(
-        self, phase_angle_rad, star_planet_distance_AU, wavelength_nm, Rp_Rearth
-    ):
-        """Refuse a phase-only read because it loses the substellar longitude."""
-        raise ValueError("Use Scene or at_geometry for a rotating surface")
+    def _read(self, wavelength_nm, geometry, lights):
+        """Integrate, and read that."""
+        return self.at_geometry(geometry)._read(wavelength_nm, geometry, lights)
 
 
 def _surface(sky, parameters):

@@ -129,6 +129,57 @@ def test_partial_pressures_add_up_to_the_ground():
     np.testing.assert_allclose(jax.grad(at)(here), difference, rtol=1e-8)
 
 
+def test_the_ground_bears_air_that_is_mostly_steam():
+    """One bar of nitrogen under 89 and 95 percent of water.
+
+    The share is flat below the step, so ``P = 1 / (1 - share)`` there. With a sharper
+    step the dry air above it carries the nitrogen at a lower pressure too, and the
+    lowest is taken. Air without a ground that bears it is refused.
+    """
+    clear = opacities(np.geomspace(1e-4, 100, 61), N2=gas(28.0), H2O=gas(18.0))
+    for share in (0.89125, 0.95):
+        steam = TroposphericProfile(np.log10(share), -5.0, -0.3, 0.1)
+        planet = air({"N2": PartialPressureProfile(0.0), "H2O": steam})
+        ground = planet.ground_pressure_bar()
+        held = ground * planet.number_shares(ground)["N2"]
+        np.testing.assert_allclose(held, 1.0, rtol=1e-12)
+        np.testing.assert_allclose(ground, 1 / (1 - share), rtol=0.02)
+    steam = TroposphericProfile(np.log10(0.9), -5.0, 0.5, 0.05)
+    planet = air({"N2": PartialPressureProfile(0.0), "H2O": steam})
+    np.testing.assert_allclose(planet.ground_pressure_bar(), 1.0, rtol=1e-3)
+    never = {"N2": PartialPressureProfile(0.0), "H2O": ConstantProfile(0.0)}
+    with pytest.raises(eqx.EquinoxRuntimeError, match="deeper than the last layer"):
+        eqx.filter_jit(clear.air)(air(never))
+
+
+def test_what_profiles_say_below_the_ground_does_not_count():
+    """A temperature that falls below zero at 100 bar, with the ground at 1.
+
+    The depths and their slope are finite and those over edges that end at 2 bar.
+    """
+    edges = np.geomspace(1e-4, 100, 121)
+    planet = air(
+        {"N2": PartialPressureProfile(0.0)},
+        tp_profile=PolynomialTPProfile([288.0, 60.0, 0.0, -60.0]),
+    )
+    assert planet.tp_profile.temperature(edges[-1]) < 0
+    few = np.searchsorted(edges, 2.0)
+    for kept in (False, True):
+        sums = []
+        for some in (edges, edges[:few]):
+            both = opacities(some, N2=gas(28.0, Growing(1e-26, 1.0, -1.5), 1e-27))
+            both = both.at_state(planet) if kept else both
+
+            def whole(planet, both=both):
+                return both.depths(both.air(planet))[0].dtau_total.sum()
+
+            sums.append(eqx.filter_value_and_grad(whole)(planet))
+        (deep, slope), (shallow, want) = sums
+        np.testing.assert_allclose(deep, shallow, rtol=1e-13)
+        for a, b in zip(*map(jax.tree.leaves, (slope, want)), strict=True):
+            np.testing.assert_allclose(a, b, rtol=1e-12)
+
+
 def test_air_is_stated_once():
     """Two ways to give one pressure, or none, are refused."""
     by_pressure = {"N2": PartialPressureProfile(0.0)}

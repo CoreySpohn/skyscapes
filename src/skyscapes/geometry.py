@@ -56,6 +56,63 @@ class Geometry(eqx.Module):
     time_d: Array = eqx.field(converter=as_float_leaf)
     phase_rad: Array
 
+    @classmethod
+    def at_phase(
+        cls,
+        phase_rad: Array,
+        star_planet_distance_AU: Array,
+        Rp_Rearth: Array,
+        *,
+        dist_pc: Array = 10.0,
+        mass_Msun: Array = jnp.nan,
+        time_d: Array | None = None,
+    ) -> "Geometry":
+        """Geometry of planets at given phases, to read a model without orbits.
+
+        The star lies east of the observer's line as seen from each planet, and nothing
+        moves. A Scene is the way to a planet on an orbit.
+
+        Args:
+            phase_rad: Star-planet-observer phase angles [rad], shape (K, T).
+            star_planet_distance_AU: Distances from the star [AU], of a shape that fits.
+            Rp_Rearth: Radii [Earth radii], shape (K,) or one number.
+            dist_pc: Distance of the observer [pc].
+            mass_Msun: Masses [solar masses], shape (K,) or one number; NaN if unknown.
+            time_d: Times [days], shape (T,), zero by default.
+
+        Returns:
+            The record.
+        """
+        phase = as_float_leaf(phase_rad)
+        if phase.ndim != 2:
+            raise ValueError(
+                f"phase_rad has the shape {phase.shape}: give (planets, times), so "
+                "[[1.2]] for one planet at one time"
+            )
+        planets, times = phase.shape
+        distance, dist, radius, mass = (
+            like(x, phase)
+            for x in (star_planet_distance_AU, dist_pc, Rp_Rearth, mass_Msun)
+        )
+        distance = jnp.broadcast_to(distance, phase.shape)
+        zero = jnp.zeros_like(phase)
+        east = -jnp.sin(phase) * distance / dist
+        return cls(
+            star_direction=jnp.stack([jnp.sin(phase), zero, -jnp.cos(phase)], -1),
+            observer_direction=like([0, 0, -1], phase),
+            star_planet_distance_AU=distance,
+            dist_pc=dist,
+            offset_arcsec=jnp.stack([east, zero], -1),
+            planet_rv_m_per_s=zero,
+            star_rv_m_per_s=zero[:1].reshape(-1),
+            epoch_axes=jnp.broadcast_to(jnp.eye(3, dtype=phase.dtype), (planets, 3, 3)),
+            Rp_Rearth=jnp.broadcast_to(radius, (planets,)),
+            mass_Msun=jnp.broadcast_to(mass, (planets,)),
+            present=jnp.ones(planets, bool),
+            time_d=jnp.zeros(times, phase.dtype) if time_d is None else time_d,
+            phase_rad=phase,
+        )
+
     def body_direction(
         self,
         direction: Array,

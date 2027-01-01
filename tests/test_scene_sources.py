@@ -50,7 +50,7 @@ from skyscapes.scene import (
     Star,
 )
 from tests.conftest import stack_scenes
-from tests.test_physical_model_exojax import make_physical_model
+from tests.test_layered_model import layered
 
 DATA = Path(__file__).parent / "data"
 BANDS = ((500.0, 555.0), (735.0, 785.0))
@@ -87,9 +87,9 @@ def _phoenix(flux_scale=1.0):
     )
 
 
-def _table_planet(knots, values):
+def _table_planet(knots, values, light="reflected"):
     return TimeSeriesPhysicalModel(
-        knots, np.zeros(1), values[None, :, None], held="linear"
+        knots, np.zeros(1), values[None, :, None], held="linear", lights={light}
     )
 
 
@@ -214,7 +214,8 @@ def test_tabulated_planet_flux_is_reduced_with_the_star(rule):
         np.stack([ALBEDO, 2 * ALBEDO])[:, :, None] * 1e-9,
         held="linear",
     )
-    composite = SumPhysicalModel((absorber, _table_planet(RAMP_NM, RAMP * 1e-9)))
+    ramp = _table_planet(RAMP_NM, RAMP * 1e-9, "own")
+    composite = SumPhysicalModel((absorber, ramp))
     scene = Scene.from_classical(
         star,
         (Planet(jnp.ones(2), pair), Planet(jnp.ones(1), composite)),
@@ -556,7 +557,7 @@ def test_tabulated_source_without_a_rule_is_refused(rule):
     )
     composite = SumPhysicalModel(
         (
-            _table_planet(ALBEDO_NM, ALBEDO * 1e-9),
+            _table_planet(ALBEDO_NM, ALBEDO * 1e-9, "own"),
             LambertianPhysicalModel(jnp.array([0.3])),
         )
     )
@@ -810,7 +811,7 @@ def test_the_node_star_builds_under_jit_and_a_concrete_nonfinite_scale_still_rai
 
 def _tabulated_sources():
     """One of each tabulated source and break declarer, built from NumPy input."""
-    exojax = make_physical_model(K=1, n_nu=40, n_layers=6)
+    planet = layered("column")
     knots = np.array([450.0, 600.0, 650.0])
     grid = GridPhysicalModel(
         knots, np.array([0.0, 90.0, 180.0]), np.full((1, 3, 3), 1e-10), held="linear"
@@ -838,12 +839,12 @@ def _tabulated_sources():
         "star": _phoenix(),
         "time series": _table_planet(knots, np.array([0.1, 0.2, 0.3])),
         "grid": grid,
-        "sum": SumPhysicalModel((grid, LambertianPhysicalModel(jnp.array([0.3])))),
+        "sum": SumPhysicalModel((grid, BlackbodyPhysicalModel(jnp.array([900.0])))),
         "zodi": PrecomputedZodi(
             np.array([450.0, 550.0, 650.0]), np.full(3, 1e12), held="linear"
         ),
-        "exojax": exojax,
-        "cached": PrecomputedPhysicalModel.from_physical_model(exojax),
+        "layered": planet,
+        "cached": PrecomputedPhysicalModel.from_physical_model(planet),
         "parametric disk": disk,
     }
 
@@ -852,13 +853,12 @@ def test_no_parameter_leaf_moves_the_knots():
     """Fails if any parameter leaf of a tabulated source sets its breaks.
 
     Exact (bitwise). For each tabulated source and break declarer (star, time
-    series, grid, a sum over a grid, the tabulated zodi, the ExoJAX model, the
+    series, grid, a sum over a grid, the tabulated zodi, the layered model, the
     cached model and the parametric disk), every inexact leaf is scaled by
     1.07 and offset by 0.013 in turn, and ``spectral_breaks_nm()`` must be
     bitwise unchanged: the knots are static, never a leaf a fit can free.
-    The ExoJAX knots are the native wavenumber grid converted once in
-    float64 (truth: ``1e7 / nu`` sorted, computed here with NumPy), and the
-    grid the opacity engine reads is the input grid bit for bit.
+    The knots of the layered model are its wavenumber grid converted once in
+    float64 (truth: ``1e7 / nu`` sorted, computed here with NumPy).
     """
     for name, source in _tabulated_sources().items():
         base = np.array(source.spectral_breaks_nm())
@@ -876,12 +876,9 @@ def test_no_parameter_leaf_moves_the_knots():
                 moved.spectral_breaks_nm(), base, err_msg=name
             )
         assert moved_any, name
-    nu = np.asarray(jnp.linspace(1.0e4, 2.5e4, 40))
-    exojax = make_physical_model(K=1, n_nu=40, n_layers=6)
-    np.testing.assert_array_equal(exojax.nu_grid.values, nu)
-    np.testing.assert_array_equal(
-        exojax.knots.nm, np.sort(1.0e7 / nu.astype(np.float64))
-    )
+    planet = layered("column")
+    nu = planet.opacities.nu_grid.values
+    np.testing.assert_array_equal(planet.knots.nm, np.sort(1.0e7 / nu))
 
 
 def test_a_composite_derives_its_knots_from_its_components():
@@ -903,13 +900,11 @@ def test_a_composite_derives_its_knots_from_its_components():
     assert swapped.knot_digest != total.knot_digest
 
     # A wider component must not authorize extrapolation of the narrower one.
-    second = GridPhysicalModel(
-        [500.0, 600.0, 750.0], other.phase_angle_deg, other.contrast_grid, held="linear"
-    )
+    second = _table_planet([500.0, 600.0, 750.0], np.full(3, 1e-10), "own")
     combined = SumPhysicalModel((other, second))
     np.testing.assert_array_equal(combined.knots.nm, [500.0, 600.0, 610.0, 660.0])
     # A smooth part between knots needs the points of a cubic.
-    smooth = SumPhysicalModel((other, LambertianPhysicalModel(jnp.array([0.3]))))
+    smooth = SumPhysicalModel((second, LambertianPhysicalModel(jnp.array([0.3]))))
     assert (combined.spectral_degree, smooth.spectral_degree) == (1, 3)
     with pytest.raises(ValueError, match="leaves the table"):
         _scene(FlatStar(1.0), (combined,)).resolution(
@@ -922,13 +917,9 @@ def test_a_composite_derives_its_knots_from_its_components():
     single = grid.astype(np.float32).astype(np.float64)
     bands = Quadrature.build([Band(500.1, 600.1)])
     phases = other.phase_angle_deg
-    for knots in ((grid[:3], single), (single[:3], grid), (single, grid[:3])):
-        total = SumPhysicalModel(
-            tuple(
-                GridPhysicalModel(k, phases, np.ones((1, k.size, 3)), held="linear")
-                for k in knots
-            )
-        )
+    for a, b in ((grid[:3], single), (single[:3], grid), (single, grid[:3])):
+        table = GridPhysicalModel(a, phases, np.ones((1, a.size, 3)), held="linear")
+        total = SumPhysicalModel((table, _table_planet(b, np.ones(b.size), "own")))
         assert len(total.knots) == 3
         scene = _scene(FlatStar(1.0), (total,))
         planets = eqx.filter_jit(scene.sources)(
@@ -936,9 +927,11 @@ def test_a_composite_derives_its_knots_from_its_components():
         ).planets
         area = planets[0, :, 0, 0] @ bands.weights_nm[0]
         assert jnp.abs(area - 200.0) <= roundoff(200.0, n_ops=64)
-    touching = tuple(
-        GridPhysicalModel(k, phases, np.ones((1, 2, 3)), held="linear")
-        for k in ([500.0, 600.00001], [600.0, 700.0])
+    touching = (
+        GridPhysicalModel(
+            [500.0, 600.00001], phases, np.ones((1, 2, 3)), held="linear"
+        ),
+        _table_planet([600.0, 700.0], np.ones(2), "own"),
     )
     with pytest.raises(ValueError, match="overlapping"):
         _ = SumPhysicalModel(touching).knots
@@ -965,8 +958,8 @@ def test_an_empty_slot_reads_inside_a_narrow_phase_table(rule, summed):
             knots, axis, np.repeat(table, capacity, axis=0), held="linear"
         )
         if summed:
-            gray = LambertianPhysicalModel(jnp.full(capacity, 0.3))
-            model = SumPhysicalModel((model, gray))
+            warm = BlackbodyPhysicalModel(jnp.full(capacity, 900.0))
+            model = SumPhysicalModel((model, warm))
         valid = np.arange(capacity) < count
         return Scene.from_classical(
             FlatStar(1.0),

@@ -1,32 +1,9 @@
-"""Pre-computed reflectivity physical model.
-
-Holds a fixed ``(K, n_nu)`` plane-parallel-reflectivity array that was
-produced by running some other :class:`AbstractPhysicalModel`'s heavy
-radiative transfer once. ``contrast`` becomes a linear interpolation +
-Lambert phase + ``(Rp/d)^2`` lookup, which takes less than a millisecond.
-
-A source model with ``directions`` has no reflectivity that serves all phases.
-Its solve (a :class:`~skyscapes.physical_model.Response`) is stored instead,
-and each call reads it at the phase angles asked for.
-
-Use cases:
-  - Coronagraphoto simulations where the physics is fixed across
-    many evaluations (orbits, wavelengths, time samples).
-  - ETC studies where you want fast forward-modeling against a
-    canonical Earth-like atmosphere.
-
-Not for HMC retrievals where parameters vary -- the underlying
-expensive model is the right tool there.
-
-The cache file format is a NumPy ``.npz`` containing ``reflectivity``
-(or the arrays of a ``Response``), ``nu_grid``, and an integer
-``cache_format_version`` array checked on load.
-"""
+"""Planets whose atmosphere was solved beforehand."""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -35,252 +12,144 @@ from hwoutils.leaves import HostGrid, as_float_leaf
 from jaxtyping import Array
 from optixstuff.spectral import Knots
 
-from .._repr import indent
 from .._tables import covered_wavelength, wavenumber_knots
-from ._layers import Response
+from ._layers import AbstractResponse, EvenResponse, Response, read_response
 from .base import AbstractPhysicalModel
-from .lambertian import project_reflected
 
-# Bump when the cache file layout changes in a way that invalidates
-# previously-saved caches.
-CACHE_FORMAT_VERSION = 3
-_RESPONSE_ARRAYS = ("matrices", "depth", "keep", "share", "moments")
+if TYPE_CHECKING:
+    from .atmosphere import LayeredPhysicalModel
 
-
-def _as_reflected(value):
-    """Keep a solve with directions; make anything else a float leaf."""
-    return value if isinstance(value, Response) else as_float_leaf(value)
+# Raise it when the arrays of a file change their meaning.
+CACHE_FORMAT_VERSION = 4
+_KINDS = {kind.__name__: kind for kind in (Response, EvenResponse)}
 
 
 class PrecomputedPhysicalModel(AbstractPhysicalModel):
-    """Physical model whose reflectivity spectrum has been pre-computed.
+    """Planets of one kind, with the solve of their atmosphere kept.
+
+    Use it when the air stays as it is and everything else changes: the orbit, the
+    times, the radius, the coronagraph, or many planets of one kind. A
+    ``LayeredPhysicalModel`` solves its layers at every read, and this one never.
+
+    The solve holds for every phase angle, distance and radius, but for one gravity and
+    for one mix of its columns.
 
     Attributes:
-        reflectivity: Per-planet plane-parallel reflectivity ``R(nu)``
-            on the wavenumber grid, shape ``(K, n_nu)``. Already
-            includes all the physics of the original physical model
-            (absorption, Rayleigh, clouds, surface). For a source model
-            with ``directions``, its ``Response`` with a leading ``K`` axis.
-        nu_grid: Wavenumber grid [cm^-1], ascending, shape ``(n_nu,)``: static
-            float64 host data, the exact values the source model was built on. A
-            table in ascending wavelength is turned round first, grid and spectrum.
-        n_nu: Length of ``nu_grid`` (static for JIT).
+        response: The solve: one of all directions, or of two streams.
+        nu_grid: Its wavenumber grid [cm^-1], ascending. Static.
+        cover: Part of the face under each column of the solve, ``(columns,)``.
     """
 
-    reflectivity: Array | Response = eqx.field(converter=_as_reflected)
+    response: AbstractResponse
     nu_grid: HostGrid = eqx.field(static=True, converter=HostGrid)
-    n_nu: int = eqx.field(static=True)
+    cover: Array = eqx.field(converter=as_float_leaf)
 
-    # The spectrum is points on the grid, a straight line in wavenumber between
-    # two of them.
-    held: ClassVar[str] = "linear"
+    # The spectrum is points on the grid, a straight line in wavenumber between two.
     _knot_method: ClassVar[str] = "linear-in-wavenumber"
+    _without_planet_axis: ClassVar[bool] = True
 
     def __check_init__(self):
         """Refuse a grid that falls, on which a search finds the wrong cell."""
         if np.any(np.diff(self.nu_grid.values) < 0):
             raise ValueError(
                 "nu_grid is in ascending wavenumber; turn the grid and the "
-                "wavelength axis of the reflectivity round together"
+                "wavelengths of the response round together"
             )
 
     @property
-    def directions(self) -> int | str:
-        """How the source atmosphere was lit: a number, or ``"column"``."""
-        if isinstance(self.reflectivity, Response):
-            return self.reflectivity.matrices.shape[-1]
-        return "column"
+    def lights(self) -> tuple[str, ...]:
+        """The lights that were solved."""
+        return self.response.lights
 
     @property
     def knots(self) -> Knots:
-        """Knots [nm]: the native wavenumber grid converted in float64, sorted."""
+        """Wavelengths of the grid [nm], ascending."""
         return wavenumber_knots(self.nu_grid)
 
     @classmethod
     def from_physical_model(
-        cls, model: AbstractPhysicalModel
+        cls, model: LayeredPhysicalModel
     ) -> PrecomputedPhysicalModel:
-        """Pre-compute the reflectivity from an existing physical model.
-
-        Calls the model's public ``reflectivity()``, or ``reflection()`` for a
-        model with ``directions``, once and packages the result. Requires the
-        model to expose ``reflectivity()``, ``nu_grid``, and ``n_nu`` --
-        presently :class:`ExoJaxPhysicalModel` is the supported source.
+        """Solve a model once and keep what it sends out.
 
         Args:
-            model: Source model exposing ``reflectivity()``, ``nu_grid`` and ``n_nu``.
+            model: The planet. Its atmosphere states its gravity, because there is no
+                planet here to take it from, and its cover does not change with time.
 
         Returns:
-            Pre-computed model holding the source model's reflectivity.
+            The planet, ready to be read.
+
+        Raises:
+            ValueError: If the cover changes with time.
         """
-        try:
-            if getattr(model, "directions", "column") == "column":
-                reflectivity = model.reflectivity()
-            else:
-                reflectivity = model.reflection()
-        except AttributeError as e:  # pragma: no cover
-            raise TypeError(
-                f"{type(model).__name__} does not expose "
-                "reflectivity(); PrecomputedPhysicalModel only "
-                "supports physical models that compute a per-planet R(nu) "
-                "spectrum (currently ExoJaxPhysicalModel)."
-            ) from e
-        return cls(
-            reflectivity=reflectivity,
-            nu_grid=model.nu_grid,
-            n_nu=model.n_nu,
-        )
+        cover = model.atmosphere.cover
+        if cover is not None and not cover.steady:
+            raise ValueError(
+                f"a kept solve has one mix of its columns, and {type(cover).__name__} "
+                "changes with time"
+            )
+        shares = model.atmosphere.shares(jnp.zeros(1))[:, 0]
+        return cls(model.respond(), model.opacities.nu_grid, shares)
 
     @classmethod
     def load(cls, path: str | Path) -> PrecomputedPhysicalModel:
-        """Load a previously-saved cache file.
+        """Read a file that :meth:`save` wrote.
 
         Args:
-            path: Path to a ``.npz`` file produced by :meth:`save`.
+            path: Path of the ``.npz`` file.
 
         Returns:
-            A ``PrecomputedPhysicalModel`` ready to evaluate.
+            The planet.
 
         Raises:
-            ValueError: if the file's ``cache_format_version`` differs
-                from the current code's version (would silently
-                produce wrong spectra otherwise).
+            ValueError: If another version of the format wrote the file.
         """
-        path = Path(path)
-        with np.load(path) as data:
+        with np.load(Path(path)) as data:
             version = int(data["cache_format_version"])
             if version != CACHE_FORMAT_VERSION:
                 raise ValueError(
-                    f"Cache file {path} has format version {version}; "
-                    f"current code version is {CACHE_FORMAT_VERSION}. "
-                    f"Delete the file to rebuild."
+                    f"{path} has the format version {version}, and this is "
+                    f"{CACHE_FORMAT_VERSION}. Delete the file to build it again."
                 )
-            if "reflectivity" in data:
-                reflectivity = jnp.asarray(data["reflectivity"])
-            else:
-                reflectivity = Response(
-                    *(jnp.asarray(data[name]) for name in _RESPONSE_ARRAYS),
-                    cover=jnp.asarray(data["cover"]) if "cover" in data else None,
-                )
-            nu_grid = np.asarray(data["nu_grid"], dtype=np.float64)
-        return cls(
-            reflectivity=reflectivity,
-            nu_grid=nu_grid,
-            n_nu=int(nu_grid.shape[0]),
-        )
+            kind = _KINDS[str(data["kind"])]
+            names = kind.__dataclass_fields__
+            arrays = {n: jnp.asarray(data[n]) if n in data else None for n in names}
+            return cls(kind(**arrays), data["nu_grid"], data["cover"])
 
     def save(self, path: str | Path) -> None:
-        """Save the cached reflectivity to a ``.npz`` file.
-
-        Idempotent and safe to call from JAX-traced contexts (the
-        save itself is plain NumPy -- callers should not call this
-        inside a JIT region, but the data is just regular arrays).
+        """Write the planet to a file.
 
         Args:
-            path: Destination ``.npz`` file; missing parent directories are created.
+            path: Path of the ``.npz`` file; missing folders are made.
         """
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        if self.directions == "column":
-            arrays = {"reflectivity": np.asarray(self.reflectivity)}
-        else:
-            arrays = {
-                name: np.asarray(getattr(self.reflectivity, name))
-                for name in _RESPONSE_ARRAYS
-            }
-            if self.reflectivity.cover is not None:
-                arrays["cover"] = np.asarray(self.reflectivity.cover)
+        kind = type(self.response)
+        arrays = {n: getattr(self.response, n) for n in kind.__dataclass_fields__}
         np.savez(
             path,
-            cache_format_version=np.asarray(CACHE_FORMAT_VERSION),
+            cache_format_version=CACHE_FORMAT_VERSION,
+            kind=kind.__name__,
             nu_grid=self.nu_grid.values,
-            **arrays,
+            cover=np.asarray(self.cover),
+            **{n: np.asarray(x) for n, x in arrays.items() if x is not None},
         )
 
-    def contrast(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-    ) -> Array:
-        """Per-planet, per-time geometric-albedo contrast at one wavelength.
-
-        The single-wavelength case of :meth:`contrast_cube`; shape ``(K, T)``.
-
-        Args:
-            phase_angle_rad: Star-planet-observer phase angle [rad], shape ``(K, T)``.
-            star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
-            wavelength_nm: Scalar wavelength [nm].
-            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``.
-
-        Returns:
-            Contrast (planet-to-star flux ratio), shape ``(K, T)``.
-        """
-        if np.size(wavelength_nm) != 1:
-            raise TypeError("contrast expects a single wavelength")
-        return self.contrast_cube(
-            phase_angle_rad,
-            star_planet_distance_AU,
-            wavelength_nm,
-            Rp_Rearth,
-        )[0]
-
-    def contrast_cube(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelengths_nm: Array,
-        Rp_Rearth: Array,
-    ) -> Array:
-        """Per-planet, per-time geometric-albedo contrast across wavelengths.
-
-        Returns shape ``(W, K, T)`` via :func:`project_reflected`: linear
-        interpolation, then the Lambertian-sphere conversion to geometric
-        albedo (Seager 2010, eq 3.36), Lambert phase and ``(Rp/d)^2``. A wavelength
-        beside the grid is refused.
-
-        Args:
-            phase_angle_rad: Star-planet-observer phase angle [rad], shape ``(K, T)``.
-            star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
-            wavelengths_nm: Wavelengths [nm], shape ``(W,)``.
-            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``.
-
-        Returns:
-            Contrast (planet-to-star flux ratio), shape ``(W, K, T)``.
-        """
-        wavelengths_nm = covered_wavelength(
-            wavelengths_nm, self.nu_grid, type(self).__name__
-        )
-        return project_reflected(
-            self.reflectivity,
-            self.nu_grid.values,
-            phase_angle_rad=phase_angle_rad,
-            star_planet_distance_AU=star_planet_distance_AU,
-            wavelength_nm=wavelengths_nm,
-            radius_Rearth=Rp_Rearth,
-        )
+    def _read(self, wavelength_nm, geometry, lights):
+        """Read the kept solve at the phases and wavelengths."""
+        wave = covered_wavelength(wavelength_nm, self.nu_grid, type(self).__name__)
+        cover = self.cover[:, None] * jnp.ones(geometry.time_d.shape)
+        return read_response(self.response, self.nu_grid, wave, geometry, lights, cover)
 
     def __repr__(self) -> str:
-        """Compact summary of the cached spectrum.
+        """Range and lights of the kept solve.
 
         Returns:
-            Multi-line summary string.
+            One-line summary string.
         """
-        wl_min = float(self.knots.nm[0])
-        wl_max = float(self.knots.nm[-1])
-        if self.directions == "column":
-            K = int(self.reflectivity.shape[0])
-            peak_mean = float(jnp.mean(self.reflectivity.max(axis=-1)))
-            detail = f", mean peak R = {peak_mean:.3f}"
-            cost = "(no RT cost; reflectivity sampled at call time)"
-        else:
-            K = int(self.reflectivity.matrices.shape[0])
-            detail = f", directions = {self.directions}"
-            cost = "(solved once; the disk is integrated at call time)"
-        lines = [
-            f"PrecomputedPhysicalModel(K={K}, n_nu={self.n_nu})",
-            f"  Wavelength: {wl_min:.0f}-{wl_max:.0f} nm{detail}",
-            indent(cost, prefix="  "),
-        ]
-        return "\n".join(lines)
+        nm = self.knots.nm
+        return (
+            f"PrecomputedPhysicalModel({nm[0]:.0f} to {nm[-1]:.0f} nm, "
+            f"{len(self.nu_grid)} points, {self.cover.size} columns, "
+            f"lights={' and '.join(sorted(self.lights))})"
+        )

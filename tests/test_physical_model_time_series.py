@@ -13,11 +13,10 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from skyscapes import physical_model
+from skyscapes.geometry import Geometry
 from skyscapes.scene import FlatStar, Planet, Scene
 
-from .test_physical_model_emission import _model as emission_model
-from .test_physical_model_emission import engines  # noqa: F401
-from .test_physical_model_exojax import make_physical_model
+from .test_layered_model import layered
 from .test_physical_model_grid import _flat_grid
 from .test_scene_system import _system
 
@@ -35,12 +34,14 @@ def _model(dtype=None):
 def _evaluate(model, time_d, wavelength_nm=500.0):
     times = jnp.atleast_1d(time_d)
     shape = (model.contrast_grid.shape[0], times.size)
-    return model.contrast_at_time(
-        phase_angle_rad=jnp.full(shape, jnp.pi / 3),
-        star_planet_distance_AU=jnp.ones(shape),
-        wavelength_nm=jnp.asarray(wavelength_nm),
-        Rp_Rearth=jnp.ones(shape[0]),
-        time_d=times,
+    return model.contrast(
+        jnp.asarray(wavelength_nm),
+        Geometry.at_phase(
+            jnp.full(shape, jnp.pi / 3),
+            jnp.ones(shape),
+            jnp.ones(shape[0]),
+            time_d=times,
+        ),
     )
 
 
@@ -131,33 +132,27 @@ def test_single_wavelength_is_supported_only_at_its_tabulated_wavelength(
     assert jnp.isnan(_evaluate(model, jnp.array(times_d), 551.0)).all()
 
 
-def test_contrast_without_time_raises_clear_error():
-    """The legacy call cannot silently replace time with phase."""
-    with pytest.raises(ValueError, match=r"contrast_at_time.*time_d"):
-        _model().contrast(jnp.zeros((2, 1)), jnp.ones((2, 1)), 550.0, jnp.ones(2))
-
-
 @pytest.mark.parametrize(
     "kind",
     [
         "lambertian",
         "grid",
-        "precomputed",
-        "exojax",
         "time_series",
         "blackbody",
-        "emission",
         "sum",
+        pytest.param("layered", marks=pytest.mark.medium(reason="solves layers")),
+        "precomputed",
     ],
 )
-def test_default_time_hook_preserves_existing_model_behavior(kind, request):
-    """Fails if the flux hook rescales contrast or loses the planet/time axes.
+def test_every_model_reads_one_light_by_every_route(kind):
+    """Flux, contrast and the two lights agree, and a scene gives the same numbers.
 
-    Thermal flux allows three roundings for stellar division, component
-    addition and stellar multiplication. Reflection is bitwise identical.
-    The scene and direct reads must preserve every bit for all models
-    when given the same orbit, including thermal flux without division.
+    Fails if a light is lost or counted twice, or if the axes of the planets, times or
+    wavelengths are exchanged. Eight roundings cover the division by the star and the
+    sum of the lights. A scene has every bit of a direct read on the same orbit, apart
+    from its own compilation.
     """
+    count = 2
     if kind == "lambertian":
         model = physical_model.LambertianPhysicalModel(Ag=jnp.array([0.3, 0.5]))
     elif kind == "grid":
@@ -165,74 +160,61 @@ def test_default_time_hook_preserves_existing_model_behavior(kind, request):
         model = physical_model.GridPhysicalModel(
             wave, phase, jnp.stack([grid, grid]), held="linear"
         )
-    elif kind in ("precomputed", "exojax"):
-        model = make_physical_model(K=2, n_nu=10, n_layers=2)
-        if kind == "precomputed":
-            model = physical_model.PrecomputedPhysicalModel.from_physical_model(model)
     elif kind == "time_series":
         model = _model()
-    elif kind == "emission":
-        model = emission_model(request.getfixturevalue("engines"), (288.0,))
+    elif kind == "layered":
+        model, count = layered(), 1
+    elif kind == "precomputed":
+        model = physical_model.PrecomputedPhysicalModel.from_physical_model(layered())
     else:
-        model = physical_model.BlackbodyPhysicalModel(
-            teff_K=jnp.array([1560.0, 1700.0])
-        )
+        model = physical_model.BlackbodyPhysicalModel(jnp.array([1560.0, 1700.0]))
         if kind == "sum":
-            model = physical_model.SumPhysicalModel(
-                (
-                    physical_model.LambertianPhysicalModel(jnp.array([0.3, 0.5])),
-                    model,
-                )
-            )
-    count = 1 if kind == "emission" else 2
-    args = (
-        jnp.array([[0.0, jnp.pi / 2], [0.3, 0.7]])[:count],
-        jnp.ones((count, 2)),
-        jnp.asarray(10000.0 if kind == "emission" else 550.0),
-        jnp.array([1.0, 2.0])[:count],
-    )
-    times = jnp.array([0.0, 1.0])
-    star = FlatStar(3.0)
-    contrast = model.contrast_at_time(*args, time_d=times, star=star, dist_pc=10.0)
-    flux = model.photon_flux_density(
-        args[2],
-        phase_angle_rad=args[0],
-        star_planet_distance_AU=args[1],
-        Rp_Rearth=args[3],
-        time_d=times,
-        star=star,
-        dist_pc=10.0,
-    )
-    expected = contrast * star.photon_flux_density(args[2], times, dist_pc=10.0)
-    assert isinstance(model, physical_model.AbstractPhysicalModel)
-    assert flux.shape == (count, 2)
-    if kind in ("blackbody", "emission", "sum"):
-        np.testing.assert_allclose(flux, expected, rtol=float(ulps(3, 1.0)), atol=0)
-    else:
-        np.testing.assert_array_equal(flux, expected)
-    if kind in ("lambertian", "grid", "precomputed", "exojax"):
-        np.testing.assert_array_equal(contrast, model.contrast(*args))
-
+            gray = physical_model.LambertianPhysicalModel(jnp.array([0.3, 0.5]))
+            model = physical_model.SumPhysicalModel((gray, model))
+    times, star = jnp.array([0.0, 1.0]), FlatStar(3.0)
+    radius = jnp.array([1.0, 2.0])[:count]
     scene = _system(
         star,
-        (Planet(args[3], model),),
+        (Planet(radius, model),),
         a_AU=jnp.arange(1, count + 1, dtype=times.dtype),
-        # The mass that has Earth's gravity at each radius, as the atmospheres state.
-        planet_mass_Msun=args[3] ** 2 * (Mearth2kg / Msun2kg),
+        # The mass that has Earth's gravity at each radius, as the atmosphere states.
+        planet_mass_Msun=radius**2 * (Mearth2kg / Msun2kg),
     )
     eph = scene.ephemeris(times)
-    indices = eph.scene_planet_indices
-    direct = model.photon_flux_density(
-        args[2],
-        time_d=times,
-        phase_angle_rad=eph.phase_angle_rad(indices, 0),
-        star_planet_distance_AU=eph.distance_AU(indices, 0),
-        Rp_Rearth=args[3],
-        star=star,
+    planets = eph.scene_planet_indices
+    seen = Geometry.at_phase(
+        eph.phase_angle_rad(planets, 0),
+        eph.distance_AU(planets, 0),
+        radius,
         dist_pc=scene.dist_pc,
+        time_d=times,
     )
-    via_scene = scene.planet_flux_densities(args[2], times, ephemeris=eph)
-    np.testing.assert_array_equal(via_scene, direct)
+    waves = jnp.array([550.0, 590.0, 620.0])
+    bright = star.photon_flux_density(550.0, times, dist_pc=scene.dist_pc)
+    flux = model.photon_flux_density(waves, seen, star)
+    assert isinstance(model, physical_model.AbstractPhysicalModel)
+    assert flux.shape == (count, 2, 3)
+    rtol = float(ulps(8, 1.0))
+    contrast = model.contrast(waves, seen, star)
+    np.testing.assert_allclose(contrast * bright[..., None], flux, rtol=rtol, atol=0)
+    if kind == "time_series":  # a ratio with both lights in it
+        with pytest.raises(ValueError, match="cannot tell the lights apart"):
+            model.reflected_contrast(waves, seen)
+    else:
+        parts = 0.0
+        if "reflected" in model.lights:
+            parts = parts + model.reflected_contrast(waves, seen) * bright[..., None]
+        if "own" in model.lights:
+            parts = parts + model.own_flux_density(waves, seen)
+        np.testing.assert_allclose(parts, flux, rtol=rtol, atol=0)
+    loose = 1e-11 if kind == "layered" else rtol  # each route is its own compilation
+    for w in range(3):
+        one = model.photon_flux_density(waves[w], seen, star)
+        np.testing.assert_allclose(one, flux[..., w], rtol=loose, atol=0)
+    cube = scene.contrast_cube(waves, times, ephemeris=eph)
+    np.testing.assert_allclose(jnp.moveaxis(cube, 0, -1), contrast, rtol=loose, atol=0)
+    via_scene = scene.planet_flux_densities(waves[1], times, ephemeris=eph)
+    np.testing.assert_allclose(via_scene, flux[..., 1], rtol=loose, atol=0)
 
 
 @vv.case("planet-phase", "code-verification")
@@ -333,11 +315,3 @@ def test_invalid_tables_fail_at_construction(field, value, message):
     args[field] = value
     with pytest.raises(ValueError, match=message):
         physical_model.TimeSeriesPhysicalModel(**args, held="linear")
-
-
-def test_phase_only_sum_requires_context():
-    """A phase-only sum still requires the host and epoch adapter."""
-    term = physical_model.LambertianPhysicalModel(jnp.array([0.3]))
-    total = physical_model.SumPhysicalModel((term, term))
-    with pytest.raises(ValueError, match="Use contrast_at_time"):
-        total.contrast(jnp.ones((1, 1)), jnp.ones((1, 1)), 900.0, jnp.ones(1))

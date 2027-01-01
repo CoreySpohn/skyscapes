@@ -161,7 +161,7 @@ class PsgCrossSectionOpacity:
             url: PSG download URL for this molecule.
             molmass: Molar mass [g/mol].
             nu_grid: Wavenumber grid [cm^-1], shape ``(n_nu,)``. Should
-                match the rt_engine's ``nu_grid``.
+                match the model's ``nu_grid``.
             cache_dir: Directory for the cached PSG file. Defaults to
                 ``~/.cache/skyscapes/`` if None.
             xs_table_path: Optional explicit path to a PSG-format
@@ -187,7 +187,7 @@ class PsgCrossSectionOpacity:
         nu_data = nu_data[sort_idx]
         sigma_2d = sigma_2d[sort_idx, :]
 
-        # Pre-interpolate each temperature column to the rt_engine's
+        # Pre-interpolate each temperature column to the model's
         # wavenumber grid. Out-of-range wavenumbers get 0 (no
         # absorption outside the file's coverage).
         nu_grid_np = np.asarray(nu_grid)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -11,6 +13,7 @@ from jaxtyping import Array
 from ..._gravity import log_gravity_cgs_at
 from ...geometry import Geometry
 from .clouds import AbstractClouds, NoCloud
+from .covers import AbstractCover
 from .gases import (
     AbstractGasProfile,
     AbstractShareProfile,
@@ -21,7 +24,41 @@ from .gases import (
 from .surface import AbstractSurface
 from .temperature import AbstractTPProfile
 
-_NEWTON_STEPS = 6  # tol: algorithm, to round-off even for air that is half steam
+# Steps toward the pressure at the ground: slow and safe ones, then fast ones to
+# round-off.
+_SAFE_STEPS, _NEWTON_STEPS = 200, 6  # tol: algorithm
+
+
+class Column(eqx.Module):
+    """A second kind of place on a planet, by what is different there.
+
+    What is None, and every gas that is not named, is as on the planet: nothing is
+    copied, so a fit holds each number once.
+
+    Attributes:
+        gases: Gases with another share of the molecules here. Not those that are given
+            by their pressure at the ground, which one planet has once.
+        tp_profile: Other temperatures.
+        clouds: Other clouds. ``NoCloud()`` is a clear sky.
+        surface: Another ground.
+    """
+
+    gases: dict[str, AbstractGasProfile] = eqx.field(default_factory=dict)
+    tp_profile: AbstractTPProfile | None = None
+    clouds: AbstractClouds | None = None
+    surface: AbstractSurface | None = None
+
+    def __check_init__(self):
+        """Refuse a bulk gas."""
+        bulk = [
+            name
+            for name, gas in self.gases.items()
+            if not isinstance(gas, AbstractShareProfile)
+        ]
+        if bulk:
+            raise ValueError(
+                f"{bulk} fill the air of the whole planet and cannot change in a column"
+            )
 
 
 class Atmosphere(eqx.Module):
@@ -46,6 +83,9 @@ class Atmosphere(eqx.Module):
         surface: The ground. None for a planet without one: the last edge of the layers
             is then a black body of the temperature there.
         clouds: The clouds.
+        columns: Further kinds of place, each by what differs there. The record itself
+            is the first kind.
+        cover: Part of the face under each column, beside ``columns`` only.
         log_ground_pressure_bar: Log10 of the pressure at the ground [bar], beside
             remainder gases only.
         log_gravity_cgs: Log10 of the gravity [cm/s^2], or None to take it from the
@@ -57,6 +97,8 @@ class Atmosphere(eqx.Module):
     tp_profile: AbstractTPProfile
     surface: AbstractSurface | None = None
     clouds: AbstractClouds = NoCloud()
+    columns: tuple[Column, ...] = eqx.field(default=(), converter=tuple)
+    cover: AbstractCover | None = None
     log_ground_pressure_bar: Array | None = eqx.field(
         default=None, converter=optional(as_float_leaf)
     )
@@ -85,6 +127,50 @@ class Atmosphere(eqx.Module):
                 "the pressure at the ground follows from the partial pressures of the "
                 "gases; beside RemainderProfile give log_ground_pressure_bar"
             )
+        given = 0 if self.cover is None else self.cover.columns
+        if given != len(self.columns):
+            raise ValueError(
+                f"the cover gives the parts of {given} columns after the first, and "
+                f"there are {len(self.columns)}"
+            )
+        for column in self.columns:
+            unknown = sorted(set(column.gases) - set(self.gases))
+            if unknown:
+                raise ValueError(f"a column has {unknown}, which the planet lacks")
+            if column.surface is not None and self.surface is None:
+                raise ValueError("a column has a ground, and the planet has none")
+
+    def places(self) -> tuple[tuple[Atmosphere, bool], ...]:
+        """Every kind of place, and whether its gases and temperatures are the planet's.
+
+        Returns:
+            Records without columns, the planet's own first.
+        """
+        own = replace(self, columns=(), cover=None)
+        places = [(own, True)]
+        for column in self.columns:
+            changes = {
+                name: getattr(column, name)
+                for name in ("tp_profile", "clouds", "surface")
+                if getattr(column, name) is not None
+            }
+            gases = self.gases | column.gases
+            same = not column.gases and column.tp_profile is None
+            places.append((replace(own, gases=gases, **changes), same))
+        return tuple(places)
+
+    def shares(self, time_d: Array) -> Array:
+        """Part of the face under every kind of place.
+
+        Args:
+            time_d: Times in days from the scene epoch, shape ``(T,)``.
+
+        Returns:
+            Parts that add up to one, shape ``(columns + 1, T)``.
+        """
+        if self.cover is None:
+            return jnp.ones((1, *jnp.shape(time_d)))
+        return self.cover.shares(time_d)
 
     def _of_kind(self, kind) -> dict:
         """The gases whose profile is of one kind."""
@@ -99,7 +185,14 @@ class Atmosphere(eqx.Module):
         return shares, 1.0 - sum(shares.values(), jnp.zeros_like(pressure_bar))
 
     def ground_pressure_bar(self) -> Array | None:
-        """Pressure at the ground [bar], or None without a ground."""
+        """Pressure at the ground.
+
+        Where more than one pressure carries the bulk gases, as it may with much steam
+        below a sharp step, it is the lowest. Without one it is NaN.
+
+        Returns:
+            The pressure [bar], or None for a planet without a ground.
+        """
         if self.surface is None:
             return None
         if self.log_ground_pressure_bar is not None:
@@ -115,7 +208,12 @@ class Atmosphere(eqx.Module):
             record = jax.lax.stop_gradient(self)
             return jax.grad(lambda p: excess(record, p))(pressure)
 
-        here = jax.lax.stop_gradient(bulk)
+        # From the bulk alone each step adds the gases that are at the last pressure. It
+        # climbs to the lowest root and never past it, where Newton may overshoot.
+        fixed, start = jax.lax.stop_gradient((self, bulk))
+        here = jax.lax.fori_loop(
+            0, _SAFE_STEPS, lambda _, p: start / fixed._stated(p)[1], start
+        )
         for _ in range(_NEWTON_STEPS):
             left = jax.lax.stop_gradient(excess(self, here))
             here = jax.lax.stop_gradient(here - left / slope(here))
@@ -153,7 +251,14 @@ class Atmosphere(eqx.Module):
         return shares | {name: left * part / whole for name, part in fill.items()}
 
     def gravity_cgs(self) -> Array:
-        """Gravity at the ground [cm/s^2]."""
+        """Gravity at the ground.
+
+        Returns:
+            Gravity [cm/s^2].
+
+        Raises:
+            ValueError: If it is neither stated nor taken from a planet yet.
+        """
         if self.log_gravity_cgs is None:
             raise ValueError(
                 "state log_gravity_cgs on the Atmosphere, or read the planet through a "

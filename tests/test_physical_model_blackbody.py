@@ -9,14 +9,21 @@ import pytest
 from hwoutils.constants import Mearth2kg, Msun2kg, Rearth2m, Rsun2m
 from hwoutils.testing import ulps
 
+from skyscapes.geometry import Geometry
 from skyscapes.physical_model import BlackbodyPhysicalModel, LambertianPhysicalModel
 from skyscapes.scene import BlackbodyStar, FlatStar, Planet, Scene
 
 # CODATA 2018 exact values, typed here so the expectation is independent.
 H, C, KB = 6.62607015e-34, 299792458.0, 1.380649e-23
 STAR = BlackbodyStar(teff_K=8840.0, radius_m=1.77 * Rsun2m)
-ARGS = (jnp.zeros((1, 2)), jnp.ones((1, 2)))
 T_D = jnp.array([0.0, 1.0])
+
+
+def _seen(radius=15.7, dist_pc=107.5):
+    """One planet at full phase, 1 AU from its star, at two times."""
+    return Geometry.at_phase(
+        jnp.zeros((1, 2)), 1.0, radius, dist_pc=dist_pc, time_d=T_D
+    )
 
 
 def _system(model, star=STAR, rp=15.7):
@@ -45,7 +52,7 @@ def test_star_flux_scale_divides_thermal_contrast_for_any_star(kind):
     star scale of two halves it and the planet flux (contrast times the scaled
     star flux) is unchanged, to rtol 1e-12, for every star model.
     """
-    wl, rp = jnp.asarray(10000.0), jnp.array([15.7])
+    wl = jnp.asarray(10000.0)
     model = BlackbodyPhysicalModel(teff_K=jnp.array([150.0]))
     make = (
         (lambda scale: BlackbodyStar(8840.0, 1.77 * Rsun2m, flux_scale=scale))
@@ -55,9 +62,7 @@ def test_star_flux_scale_divides_thermal_contrast_for_any_star(kind):
     contrast, flux = {}, {}
     for scale in (1.0, 2.0):
         star = make(scale)
-        contrast[scale] = model.contrast_at_time(
-            *ARGS, wl, rp, time_d=T_D, star=star, dist_pc=107.5
-        )
+        contrast[scale] = model.contrast(wl, _seen(), star)
         flux[scale] = contrast[scale] * star.photon_flux_density(wl, T_D, dist_pc=107.5)
     np.testing.assert_allclose(contrast[2.0], 0.5 * contrast[1.0], rtol=1e-12)
     np.testing.assert_allclose(flux[2.0], flux[1.0], rtol=1e-12)
@@ -77,18 +82,12 @@ def test_contrast_matches_planck_ratio(temperature, wavelength):
         star = BlackbodyStar(1000.0, 0.1 * Rsun2m)
         dist_pc = 10.0
     model = BlackbodyPhysicalModel(teff_K=jnp.array([temperature]))
-    wl, rp = jnp.asarray(wavelength), jnp.array([15.7])
-    args = (jnp.zeros((1, 2)), jnp.ones((1, 2)))
-    times = jnp.array([0.0, 1.0])
-    got = model.contrast_at_time(
-        *args, wl, rp, time_d=times, star=star, dist_pc=dist_pc
-    )
+    wl, seen = jnp.asarray(wavelength), _seen(dist_pc=dist_pc)
+    got = model.contrast(wl, seen, star)
     flat = FlatStar(
-        flux_phot_per_nm_m2=star.photon_flux_density(wl, times, dist_pc=dist_pc),
+        flux_phot_per_nm_m2=star.photon_flux_density(wl, T_D, dist_pc=dist_pc),
     )
-    generic = model.contrast_at_time(
-        *args, wl, rp, time_d=times, star=flat, dist_pc=dist_pc
-    )
+    generic = model.contrast(wl, seen, flat)
     x = H * C / (wavelength * 1e-9 * KB)
     area = (15.7 * 6.3781e6 / star.radius_m) ** 2
     expected = area * np.expm1(x / star.teff_K) / np.expm1(x / temperature)
@@ -96,26 +95,14 @@ def test_contrast_matches_planck_ratio(temperature, wavelength):
     rtol = 1e-12
     assert jnp.allclose(got, expected, rtol=rtol, atol=0.0)
     assert jnp.allclose(got, generic, rtol=rtol, atol=0.0)
-    flux = model._photon_flux_density(
-        wl,
-        phase_angle_rad=args[0],
-        star_planet_distance_AU=args[1],
-        Rp_Rearth=rp,
-        time_d=times,
-        star=star,
-        dist_pc=dist_pc,
-    )
+    flux = model.photon_flux_density(wl, seen)
     # Planck photon radiance per nm, diluted by the apparent disk solid angle.
     radiance = 2 * C / (wavelength * 1e-9) ** 4 * 1e-9 / np.expm1(x / temperature)
     expected_flux = (
         radiance * np.pi * (15.7 * 6.3781e6 / (dist_pc * 3.085677581491367e16)) ** 2
     )
+    assert flux.shape == (1, 2)
     np.testing.assert_allclose(flux, expected_flux, rtol=rtol, atol=0)
-    direct = model._photon_flux_density(wl, rp, dist_pc=dist_pc)
-    np.testing.assert_allclose(direct, expected_flux, rtol=rtol, atol=0)
-    np.testing.assert_allclose(
-        flux, jnp.broadcast_to(direct[:, None], (1, 2)), rtol=rtol, atol=0
-    )
     assert Rearth2m == pytest.approx(6.3781e6, rel=1e-4)
     assert Rsun2m == pytest.approx(6.957e8, rel=1e-4)
 
@@ -123,10 +110,7 @@ def test_contrast_matches_planck_ratio(temperature, wavelength):
 def test_star_twin_has_unit_contrast():
     """A planet with the star's radius and temperature is as bright as the star."""
     model = BlackbodyPhysicalModel(teff_K=jnp.array([STAR.teff_K]))
-    rp = jnp.array([STAR.radius_m / Rearth2m])
-    got = model.contrast_at_time(
-        *ARGS, jnp.asarray(1000.0), rp, time_d=T_D, star=STAR, dist_pc=107.5
-    )
+    got = model.contrast(1000.0, _seen(STAR.radius_m / Rearth2m), STAR)
     assert jnp.allclose(got, 1.0, rtol=1e-5, atol=0.0)
 
 
@@ -134,23 +118,18 @@ def test_contrast_follows_the_star_model():
     """Against a flat star the contrast is the planet flux over the flat flux."""
     model = BlackbodyPhysicalModel(teff_K=jnp.array([1560.0]))
     flat = FlatStar(flux_phot_per_nm_m2=3.0)
-    rp = jnp.array([15.7])
-    got = model.contrast_at_time(
-        *ARGS, jnp.asarray(4400.0), rp, time_d=T_D, star=flat, dist_pc=107.5
-    )
-    flux = model._photon_flux_density(jnp.asarray(4400.0), rp, dist_pc=107.5)
-    assert jnp.allclose(got, flux[:, None] / 3.0, rtol=1e-6, atol=0.0)
+    got = model.contrast(4400.0, _seen(), flat)
+    flux = model.own_flux_density(4400.0, _seen())
+    assert jnp.allclose(got, flux / 3.0, rtol=1e-6, atol=0.0)
 
 
 def test_contrast_without_star_raises():
-    """The phase-only hook and a missing star both refuse."""
+    """Own light has no contrast without a star, and no reflected light at all."""
     model = BlackbodyPhysicalModel(teff_K=jnp.array([1560.0]))
     with pytest.raises(ValueError, match="star"):
-        model.contrast(*ARGS, jnp.asarray(4400.0), jnp.array([15.7]))
-    with pytest.raises(ValueError, match="host star"):
-        model.contrast_at_time(
-            *ARGS, jnp.asarray(4400.0), jnp.array([15.7]), time_d=T_D
-        )
+        model.contrast(4400.0, _seen())
+    with pytest.raises(ValueError, match="no reflected light, only own"):
+        model.reflected_contrast(4400.0, _seen())
 
 
 def test_system_contrast_cube_stacks_wavelengths():
@@ -259,28 +238,23 @@ def test_temperature_derivatives_match_planck_law(temperature, wavelength, quant
     )
 
     wl = jnp.asarray(wavelength, jnp.float64)
-    args = (jnp.zeros((1, 2), jnp.float64), jnp.ones((1, 2), jnp.float64))
-    time_d = jnp.array([0.0, 1.0], jnp.float64)
-    rp = jnp.array([15.7], jnp.float64)
+    seen = _seen()
 
     def observable(teff):
         model = BlackbodyPhysicalModel(
             teff_K=jnp.array([temperature]) if quantity == "log_contrast_star" else teff
         )
         if quantity == "planet_flux":
-            return model._photon_flux_density(wl, rp, dist_pc=107.5)[0]
+            return model.own_flux_density(wl, seen)[0, 0]
         if quantity == "star_flux":
             star = BlackbodyStar(teff[0], STAR.radius_m)
-            return star.photon_flux_density(wl, time_d, dist_pc=107.5)
+            return star.photon_flux_density(wl, T_D, dist_pc=107.5)
         star = (
             BlackbodyStar(teff[0], STAR.radius_m)
             if quantity == "log_contrast_star"
             else STAR
         )
-        out = model.contrast_at_time(
-            *args, wl, rp, time_d=time_d, star=star, dist_pc=107.5
-        )
-        return jnp.log(out)[0, 0]
+        return jnp.log(model.contrast(wl, seen, star))[0, 0]
 
     def derivatives(teff):
         grad, hvp = jax.jvp(jax.grad(observable), (teff,), (jnp.ones_like(teff),))

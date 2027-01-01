@@ -36,6 +36,21 @@ CIA_FILES = {
     "H2-He": ("H2-He_2011.cia", 20.0, 20000.0),
 }
 
+# Pairs that HITRAN has too and that are not read here.
+OTHER_PAIRS = (
+    "CO2-CH4",
+    "CO2-H2",
+    "CO2-H2O",
+    "CO2-He",
+    "CH4-CH4",
+    "CH4-He",
+    "H2-CH4",
+    "N2-CH4",
+    "N2-H2",
+    "N2-He",
+    "O2-CO2",
+)
+
 
 def prepare_pairs(
     pairs: tuple[str, ...], directory: str | Path | None

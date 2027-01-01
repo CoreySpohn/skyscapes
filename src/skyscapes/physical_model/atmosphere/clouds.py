@@ -97,7 +97,9 @@ class NoCloud(AbstractClouds):
 class GrayCloud(AbstractClouds):
     """One deck that is the same at every wavelength.
 
-    Its depth is a bell in log pressure around the deck, cut at the ground.
+    Its depth is a bell in log pressure around the deck, cut at the ground. All of it
+    stays above the ground wherever the deck is. Keep a fit from putting the deck below
+    the ground: the whole cloud is then pressed into the last of the air.
 
     Attributes:
         log_pressure_bar: Log10 of the pressure of the deck [bar].

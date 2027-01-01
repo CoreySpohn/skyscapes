@@ -26,9 +26,10 @@ import interpax
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.conversions import wavenumber_cm_to_nm
+from hwoutils.conversions import nm_to_wavenumber_cm, wavenumber_cm_to_nm
 from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import HostGrid, require_range
+from hwoutils.numerics import round_up, split_host
 from hwoutils.precision import like
 from hwoutils.provenance import stamp_tree
 from optixstuff.spectral import (
@@ -288,6 +289,61 @@ def wavenumber_knots(nu_grid: HostGrid) -> Knots:
         The grid wavelengths [nm] as ``Knots``.
     """
     return Knots(np.sort(np.asarray(wavenumber_cm_to_nm(nu_grid.values))))
+
+
+def _wavenumber_cell(nu_grid, wavelength_nm, dtype):
+    """Return right cell indices, widths and offsets at the working precision."""
+    n = len(nu_grid)
+    host_knots = not isinstance(nu_grid, jax.Array)
+    host_query = not isinstance(wavelength_nm, jax.Array)
+    if host_knots and host_query:
+        knots = np.asarray(nu_grid, dtype=np.float64)
+        wave = np.asarray(wavelength_nm, dtype=np.float64).reshape(-1)
+        with np.errstate(divide="ignore"):
+            target = nm_to_wavenumber_cm(wave)
+        right = np.clip(np.searchsorted(knots, target, side="right"), 1, n - 1)
+        return (
+            jnp.asarray(right, dtype=jnp.int32),
+            jnp.asarray(knots[right] - knots[right - 1], dtype=dtype),
+            jnp.asarray(target - knots[right - 1], dtype=dtype),
+        )
+
+    wave = jnp.asarray(wavelength_nm, dtype=dtype).reshape(-1)
+    target = nm_to_wavenumber_cm(wave)
+    if host_knots and np.dtype(dtype).itemsize < np.dtype(np.float64).itemsize:
+        knots = np.asarray(nu_grid, dtype=np.float64)
+        wave_knots = wavenumber_cm_to_nm(knots)
+        high, low = split_host(wave_knots, dtype)
+        # Floor each threshold so a working-width wavelength compares to the
+        # exact host knot even when multiple knots round to the same value.
+        floor = -round_up(-wave_knots, dtype)
+        right = n - jnp.searchsorted(jnp.asarray(floor[::-1]), wave, side="left")
+        right = jnp.clip(jnp.where(wave < 0, 1, right), 1, n - 1)
+        left = right - 1
+        # nu(w) - nu(w0) = nu(w0) * (w0 - w) / w. Split the host
+        # wavelength knot so the small difference survives the transfer.
+        delta_nm = (jnp.asarray(high)[left] - wave) + jnp.asarray(low, dtype=dtype)[
+            left
+        ]
+        offset = jnp.asarray(knots, dtype=dtype)[left] * (delta_nm / wave)
+        return right, jnp.asarray(np.diff(knots), dtype=dtype)[left], offset
+
+    knots = jnp.asarray(nu_grid, dtype=dtype)
+    right = jnp.clip(jnp.searchsorted(knots, target, side="right"), 1, n - 1)
+    return right, knots[right] - knots[right - 1], target - knots[right - 1]
+
+
+def read_wavenumbers(spectrum, nu_grid, wavelength_nm, dtype):
+    """Read a spectrum ``(..., n_nu)`` at wavelengths, linear in wavenumber."""
+    spectrum = jnp.asarray(spectrum, dtype=dtype)
+    if len(nu_grid) == 1:
+        shape = (*spectrum.shape[:-1], np.size(wavelength_nm))
+        return jnp.broadcast_to(spectrum, shape)
+    right, width, offset = _wavenumber_cell(nu_grid, wavelength_nm, dtype)
+    y0, y1 = spectrum[..., right - 1], spectrum[..., right]
+    degenerate = width == 0
+    fraction = offset / jnp.where(degenerate, jnp.ones_like(width), width)
+    return jnp.where(degenerate, y1, y0 + fraction * (y1 - y0))
 
 
 def is_table(source) -> TypeGuard[SpectralTable]:

@@ -16,7 +16,11 @@ import pytest
 from hwoutils.precision import PrecisionError
 
 from skyscapes.physical_model import _layers, lambert_phase, respond
-from skyscapes.physical_model._layers import _tanh_over_root, respond_spectrum
+from skyscapes.physical_model._layers import (
+    _tanh_over_root,
+    respond_evenly,
+    respond_spectrum,
+)
 
 pytestmark = pytest.mark.float64_only(reason="the solve with directions is float64")
 
@@ -577,3 +581,90 @@ def test_columns_mix_by_their_part_of_the_face():
     )
     np.testing.assert_allclose(slow.matrices, fast.matrices, rtol=1e-12)
     np.testing.assert_allclose(slow.heat, fast.heat, rtol=1e-12)
+
+
+def _even_light(depth, share, g=0.0, ground=0.0, heat=None):
+    """Two streams through layers of one kind at one wavelength, one column."""
+    depth = jnp.asarray(depth, float)[None, :, None]
+    share = jnp.broadcast_to(jnp.asarray(share, float), depth.shape)[:, None]
+    moments = (jnp.asarray(g, float) ** jnp.arange(256))[None, :, None, None]
+    ground = jnp.full((1, 1), ground)
+    warm = () if heat is None else tuple(jnp.asarray(h)[None] for h in heat)
+    return respond_evenly(depth, share, moments, ground, *warm, starlight=True)
+
+
+def test_two_streams_without_loss_share_the_light():
+    """Layers of depth 1 in all, which lose nothing, send half of the light back.
+
+    The net flux is the same at every height and both fluxes fall by it over a unit of
+    depth, so the share is ``t / (1 + t)``, with the slope ``1 / (1 + t)^2``. Fails if
+    the limit without loss divides by zero.
+    """
+
+    def back(t):
+        return _even_light(jnp.full(4, t / 4), 1.0).reflectivity[0, 0]
+
+    value, slope = jax.value_and_grad(back)(1.0)
+    np.testing.assert_allclose([value, slope], [0.5, 0.25], rtol=1e-12)
+
+
+@pytest.mark.parametrize(("share", "g"), [(0.3, 0.0), (0.97, 0.0), (0.999999, 0.0)])
+def test_two_streams_follow_the_closed_form(share, g):
+    """``b tanh(k d) / (k + a tanh(k d))`` for one layer over black ground.
+
+    ``a = 2 - w (1 + g)``, ``b = w (1 - g)`` and ``k^2 = a^2 - b^2``. In one layer and
+    in seven of unlike depth.
+    """
+    a, b, d = 2 - share * (1 + g), share * (1 - g), 0.8
+    k = np.sqrt(a * a - b * b)
+    want = b * np.tanh(k * d) / (k + a * np.tanh(k * d))
+    parts = np.arange(1, 8) / 28
+    for depth in ([d], d * parts):
+        got = _even_light(depth, share, g).reflectivity
+        np.testing.assert_allclose(got, want, rtol=1e-7)
+
+
+def test_two_streams_of_one_temperature_obey_kirchhoff():
+    """The heat is ``pi B (1 - R)`` for a cloud, a gas and a ground, to 0.1 percent.
+
+    The heat that is not scattered is exact and the light of the star is that of two
+    streams alone, so the two differ by what two streams miss.
+    """
+    depth, share = [0.3, 2.0, 0.7], jnp.array([0.2, 0.95, 0.5])[None, :, None]
+    glow = jnp.full((3, 1), 2.5), jnp.full((1,), 2.5)
+    planet = _even_light(depth, share, 0.6, 0.4, glow)
+    want = np.pi * 2.5 * (1 - planet.reflectivity)
+    np.testing.assert_allclose(planet.heat_flux(), want, rtol=1e-3)
+
+
+def test_a_cloud_left_out_of_the_heat_makes_a_giant_too_bright():
+    """Three layers of 1000, 1400 and 1900 K with a cloud of depth 3 in the middle one.
+
+    The cloud scatters 95 or 70 percent. Without it the planet is 83 to 222 percent too
+    bright at 1.1 and 1.6 micron, and with its absorption alone still 27 to 90 percent.
+    Reference: another solver of the same equations, written apart from this one.
+    """
+    gas, warm = np.array([0.3, 0.7, 5.0]), np.array([1000.0, 1400.0, 1900.0])
+    brighter = []
+    for micron, scatters in ((1.1, 2.85), (1.1, 2.1), (1.6, 2.85), (1.6, 2.1)):
+        glow = np.expm1(14388 / (micron * warm[1])) / np.expm1(14388 / (micron * warm))
+        flux = []
+        for cloud, lit in ((3.0, scatters), (0.0, 0.0), (3.0 - scatters, 0.0)):
+            depth = gas + np.array([0.0, cloud, 0.0])
+            share = np.array([0.0, lit, 0.0]) / depth
+            solved = respond(
+                jnp.asarray(depth)[None, :, None],
+                jnp.asarray(share)[None, None, :, None],
+                (0.6 ** jnp.arange(64))[None, :, None, None],
+                jnp.zeros((1, 1)),
+                jnp.asarray(glow)[None, :, None],
+                jnp.asarray(glow[-1:])[None],
+                directions=8,
+                starlight=False,
+            )
+            flux.append(float(solved.heat_flux()[0, 0]))
+        brighter.append(100 * (np.array(flux[1:]) / flux[0] - 1))
+    print("too bright by [percent]", np.round(brighter, 1).tolist())
+    clear, absorbing = np.transpose(brighter)
+    np.testing.assert_allclose([clear.min(), clear.max()], [83, 222], atol=1)
+    np.testing.assert_allclose([absorbing.min(), absorbing.max()], [27, 90], atol=1)

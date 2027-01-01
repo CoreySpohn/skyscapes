@@ -38,8 +38,8 @@ def test_no_module_holds_a_static_dict():
     Truth: the field annotations of every public ``eqx.Module`` class defined
     in any skyscapes submodule (walked, so nested classes such as the ExoJAX
     components count). An annotation naming ``dict`` or a mapping type fails,
-    and so does a static ``Any`` field other than the three named ExoJAX
-    engine handles. The check is exact.
+    and so does a static ``Any`` field other than the one named line
+    engine. The check is exact.
     """
     import dataclasses
     import importlib
@@ -50,9 +50,7 @@ def test_no_module_holds_a_static_dict():
     import equinox as eqx
 
     engine_handles = {
-        ("MolecularSpecies", "opa"),
-        ("ExoJaxEmissionModel", "rt_engine"),
-        ("ExoJaxPhysicalModel", "rt_engine"),
+        ("GasOpacity", "opa"),
     }
     classes = {}
     for info in pkgutil.walk_packages(skyscapes.__path__, "skyscapes."):

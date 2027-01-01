@@ -31,6 +31,7 @@ and the contrast of a planet is ``(Rp / a)^2 / pi`` times the integral of
 
 from __future__ import annotations
 
+from abc import abstractmethod
 from math import factorial
 
 import equinox as eqx
@@ -38,21 +39,30 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils import linalg
+from hwoutils.constants import Rearth2AU, pc2AU
+from hwoutils.conversions import spherical_to_geometric_albedo
 from hwoutils.precision import require_float64
 from hwoutils.quadrature import gauss_legendre_rule
 from jax.scipy.linalg import solve_triangular
 from jaxtyping import Array
 from scipy.special import lpmv
 
+from .._tables import read_wavenumbers
+from .lambertian import lambert_phase
+
 # Places on the lit and seen part of the disk: along longitude and along latitude.
 _PLACES = 8
 # Wavelengths solved at a time; bounds the memory of a solve and of its slope.
 _BATCH = 100
+# The same for two streams, whose solve is light.
+_PIECE = 2048
 # Wavelengths that are solved in one section of a spectrum, for the light of the star
 # and for the heat, and the most that a section holds.
 _SOLVED, _SOLVED_HEAT, _SECTION = 192, 384, 8192
 # Mean way through a layer, in depths, of the light that turns round below it.
 _SLANT = 4.0
+_NO_STARLIGHT = "the light of the star was not asked for in this solve"
+_NO_HEAT = "no heat was given to this solve"
 _RIDGE = 1e-10  # tol: algorithm, of the likeness of a column to itself
 
 
@@ -290,18 +300,43 @@ def _heat(depth, share, moments, ground, heat, ground_heat, n):
     return up / v
 
 
-def _heat_unscattered(depth, share, moments, ground, heat, ground_heat, n):
-    """The part of :func:`_heat` that no layer scatters, exact in every direction."""
-    mu, w = (jnp.asarray(a, depth.dtype) for a in gauss_legendre_rule(0, 1, n))
+def _thinned(depth, share, moments, n):
+    """Depths after the cut for ``n`` directions, and the share of them that absorbs."""
     keep = 1 - _cut(moments, n)[1] @ share
-    scaled = (keep * depth)[:, None]
-    emitted = ((1 - share.sum(0)) / keep * heat)[:, None] * -jnp.expm1(-scaled / mu)
+    return keep * depth, (1 - share.sum(0)) / keep
+
+
+def _unscattered(scaled, absorbs, ground, heat, ground_heat, mu, w):
+    """Heat that no layer scatters, exact toward every direction ``mu``.
+
+    Args:
+        scaled: Layer depths, (layers,).
+        absorbs: Share of each that absorbs, and so shines, (layers,).
+        ground: Albedo of the ground.
+        heat: As in :func:`_heat`.
+        ground_heat: As in :func:`_heat`.
+        mu: Cosines of the directions, (n,).
+        w: Their weights, for what the ground sends back.
+
+    Returns:
+        Radiance toward each direction, ``(n,)``.
+    """
+    mu, w = (jnp.asarray(a, scaled.dtype) for a in (mu, w))
+    scaled = scaled[:, None]
+    emitted = (absorbs * heat)[:, None] * -jnp.expm1(-scaled / mu)
     above = jnp.cumsum(scaled, 0) - scaled
     below = jnp.cumsum(scaled[::-1], 0)[::-1] - scaled
     down = jnp.sum(emitted * jnp.exp(-below / mu), 0)
     up = (1 - ground) * ground_heat + ground * 2 * jnp.sum(w * mu * down)
-    return jnp.sum(emitted * jnp.exp(-above / mu), 0) + up * jnp.exp(
-        -jnp.sum(scaled) / mu
+    through = jnp.exp(-jnp.sum(scaled) / mu)
+    return jnp.sum(emitted * jnp.exp(-above / mu), 0) + up * through
+
+
+def _heat_unscattered(depth, share, moments, ground, heat, ground_heat, n):
+    """The part of :func:`_heat` that no layer scatters, on its directions."""
+    layers = _thinned(depth, share, moments, n)
+    return _unscattered(
+        *layers, ground, heat, ground_heat, *gauss_legendre_rule(0, 1, n)
     )
 
 
@@ -374,7 +409,70 @@ def _once(phase, share, depth, keep, mu, mu0):
     return jnp.sum(scattered * each, -1) / (4 * (mu + mu0))
 
 
-class Response(eqx.Module):
+class AbstractResponse(eqx.Module):
+    """What columns of layers over a ground send out, for all phase angles at once.
+
+    ``C`` counts the columns. A planet whose face is a mix of them is read with
+    ``cover``, the part of the face under each.
+    """
+
+    @property
+    @abstractmethod
+    def lights(self) -> tuple[str, ...]:
+        """The lights that were solved, of ``"reflected"`` and ``"own"``."""
+
+    @abstractmethod
+    def contrast_curve(self, phase_angle_rad, cover=None) -> Array:
+        """Contrast of a planet of ``Rp = a`` at each phase angle and wavelength.
+
+        Args:
+            phase_angle_rad: Star-planet-observer phase angles [rad], any shape.
+            cover: Part of each column, shape ``(C,)``, or ``(C,)`` and the shape of
+                the phase angles if it changes. None gives every column by itself.
+
+        Returns:
+            Shape ``(C,) + phase_angle_rad.shape + (waves,)``, and without ``C`` if a
+            cover is given. A matte white ball gives 2/3 of Lambert's phase function.
+            Multiply by ``(Rp / a)**2``.
+        """
+
+    @abstractmethod
+    def _flux(self) -> Array:
+        """Heat flux of every column, shape ``(C, waves)``."""
+
+    def heat_flux(self, cover=None) -> Array:
+        """Heat that leaves a unit of the surface into the half space above it.
+
+        Args:
+            cover: Part of each column, shape ``(C,)`` or ``(C, times)``, or None for
+                every column by itself.
+
+        Returns:
+            Flux in the unit of the radiance times steradian, ``pi B`` for a black
+            body, shape ``(C, waves)``. With a cover ``(waves,)`` or ``(times, waves)``.
+        """
+        flux = self._flux()
+        if cover is None:
+            return flux
+        return jnp.einsum("c...,cw->...w", jnp.asarray(cover, flux.dtype), flux)
+
+
+def _solved_lights(reflected, own):
+    """Names of the lights whose arrays are there."""
+    solved = {"own": own, "reflected": reflected}
+    return tuple(name for name, value in solved.items() if value is not None)
+
+
+def _mix(columns, cover):
+    """Mix the columns along the first axis by their part of the face."""
+    if cover is None:
+        return columns
+    cover = jnp.asarray(cover, columns.dtype)
+    spare = columns.ndim - cover.ndim
+    return jnp.sum(cover.reshape(cover.shape + (1,) * spare) * columns, 0)
+
+
+class Response(AbstractResponse):
     """What columns of layers over a ground send out, for every pair of directions.
 
     Made by ``respond``. Every array starts with one entry for each column, ``C``, and
@@ -392,8 +490,6 @@ class Response(eqx.Module):
         moments: Legendre moments of each kind, (C, order, kinds, waves or 1).
         heat: Radiance that leaves the top toward each direction node, in the unit of
             the radiance that was given, (C, waves, n), or None without heat.
-        cover: Part of the face under each column, (C,), for a planet that is read
-            without naming it, or None.
     """
 
     matrices: Array | None
@@ -402,21 +498,16 @@ class Response(eqx.Module):
     share: Array
     moments: Array
     heat: Array | None = None
-    cover: Array | None = None
 
-    def _mix(self, columns, cover):
-        """Mix the columns along the first axis by their part of the face."""
-        cover = self.cover if cover is None else cover
-        if cover is None:
-            return columns
-        cover = jnp.asarray(cover, columns.dtype)
-        spare = columns.ndim - cover.ndim
-        return jnp.sum(cover.reshape(cover.shape + (1,) * spare) * columns, 0)
+    @property
+    def lights(self) -> tuple[str, ...]:
+        """The lights that were solved."""
+        return _solved_lights(self.matrices, self.heat)
 
     def _solved(self):
         """What a read of the star's light takes, for a map over the columns."""
         if self.matrices is None:
-            raise ValueError("the light of the star was not asked for in this solve")
+            raise ValueError(_NO_STARLIGHT)
         return self.matrices, self.depth, self.keep, self.share, self.moments
 
     @eqx.filter_jit
@@ -460,7 +551,7 @@ class Response(eqx.Module):
 
             return jax.lax.map(at_wave, jnp.arange(len(depth)), batch_size=_BATCH).T
 
-        return self._mix(jax.lax.map(of_column, solved), cover)
+        return _mix(jax.lax.map(of_column, solved), cover)
 
     @eqx.filter_jit
     def contrast_curve(self, phase_angle_rad, cover=None) -> Array:
@@ -513,7 +604,7 @@ class Response(eqx.Module):
             curve = jax.lax.map(at_wave, jnp.arange(len(depth)), batch_size=batch)
             return curve.T.reshape((*angle.shape, -1))
 
-        return self._mix(jax.lax.map(of_column, solved), cover)
+        return _mix(jax.lax.map(of_column, solved), cover)
 
     def radiance(self, mu, cover=None) -> Array:
         """Heat that a place sends toward the observer.
@@ -529,31 +620,18 @@ class Response(eqx.Module):
         heat = self._heat()
         nodes = gauss_legendre_rule(0, 1, heat.shape[-1])[0]
         weights = _interpolation(nodes, jnp.atleast_1d(jnp.asarray(mu, heat.dtype)))
-        return self._mix(jnp.einsum("pn,cwn->cpw", weights, heat), cover)
+        return _mix(jnp.einsum("pn,cwn->cpw", weights, heat), cover)
 
-    def heat_flux(self, cover=None) -> Array:
-        """Heat that leaves a unit of the surface into the half space above it.
-
-        Args:
-            cover: Part of each column, shape ``(C,)`` or ``(C, times)``, or None for
-                every column by itself.
-
-        Returns:
-            Flux in the unit of the radiance times steradian, ``pi B`` for a black
-            body, shape ``(C, waves)``. With a cover ``(waves,)`` or ``(times, waves)``.
-        """
+    def _flux(self) -> Array:
+        """Integral of the radiance over the directions."""
         heat = self._heat()
         mu, w = gauss_legendre_rule(0, 1, heat.shape[-1])
-        flux = heat @ jnp.asarray(2 * np.pi * mu * w, heat.dtype)
-        cover = self.cover if cover is None else cover
-        if cover is None:
-            return flux
-        return jnp.einsum("c...,cw->...w", jnp.asarray(cover, heat.dtype), flux)
+        return heat @ jnp.asarray(2 * np.pi * mu * w, heat.dtype)
 
     def _heat(self):
         """The heat, if it was asked for."""
         if self.heat is None:
-            raise ValueError("no heat was given to this solve")
+            raise ValueError(_NO_HEAT)
         return self.heat
 
 
@@ -916,3 +994,225 @@ def respond_spectrum(
         )
 
     return _each_column(solve, columns, starlight)
+
+
+class EvenResponse(AbstractResponse):
+    """What columns send out, solved in two streams, one up and one down.
+
+    Made by ``respond_evenly``. The light of the star comes evenly from all sides, so
+    the spectrum is the same at every phase angle.
+
+    Attributes:
+        reflectivity: Share of even light that comes back, ``(C, waves)``, or None.
+        flux: Heat that leaves, in the unit of the radiance times steradian,
+            ``(C, waves)``, or None.
+    """
+
+    reflectivity: Array | None
+    flux: Array | None
+
+    @property
+    def lights(self) -> tuple[str, ...]:
+        """The lights that were solved."""
+        return _solved_lights(self.reflectivity, self.flux)
+
+    def contrast_curve(self, phase_angle_rad, cover=None) -> Array:
+        """The share that comes back, as a matte ball shows it at a phase.
+
+        Args:
+            phase_angle_rad: See :meth:`AbstractResponse.contrast_curve`.
+            cover: See there.
+
+        Returns:
+            See there.
+        """
+        if self.reflectivity is None:
+            raise ValueError(_NO_STARLIGHT)
+        # A plane layer in even light is a spherical albedo (Seager 2010, Eq. 3.36).
+        albedo = spherical_to_geometric_albedo(self.reflectivity)
+        phase = lambert_phase(jnp.asarray(phase_angle_rad, albedo.dtype))
+        waves = (slice(None), *(None,) * phase.ndim)
+        return _mix(albedo[waves] * phase[..., None], cover)
+
+    def _flux(self) -> Array:
+        """The heat, if it was asked for."""
+        if self.flux is None:
+            raise ValueError(_NO_HEAT)
+        return self.flux
+
+
+def _two_streams(depth, albedo, g):
+    """Reflection and transmission of layers in the hemispheric-mean two streams.
+
+    The coefficients are regular where nothing is lost. The transfer matrix squares to
+    ``(a^2 - b^2) I``; its exponential is divided by ``cosh(x)``, with ``x`` the depth
+    times ``sqrt(a^2 - b^2)``, and ``tanh(x) / x`` and ``1 / cosh(x)`` are smooth in
+    ``x^2``. Toon et al. (1989), J. Geophys. Res. 94, 16287, Table 1.
+    """
+    a, b = 2 - albedo * (1 + g), albedo * (1 - g)
+    square = 4 * (1 - albedo) * (1 - albedo * g) * depth**2
+    small = square < jnp.finfo(depth.dtype).eps ** (1 / 3)
+    x = jnp.sqrt(jnp.where(small, 1.0, square))
+    t = jnp.where(small, 1 + square * (-1 / 3 + 2 * square / 15), jnp.tanh(x) / x)
+    decay = jnp.exp(-x)
+    sech = jnp.where(
+        small, 1 + square * (-0.5 + 5 * square / 24), 2 * decay / (1 + decay**2)
+    )
+    down = 1 + a * depth * t
+    return b * depth * t / down, sech / down
+
+
+def _add_streams(reflection, transmission, ground, emitted, ground_emitted):
+    """Share of even light that comes back, and heat that leaves, from the ground up."""
+
+    def add(below, layer):
+        back, up = below
+        r, t, e = layer
+        between = t / (1 - r * back)
+        return (r + t * between * back, e + between * (up + e * back)), None
+
+    layers = reflection, transmission, emitted
+    (back, up), _ = jax.lax.scan(add, (ground, ground_emitted), layers, reverse=True)
+    return back, up
+
+
+def _asymmetry(numerator, scattered):
+    """A mean over what scatters, and zero where nothing does, with its slope."""
+    some = scattered > 0
+    return jnp.where(some, numerator / jnp.where(some, scattered, 1.0), 0.0)
+
+
+def _even_reflection(depth, share, first, second, ground):
+    """Share of even light that one column sends back at one wavelength.
+
+    Args:
+        depth: Depth of each layer, ``(layers,)``.
+        share: Share of it that each kind scatters, ``(kinds, layers)``.
+        first: First moment of each kind, ``(kinds,)``.
+        second: The second moment.
+        ground: Albedo of the ground.
+
+    Returns:
+        The share.
+    """
+    albedo = share.sum(0)
+    layers = _two_streams(depth, albedo, _asymmetry(first @ share, albedo))
+    return _add_streams(*layers, ground, jnp.zeros_like(depth), 0.0 * ground)[0]
+
+
+def _even_heat(depth, share, first, second, ground, heat, ground_heat):
+    """Heat that leaves one column at one wavelength, in radiance times steradian.
+
+    Args:
+        depth: As in :func:`_even_reflection`.
+        share: See there.
+        first: See there.
+        second: See there.
+        ground: See there.
+        heat: Black-body radiance of each layer, ``(layers,)``.
+        ground_heat: That of the ground.
+
+    Returns:
+        The flux.
+    """
+    albedo, cut = share.sum(0), second @ share
+    scaled, rest = (1 - cut) * depth, albedo - cut
+    r, t = _two_streams(
+        scaled, rest / (1 - cut), _asymmetry((first - second) @ share, rest)
+    )
+    below = (1 - ground) * ground_heat
+    streams = _add_streams(r, t, ground, (1 - r - t) * heat, below)[1]
+    absorbs = (1 - albedo) / (1 - cut)
+
+    def direct(mu, w):
+        """Flux of the heat that is not scattered, over pi."""
+        toward = _unscattered(scaled, absorbs, ground, heat, ground_heat, mu, w)
+        return toward @ (2 * mu * w)
+
+    alone = direct(np.array([0.5]), np.array([1.0]))
+    return jnp.pi * (direct(*gauss_legendre_rule(0, 1, 6)) + streams - alone)
+
+
+@eqx.filter_jit
+def respond_evenly(
+    depth, share, moments, ground, heat=None, ground_heat=None, *, starlight=True
+) -> EvenResponse:
+    """Solve columns of layers in two streams, hundreds of times faster.
+
+    Heat that is not scattered is exact, as in :func:`respond`. Only the scattered rest
+    is that of two streams, whose layers let the forward peak of their scattering pass.
+
+    Args:
+        depth: As in :func:`respond`.
+        share: As in :func:`respond`.
+        moments: As in :func:`respond`.
+        ground: As in :func:`respond`.
+        heat: As in :func:`respond`.
+        ground_heat: As in :func:`respond`.
+        starlight: As in :func:`respond`.
+
+    Returns:
+        An :class:`EvenResponse`.
+    """
+    if moments.ndim == 3:
+        moments = moments[..., None]
+    # The first two moments; a series that is shorter ends with zeros.
+    first, second = jnp.pad(moments, ((0, 0), (0, 3), (0, 0), (0, 0)))[:, 1:3].swapaxes(
+        0, 1
+    )
+    columns = len(depth)
+    ground = jnp.broadcast_to(ground, (columns, depth.shape[-1]))
+
+    def at_wave(i):
+        kinds = 0 if moments.shape[-1] == 1 else i
+        lit = depth[..., i], share[..., i], first[..., kinds], second[..., kinds]
+        back = own = None
+        if starlight:
+            back = jax.vmap(_even_reflection)(*lit, ground[:, i])
+        if heat is not None:
+            own = jax.vmap(_even_heat)(
+                *lit, ground[:, i], heat[..., i], ground_heat[:, i]
+            )
+        return back, own
+
+    # The reverse slope of a piece solves it again and keeps nothing of it.
+    waves = jnp.arange(depth.shape[-1])
+    solved = jax.lax.map(jax.checkpoint(at_wave), waves, batch_size=_PIECE)
+    return EvenResponse(*(None if x is None else x.T for x in solved))
+
+
+def read_response(response, nu_grid, wavelength_nm, geometry, lights, cover):
+    """Read a solve at the wavelengths, phases and times of some planets.
+
+    Args:
+        response: The solve, on ``nu_grid``.
+        nu_grid: Static wavenumber grid [cm^-1].
+        wavelength_nm: Wavelengths [nm], ``(W,)``.
+        geometry: Geometry of the ``K`` planets at ``T`` times.
+        lights: The lights that are wanted.
+        cover: Part of every column at every time, ``(columns, T)``.
+
+    Returns:
+        Contrast and photon flux density [ph/s/m^2/nm], each ``(W, K, T)`` or None.
+    """
+    radius = geometry.Rp_Rearth[:, None] * Rearth2AU
+
+    def read(spectra, scale):
+        values = read_wavenumbers(spectra, nu_grid.values, wavelength_nm, spectra.dtype)
+        return jnp.moveaxis(values * scale[..., None], -1, 0)
+
+    contrast, flux = None, None
+    if "reflected" in lights:
+        shape = len(cover), *geometry.phase_rad.shape
+        planets = jnp.broadcast_to(cover[:, None], shape)
+        contrast = read(
+            response.contrast_curve(geometry.phase_rad, planets),
+            (radius / geometry.star_planet_distance_AU) ** 2,
+        )
+    if "own" in lights:
+        spectra = response.heat_flux(cover)[None]  # one planet of each kind
+        flux = read(
+            jnp.broadcast_to(spectra, (len(radius), *spectra.shape[1:])),
+            (radius / (geometry.dist_pc * pc2AU)) ** 2,
+        )
+    return contrast, flux

@@ -22,6 +22,7 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 
+from skyscapes.geometry import Geometry
 from skyscapes.physical_model import (
     BlackbodyPhysicalModel,
     GridPhysicalModel,
@@ -38,9 +39,11 @@ hwostyle.use("light")
 
 Take an Earth-sized planet at 1 AU from a Sun-like star 10 pc away, seen at a
 phase angle of 90 degrees. The reflected component is a Lambert sphere with
-geometric albedo 0.3. The thermal component is a 288 K blackbody. Each model
-returns the photon flux density at the observer, in photons s$^{-1}$ m$^{-2}$
-nm$^{-1}$, through the same method.
+geometric albedo 0.3. The thermal component is a 288 K blackbody. A model takes
+wavelengths and a {class}`~skyscapes.geometry.Geometry`, which says where the planet
+stands, and returns the photon flux density at the observer, in photons s$^{-1}$
+m$^{-2}$ nm$^{-1}$. A scene makes the geometry from the orbit. `Geometry.at_phase` makes
+one from a phase angle, a distance from the star in AU and a radius in Earth radii.
 
 ```{code-cell} ipython3
 star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
@@ -49,20 +52,13 @@ thermal = BlackbodyPhysicalModel(teff_K=jnp.array([288.0]))
 total = SumPhysicalModel((reflected, thermal))
 print(total)
 
-geometry = dict(
-    phase_angle_rad=jnp.full((1, 1), jnp.pi / 2),
-    star_planet_distance_AU=jnp.ones((1, 1)),
-    Rp_Rearth=jnp.ones(1),
-    time_d=jnp.zeros(1),
-    star=star,
-    dist_pc=10.0,
-)
+quarter = Geometry.at_phase([[jnp.pi / 2]], 1.0, 1.0, dist_pc=10.0)
 wavelength_nm = jnp.logspace(2.8, 4.3, 200)
 
 fig, ax = plt.subplots(figsize=(6.4, 3.8), layout="constrained")
 for label, model in (("reflected", reflected), ("thermal", thermal), ("sum", total)):
-    flux = jax.vmap(lambda w: model.photon_flux_density(w, **geometry))(wavelength_nm)
-    ax.loglog(wavelength_nm / 1e3, flux[:, 0, 0], label=label)
+    flux = model.photon_flux_density(wavelength_nm, quarter, star)
+    ax.loglog(wavelength_nm / 1e3, flux[0, 0], label=label)
 ax.set_ylim(1e-9, 1e-3)
 ax.set_xlabel("Wavelength [micron]")
 ax.set_ylabel("Photon flux density [ph/s/m$^2$/nm]")
@@ -93,15 +89,7 @@ by_hand = (
     0.3 * (Rearth2m / AU2m) ** 2
     * (jnp.sin(beta) + (jnp.pi - beta) * jnp.cos(beta)) / jnp.pi
 )
-contrast = reflected.contrast_at_time(
-    phase_angle_rad=beta[None, :],
-    star_planet_distance_AU=jnp.ones((1, 40)),
-    wavelength_nm=550.0,
-    Rp_Rearth=jnp.ones(1),
-    time_d=jnp.zeros(40),
-    star=star,
-    dist_pc=10.0,
-)[0]
+contrast = reflected.contrast(550.0, Geometry.at_phase(beta[None, :], 1.0, 1.0))[0]
 print("full-phase contrast, model:", float(contrast[0]))
 print("full-phase contrast, by hand:", float(by_hand[0]))
 print("largest relative difference:", float(jnp.max(jnp.abs(contrast / by_hand - 1.0))))
@@ -122,55 +110,49 @@ a second way, by summing over a sphere of patches, and matches it to the same cu
 The contrast at full phase is about five ten-billionths for an Earth twin. Any other
 model on this page can be checked against a limit with a closed form in the same way.
 
-## Two questions a model answers
+## What a model is asked
 
-Every model answers two questions, and the scene asks them for you.
+The light of a planet has two parts, and they answer to different things. The
+**reflected** light follows the star: it is given as a contrast, the planet's flux over
+the star's. The planet's **own** light does not know the star: it is given as a flux at
+the observer. Every model says in `lights` which of them it has. There are four reads,
+and each takes wavelengths of any shape and a `Geometry` of `K` planets at `T` times, and
+returns `(K, T) + wavelength_nm.shape`:
 
-- The flux: `photon_flux_density(wavelength_nm, phase_angle_rad=...,
-  star_planet_distance_AU=..., Rp_Rearth=..., time_d=..., star=..., dist_pc=...)`
-  returns photons s$^{-1}$ m$^{-2}$ nm$^{-1}$, shape `(K, T) + wavelength_nm.shape`.
-  `Scene.planet_flux_densities` calls it with a scalar wavelength and returns
-  `(K, T)`.
-- The contrast: `contrast_at_time(phase_angle_rad, star_planet_distance_AU,
-  wavelength_nm, Rp_Rearth, time_d=..., star=..., dist_pc=...)` returns the
-  planet-to-star flux ratio $f_p / f_*$, shape `(K, T)`. `Scene.contrasts` calls it.
+| Read | What it returns | Needs the star |
+|---|---|---|
+| `reflected_contrast(wavelength_nm, geometry)` | reflected light over that of the star | no |
+| `own_flux_density(wavelength_nm, geometry)` | own light [photons s$^{-1}$ m$^{-2}$ nm$^{-1}$] | no |
+| `photon_flux_density(wavelength_nm, geometry, star)` | all light, in the same unit | if it reflects |
+| `contrast(wavelength_nm, geometry, star)` | all light over that of the star | if it has own light |
 
-The two are linked by the star's flux. The next cell asks the Lambert model
-for both at one geometry and divides.
+A model that is asked for a light that it lacks raises an error that names both. The next
+cell asks the sum for all four and puts the parts together by hand.
 
 ```{code-cell} ipython3
-one = dict(
-    phase_angle_rad=jnp.full((1, 1), jnp.pi / 2),
-    star_planet_distance_AU=jnp.ones((1, 1)),
-    Rp_Rearth=jnp.ones(1),
-    time_d=jnp.zeros(1),
-    star=star,
-    dist_pc=10.0,
-)
-flux = reflected.photon_flux_density(jnp.array(550.0), **one)
-ratio = reflected.contrast_at_time(wavelength_nm=550.0, **one)
-star_flux = star.photon_flux_density(jnp.array(550.0), jnp.zeros(1), dist_pc=10.0)
-print("planet flux:", flux.shape, float(flux[0, 0]))
-print("contrast:", ratio.shape, float(ratio[0, 0]))
-print("flux / star flux:", float(flux[0, 0] / star_flux))
+back = total.reflected_contrast(10000.0, quarter)[0, 0]
+own = total.own_flux_density(10000.0, quarter)[0, 0]
+star_flux = star.photon_flux_density(10000.0, 0.0, dist_pc=10.0)
+print("reflected, over the star:", float(back))
+print("own, photons/s/m^2/nm:   ", float(own))
+print("flux by hand:    ", float(back * star_flux + own))
+print("flux of the sum: ", float(total.photon_flux_density(10000.0, quarter, star)[0, 0]))
+print("contrast of the sum:", float(total.contrast(10000.0, quarter, star)[0, 0]))
 ```
 
-The base implementation multiplies the contrast by the star's photon flux to get
-the flux. A thermal model does the reverse: it computes the observer flux
-directly, which needs the observer distance but not a defined stellar spectrum,
-and derives the contrast by dividing by the star's flux. The default
-`contrast_at_time` ignores time and forwards to the phase-dependent `contrast`, so
-phase-only models keep their behavior. A model whose contrast needs the date or the
-star derives from `AbstractTimedModel`, which refuses `contrast` and divides the
-model's own flux by the star's.
+The scene has a method for each: `scene.reflected_contrasts`, `scene.own_flux_densities`,
+`scene.planet_flux_densities` and `scene.contrasts`.
 
-Each model carries per-planet parameters as JAX arrays of length $K$. The planet
-radius is passed in at call time from the host `Planet`, and the model does not
-store it. Planets with different model classes go in `Scene.planets` as one
-`Planet` per class; [source models](source_models.md) covers the grouping.
-Integrals over a band are not the model's job: consumers integrate photon
-densities with `optixstuff.spectral.Quadrature` (see
-[band integrals](band_integrals.md)).
+The parameters of a simple model are JAX arrays with one number for each of `K` planets. The radius
+belongs to the `Planet` and comes with the geometry. Planets whose models are of different
+classes go in `Scene.planets` as one `Planet` per class; [source models](source_models.md)
+covers the grouping. Integrals over a band are not the job of a model: consumers integrate
+photon densities with `optixstuff.spectral.Quadrature` (see [band integrals](band_integrals.md)).
+
+To write a model of your own, derive from `AbstractPhysicalModel`, state `lights`, and give
+it one method, `_read(wavelength_nm, geometry, lights)`. It returns the contrast and the
+flux, each of shape `(W, K, T)`, with None for the one that it lacks. The `Geometry` also
+holds directions, positions, the mass and the time.
 
 ## Contrast at one wavelength
 
@@ -200,12 +182,12 @@ flowchart LR
         GPM[GridPhysicalModel]
         TPM[TimeSeriesPhysicalModel]
         PPM[PrecomputedPhysicalModel]
+        GEM[GridEmissionModel]
     end
 
     subgraph rt ["Radiative transfer"]
         direction TB
-        EXO[ExoJaxPhysicalModel]
-        EM[ExoJaxEmissionModel]
+        LAY[LayeredPhysicalModel]
     end
 
     subgraph comb ["Combination"]
@@ -222,15 +204,13 @@ flowchart LR
 
 ### `SumPhysicalModel`
 
-Add two or more radiative contributions for the same planet, sharing its
-radius, orbit geometry and host star. Components are a nonempty tuple;
-their parameters remain differentiable JAX leaves.
+Reflected light from one model and own light from another, for the same planets. Two
+components with the same light are refused, because a planet reflects its star once.
 
 ```python
 import jax.numpy as jnp
 from skyscapes.physical_model import (
     BlackbodyPhysicalModel,
-    GridPhysicalModel,
     LambertianPhysicalModel,
     SumPhysicalModel,
 )
@@ -243,25 +223,13 @@ model = SumPhysicalModel(
 )
 ```
 
-One planet has one atmosphere. ExoJAX components built from the same
-`Atmosphere` record hand it to the sum, which holds it once at
-`model.atmosphere`; `model.parts` gives each component with it again.
-Components built from two records are refused.
+`LayeredPhysicalModel` has both lights already and needs no sum.
 
-Its photon flux is the component sum, and `contrast_at_time` divides that
-sum by stellar flux. An empty tuple raises `ValueError`. The phase-only
-`contrast` call requires callers to use the time-aware method with a star.
+### `BlackbodyPhysicalModel` and `GridEmissionModel`
 
-### `BlackbodyPhysicalModel` and `ExoJaxEmissionModel`
-
-`BlackbodyPhysicalModel` emits a uniform Planck disk at `teff_K`.
-`ExoJaxEmissionModel` computes atmospheric thermal emission; see the
-[thermal-emission how-to](../how-to/thermal_emission.md). Both implement
-the common flux interface without normalizing by the star first.
-
-The blackbody uses the common `photon_flux_density` interface with geometry
-and stellar context. ExoJAX's `flux_density_jy`
-continues to return `(W, K)` in Jy.
+`BlackbodyPhysicalModel` is a disk that glows evenly at `teff_K`. `GridEmissionModel` reads
+the own light of a giant from a published grid of model atmospheres; see
+[grids of atmospheres](../how-to/grid_atmospheres.md). Both have own light alone.
 
 ### `LambertianPhysicalModel`
 
@@ -309,15 +277,7 @@ with the closed form.
 
 ```{code-cell} ipython3
 phase_nodes = jnp.linspace(0.0, jnp.pi, 19)
-nodes = reflected.contrast_at_time(
-    phase_angle_rad=phase_nodes[None, :],
-    star_planet_distance_AU=jnp.ones((1, 19)),
-    wavelength_nm=550.0,
-    Rp_Rearth=jnp.ones(1),
-    time_d=jnp.zeros(19),
-    star=star,
-    dist_pc=10.0,
-)
+nodes = reflected.contrast(550.0, Geometry.at_phase(phase_nodes[None, :], 1.0, 1.0))
 table = GridPhysicalModel(
     knots=np.linspace(400.0, 1000.0, 13),
     phase_angle_deg=jnp.rad2deg(phase_nodes),
@@ -326,15 +286,9 @@ table = GridPhysicalModel(
 )
 print(table)
 query = jnp.deg2rad(jnp.array([[37.0, 100.0]]))
-shared = dict(
-    star_planet_distance_AU=jnp.ones((1, 2)),
-    Rp_Rearth=jnp.ones(1),
-    time_d=jnp.zeros(2),
-    star=star,
-    dist_pc=10.0,
-)
-interpolated = table.contrast_at_time(phase_angle_rad=query, wavelength_nm=550.0, **shared)
-exact = reflected.contrast_at_time(phase_angle_rad=query, wavelength_nm=550.0, **shared)
+seen = Geometry.at_phase(query, 1.0, 1.0)
+interpolated = table.contrast(550.0, seen)
+exact = reflected.contrast(550.0, seen)
 print("interpolated:", interpolated[0])
 print("closed form: ", exact[0])
 ```
@@ -345,24 +299,12 @@ peak contrast, for this table and for a coarser one of seven nodes.
 
 ```{code-cell} ipython3
 fine = jnp.linspace(0.0, jnp.pi * 0.98, 200)
-fine_args = dict(
-    star_planet_distance_AU=jnp.ones((1, 200)),
-    Rp_Rearth=jnp.ones(1),
-    time_d=jnp.zeros(200),
-    star=star,
-    dist_pc=10.0,
-)
-closed = reflected.contrast_at_time(phase_angle_rad=fine[None, :], wavelength_nm=550.0, **fine_args)[0]
-tabulated = table.contrast_at_time(phase_angle_rad=fine[None, :], wavelength_nm=550.0, **fine_args)[0]
+seen = Geometry.at_phase(fine[None, :], 1.0, 1.0)
+closed = reflected.contrast(550.0, seen)[0]
+tabulated = table.contrast(550.0, seen)[0]
 coarse_nodes = jnp.linspace(0.0, jnp.pi, 7)
-coarse_values = reflected.contrast_at_time(
-    phase_angle_rad=coarse_nodes[None, :],
-    star_planet_distance_AU=jnp.ones((1, 7)),
-    wavelength_nm=550.0,
-    Rp_Rearth=jnp.ones(1),
-    time_d=jnp.zeros(7),
-    star=star,
-    dist_pc=10.0,
+coarse_values = reflected.contrast(
+    550.0, Geometry.at_phase(coarse_nodes[None, :], 1.0, 1.0)
 )
 coarse_table = GridPhysicalModel(
     knots=np.linspace(400.0, 1000.0, 13),
@@ -370,9 +312,7 @@ coarse_table = GridPhysicalModel(
     contrast_grid=jnp.tile(coarse_values[0][None, None, :], (1, 13, 1)),
     held="linear",
 )
-coarse_tabulated = coarse_table.contrast_at_time(
-    phase_angle_rad=fine[None, :], wavelength_nm=550.0, **fine_args
-)[0]
+coarse_tabulated = coarse_table.contrast(550.0, seen)[0]
 
 fig, axes = plt.subplots(
     2, 1, figsize=(6.4, 4.6), sharex=True, layout="constrained", gridspec_kw={"height_ratios": [2.2, 1]}
@@ -409,11 +349,13 @@ Preserves an externally computed contrast history on a
 the table holds along wavelength, as for `GridPhysicalModel`. Linear interpolation
 in time uses the recorded physical times, including unevenly spaced epochs.
 Two epochs with the same orbital phase can retain different contrasts.
-Phase angle, distance, and radius are accepted for interface
-compatibility but are ignored: their effects are already encoded in
-the tabulated planet-to-star flux ratios.
+Of the geometry it reads the times alone: what phase angle, distance and radius do is in
+the tabulated ratios already.
 Its `photon_flux_density` therefore multiplies the interpolated contrast
-by the host star's flux at each epoch, retaining the table's semantics.
+by the host star's flux at each epoch.
+The ratios hold both lights of the planet unless you say
+`lights=("reflected",)`. The two cannot be told apart afterwards, so a table of both
+refuses `reflected_contrast` and `own_flux_density`.
 
 ```python
 import jax
@@ -421,6 +363,7 @@ import jax
 jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
+from skyscapes.geometry import Geometry
 from skyscapes.physical_model import TimeSeriesPhysicalModel
 
 model = TimeSeriesPhysicalModel(
@@ -430,13 +373,8 @@ model = TimeSeriesPhysicalModel(
     # contrast_grid shape: (K=1, W=2, T=2)
     held="linear",
 )
-contrast = model.contrast_at_time(
-    phase_angle_rad=jnp.array([[0.4, 0.4]]),
-    star_planet_distance_AU=jnp.ones((1, 2)),
-    wavelength_nm=550.0,
-    Rp_Rearth=jnp.ones(1),
-    time_d=jnp.array([0.0, 1.0]),
-)
+seen = Geometry.at_phase([[0.4, 0.4]], 1.0, 1.0, time_d=[0.0, 1.0])
+contrast = model.contrast(550.0, seen)
 # contrast: [[2e-10, 3e-10]], despite the identical phase angles
 ```
 
@@ -451,9 +389,7 @@ dates on the host with `scene.epoch.days(jd=...)` before transfer to JAX.
 With multiple epochs, queries outside the recorded time range return
 NaN. A single epoch represents a static snapshot and is valid at any
 finite time. Wavelength support is always bounded; a single
-wavelength is valid only at that wavelength. Calling `contrast`
-without time raises `ValueError` and directs the caller to
-`contrast_at_time`.
+wavelength is valid only at that wavelength.
 
 **Use for**: recorded variability or other contrast histories that are
 not single-valued functions of orbital phase. `from_exovista` selects
@@ -463,14 +399,82 @@ older files. This retains the supplied history without inventing
 evolution beyond its time range. The `"phase"` option remains an
 explicit phase-only approximation.
 
-### `ExoJaxPhysicalModel`
+### `LayeredPhysicalModel`
 
-Reflected light of one plane-parallel column, computed from first principles.
-What the planet is (gravity, gas mass mixing ratios, bulk gas, temperatures,
-clouds, ground) is one `Atmosphere` record, which `ExoJaxEmissionModel` reads
-too. The usual entry point is `ExoJaxPhysicalModel.from_default_setup`, which
-takes the record and the grid. One of its arguments, `directions`,
-has no default: it says how the atmosphere is lit (see the next section).
+One planet whose reflected light and own heat are computed together from what it is made of. Three
+things go in:
+
+- an {class}`~skyscapes.physical_model.atmosphere.Atmosphere`, which says what the planet is:
+  how much of each gas there is, the temperatures, the clouds, the ground. A fit moves its numbers.
+- {class}`~skyscapes.physical_model.atmosphere.Opacities`, which say what light meets in a spectral range:
+  the lines of each gas, the pairs of gases that absorb together, and the pressures between the layers. No fit
+  moves them, and one of them serves every planet with these gases.
+- `directions`, which says how the layers are solved (see [the next section](#how-the-layers-are-solved-directions)). It has no default.
+
+Gas is counted by molecules, as in a mixing ratio by volume. Each gas has a profile against pressure: `ConstantProfile`
+for a gas that is mixed evenly, `TroposphericProfile` for water, `StratosphericPeakProfile` for ozone. What these leave is filled by
+the gases that make the bulk of the air. On a planet with a ground a bulk gas is given by its **pressure at the ground**
+(`PartialPressureProfile`), and the ground then lies where the weight of all gases puts it. On a giant it is given by its part in the rest (`RemainderProfile`).
+
+```python notest
+import numpy as np
+from hwoutils.precision import enable_x64
+from skyscapes.physical_model import LayeredPhysicalModel
+from skyscapes.physical_model.atmosphere import (
+    Atmosphere,
+    Column,
+    ConstantProfile,
+    EvenCover,
+    FlatSurface,
+    GrayCloud,
+    Opacities,
+    PartialPressureProfile,
+    PowerLawTPProfile,
+    TroposphericProfile,
+)
+
+enable_x64()
+
+earth = Atmosphere(
+    gases={
+        "N2": PartialPressureProfile(np.log10(0.78)),  # bar at the ground
+        "O2": PartialPressureProfile(np.log10(0.21)),
+        "H2O": TroposphericProfile(-2.3, -5.3, -1.0, 0.2),  # shares of the molecules
+        "CO2": ConstantProfile(-3.4),
+    },
+    tp_profile=PowerLawTPProfile(288.0, 0.07),
+    surface=FlatSurface(np.log10(0.15)),
+    # A second kind of place, which differs from the first by its cloud.
+    columns=(Column(clouds=GrayCloud(np.log10(0.7), 1.0)),),
+    cover=EvenCover([0.5]),
+)
+opacities = Opacities.from_hitran(
+    tuple(earth.gases),
+    low_nm=700.0,
+    high_nm=1000.0,
+    edges_bar=np.geomspace(1e-4, 2.0, 61),
+)
+planet = LayeredPhysicalModel(earth, opacities, directions=6)
+```
+
+The gravity was not stated, so it follows from the mass and radius of the planet in its `Scene`. To read the model
+without a scene, state `log_gravity_cgs`.
+
+**Two kinds of place.** `columns` lists what is different at each further kind of place: another cloud, another ground, other
+temperatures, less water. Everything else is as on the planet, and a fit holds each number once. `EvenCover` mixes them evenly over the
+globe, and `EpochCover` gives other parts from one date to the next.
+
+**The ground moves.** The pressures `edges_bar` are fixed, and the ground may lie anywhere among them. The light and its slope stay
+smooth when a fit moves it from one layer into the next. Give edges down to the deepest ground that the fit may reach. Air that reaches
+deeper raises an error.
+
+**Heat.** A cloud that scatters sunlight hides the warm air under it too, and the ground sends back heat that the air sends down. The
+same layers, clouds and ground serve both lights, so what a planet of one temperature does not reflect it sends out. `lights=("reflected",)`
+or `lights=("own",)` saves the time of the other one.
+
+`planet.left_out()` lists what the light lacks, with sizes where they are known.
+
+#### What the gases absorb
 
 Line opacities need float64. The line list of a gas is downloaded from HITRAN, a database of molecular lines,
 the first time that it is used, to `~/.cache/skyscapes/exojax`. A model using only tabulated cross sections supports either
@@ -496,9 +500,9 @@ Left out are
   940 nm, and 5 to 9 percent in that at 820 nm. Do not read an amount of water off such a planet with this model.
 - the **continuum** of water and the mixing of close lines.
 
-**Pairs of colliding molecules** absorb only if `cia_pairs` names them, because the
-[HITRAN files](https://hitran.org/cia/) have to be fetched by hand (see
-[thermal emission](../how-to/thermal_emission.md#collision-induced-absorption)). Two
+**Pairs of colliding molecules** absorb together. Their [files of HITRAN](https://hitran.org/cia/) have to be fetched by
+hand (see [thermal emission](../how-to/thermal_emission.md#collision-induced-absorption)), and `Opacities.from_hitran` asks for
+those that matter. `without_pairs` leaves one out. Two
 molecules of oxygen absorb together near 477, 578, 630, 1066 and 1266 nm, and the depth
 goes as the square of the density of the air. So these bands tell much oxygen under a high
 pressure from little. In clear air, for light that crosses 3 times the vertical depth, the
@@ -528,47 +532,20 @@ leaves out lines more than 600 cm$^{-1}$ beyond its ends. Between the bands, whe
 brighter for that, by up to 5 parts per thousand for the Earth and 50 for the wet one at 1.6 microns. Neither is the truth
 there: so far from its center a line is no Lorentz curve any more, and what is there in its place is the continuum.
 
-```python notest
-import jax.numpy as jnp
-from hwoutils.precision import enable_x64
-from skyscapes.physical_model import ExoJaxPhysicalModel
-from skyscapes.physical_model.exojax import (
-    Atmosphere,
-    FlatSurface,
-    PowerLawTPProfile,
-)
+**Use for**: retrievals of real compositions, joint fits of atmosphere and orbit, and truth for a simpler model.
 
-enable_x64()
-
-air = Atmosphere(
-    species={"H2O": jnp.array([-4.0]), "CO2": jnp.array([-3.5])},
-    tp_profile=PowerLawTPProfile(
-        T_eq_K=jnp.array([288.0]), T_alpha=jnp.array([0.0])
-    ),
-    surface=FlatSurface(log_albedo=jnp.array([-1.0])),
-    log_gravity_cgs=jnp.array([2.99]),
-)
-atmosphere_model = ExoJaxPhysicalModel.from_default_setup(
-    air, directions=6, low_nm=400.0, high_nm=1000.0
-)
-```
-
-**Use for**: research-grade physics; retrievals on real atmospheric
-composition; joint atmosphere + orbit fitting workflows.
-
-The first call downloads the line lists from HITRAN, 90 MB for water. The lines are summed each time that the
-spectrum is computed (`PrecomputedPhysicalModel` below keeps the result). A fit of the amounts of the gases at fixed
-temperatures is faster with `ExoJaxPhysicalModel.for_retrieval`, which sums them once, for three shares of each gas, and
-reads between them. `for_retrieval` requires an `Atmosphere` with exactly one planet (`K = 1`).
+The first call downloads the lists of lines, 90 MB for water. The lines are summed each time that the spectrum is computed. If the
+temperatures stay as they are, `opacities.at_state(earth)` sums them once, for three shares of each gas, and reads between them. A fit
+of the amounts of the gases, the ground and the clouds is much faster with them. Pairs still follow the temperature, and lines do not.
 
 The grid must resolve molecular lines, so it has many points. The
-[spectral grid notes](#exojax-spectral-grid-notes) at the end of this
+[spectral grid notes](#spectral-grid-notes) at the end of this
 page say how many, and which options set it.
 
-### How the atmosphere is lit: `directions`
+### How the layers are solved: `directions`
 
 With `directions="column"` one column is computed in light that comes evenly
-from all sides, with ExoJAX's two-stream solver, and the share that comes back
+from all sides, with two streams, one up and one down, and the share that comes back
 is multiplied by 2/3, Lambert's phase function and $(R_p/a)^2$. A planet then
 has the same colors and the same depth of every band at every phase. The factor
 2/3 and Lambert's curve are those of a matte ball, not of an atmosphere.
@@ -578,7 +555,7 @@ read from the direction of the observer. {func}`~skyscapes.physical_model.respon
 solves the layers once for that many Gauss directions per hemisphere, and the
 {class}`~skyscapes.physical_model.Response` it returns gives the light at any
 phase angle. Gas and cloud keep their own phase functions, light scattered once
-takes them in full, and no factor is applied afterwards.
+takes them in full, and no factor is applied afterwards. The heat is solved with the same layers.
 
 For an Earth under a water cloud over half the planet (ground albedo 0.15,
 synthetic absorption), `"column"` over the solve with angles is:
@@ -610,7 +587,8 @@ others are mixed from them. Light scattered once is exact at every point. On
 lines of water and oxygen, clear or with a cloud, the rest is wrong by at most
 0.001 of the brightest light nearby at a point, and by 0.0001 of the mean over
 a section: ten times less than what `directions=6` leaves out. In the core of a
-line that is black but for that light it can be a good part of what is left.
+line that is black but for that light it can be a good part of what is left. For the heat 384 are solved, what is not scattered
+is exact, and the rest is wrong by at most 0.0003 of the brightest light nearby.
 Ground and clouds may change along the spectrum, but a cloud whose depth jumps
 from one point to the next is not followed. Up to 384 points are solved one by
 one. The cost grows with the number of layers and the cube of `directions`, and
@@ -623,84 +601,42 @@ that turn with the planet.
 
 ### `PrecomputedPhysicalModel`
 
-Wraps an ExoJAX model's full per-planet reflectivity grid, or its solve with
-`directions`, as a fast lookup. Once the underlying `ExoJaxPhysicalModel` is built,
-freeze it for inner-loop reuse:
+Keeps what a `LayeredPhysicalModel` has solved. Use it when the air stays as it is and the orbit, the radius, the star or the
+telescope changes. The solve serves every phase angle and as many planets of one kind as you like, but one gravity.
 
 ```python notest
 from skyscapes.physical_model import PrecomputedPhysicalModel
 
-# Use the ExoJaxPhysicalModel built above.
-cached = PrecomputedPhysicalModel.from_physical_model(atmosphere_model)
-
-# Use as a drop-in physical model
-contrast = cached.contrast(
-    phase_angle_rad=jnp.array([[jnp.pi / 3]]),  # (K, T)
-    star_planet_distance_AU=jnp.array([[1.0]]),  # (K, T)
-    wavelength_nm=550.0,
-    Rp_Rearth=jnp.array([1.0]),  # (K,)
-)
+kept = PrecomputedPhysicalModel.from_physical_model(planet)  # states log_gravity_cgs
+kept.save("earth.npz")
+kept = PrecomputedPhysicalModel.load("earth.npz")
+contrast = kept.reflected_contrast(760.0, Geometry.at_phase([[1.0]], 1.0, 1.0))
 ```
 
-`from_physical_model` accepts an `ExoJaxPhysicalModel` (the
-classmethod calls the model's public `reflectivity()`, or `reflection()` for a
-model with `directions`).
-The cache can also be persisted to disk via `.save(path)` and reloaded
-via `PrecomputedPhysicalModel.load(path)`.
-
-**Use for**: any time you need the same atmosphere repeatedly
-(forward simulation, fits of the orbit, many targets).
+**Use for**: forward simulation, fits of the orbit, many targets.
 
 ## Cost per call
 
-The models differ by orders of magnitude in cost per planet and wavelength, and the
-ExoJAX figure depends on the spectral grid and hardware. In order from cheapest:
+The models differ by orders of magnitude in cost per planet and wavelength. In order from cheapest:
 
 - `LambertianPhysicalModel` is closed form.
-- `GridPhysicalModel` is one 2-D interpolation lookup.
-- `PrecomputedPhysicalModel` is a 1-D interpolation of a stored reflectivity; a
-  stored solve with `directions` also integrates the disk at each call.
-- `ExoJaxPhysicalModel` with `"column"` runs a two-stream radiative transfer.
-- `ExoJaxPhysicalModel` with a number of `directions` is by far the slowest.
+- `GridPhysicalModel` is one 2-D interpolation.
+- `PrecomputedPhysicalModel` interpolates in a kept solve. One with `directions` also integrates the disk at each call.
+- `LayeredPhysicalModel` with `"column"` sums the lines and solves two streams.
+- `LayeredPhysicalModel` with a number of `directions` is by far the slowest.
 
 Time your own setup before relying on a number.
 
-`PrecomputedPhysicalModel` is the right tool for inner loops that
-need ExoJAX-quality physics without repeated radiative transfer.
-Pre-compute once at simulation setup, then use the cached version for
-all subsequent calls.
+## Many wavelengths
 
-## Wavelength dependence
+Hand all wavelengths to one call. They may have any shape, which comes last in the answer. A `LayeredPhysicalModel` solves
+its layers once in each call, whatever the number of wavelengths, so a loop over wavelengths repeats the whole solve. Compiled with
+`jax.jit` a repeated call saves the time to trace and compile, and not the solve.
 
-Use a scalar wavelength per call for the common `(K, T)` interface.
-For an IFS-style spectral cube, map over wavelengths to obtain shape
-`(W, K, T)`. The time-aware hook works with both phase-dependent and
-time-series models:
+(spectral-grid-notes)=
+## Spectral grid notes
 
-```python notest
-import jax
-import jax.numpy as jnp
-
-wavelengths = jnp.linspace(500, 600, 100)
-times_d = jnp.array([0.0])
-phase = jnp.array([[jnp.pi / 3]])  # (K=1, T=1)
-dist = jnp.array([[1.0]])  # (K=1, T=1)
-Rp = jnp.array([1.0])  # (K=1,)
-
-contrast_spectrum = jax.vmap(
-    lambda wl: model.contrast_at_time(phase, dist, wl, Rp, time_d=times_d),
-)(wavelengths)
-```
-
-For `ExoJaxPhysicalModel` specifically, `contrast_cube` shares one RT
-calculation across all requested wavelengths per planet. Its cost depends
-primarily on the opacity grid width, resolving power, layers, and species;
-the requested output wavelengths then add interpolation cost.
-
-(exojax-spectral-grid-notes)=
-## ExoJAX spectral grid notes
-
-This section is for readers who build `ExoJaxPhysicalModel` objects themselves.
+This section is for readers who build `Opacities` themselves.
 
 The grid must resolve molecular lines before the spectrum is binned to the resolution of an
 instrument. On a coarse grid bands of lines such as those of O2 and H2O come out too dark, even
@@ -729,7 +665,7 @@ So the library warns below $R_{\rm grid}=3\times10^5$, where the light at R=140 
 atmosphere is harder, because no pressure widens its lines. For 6 mbar of CO2, as on Mars, the
 default is off by 2 parts per thousand at R=140 and by 5 at R=1000, and $3\times10^5$ by 30 and 60.
 
-ExoJAX models and their precomputed reflectivity caches declare their native
+`LayeredPhysicalModel` and `PrecomputedPhysicalModel` declare their native
 wavelength grid through `spectral_breaks_nm()`, so a band integral places
 quadrature nodes between every pair of grid points and resolves line cores.
 Using a few Gauss nodes across the O2 A-band instead of the native grid would change the
@@ -829,17 +765,12 @@ The ratio settles once the grid resolves the line cores, which for this syntheti
 comb happens near 26000. Real molecular bands have narrower and denser lines than the
 comb, which is why the default is higher.
 
-Memory and time grow with `n_layers * n_wavenumbers`, and the time also with the number of gases
-and their lines. On one core of a laptop, with `"column"`, water, CO2, CH4 and O2 from 930 to 960 nm take 5 seconds and
-0.8 GB with 100 layers, and the five default gases from 400 to 1000 nm take 25 seconds and 2.9 GB with 40. To choose speed explicitly, pass
+Memory and time grow with the number of points times that of layers, and the time also with the number of gases
+and their lines. To choose speed explicitly, pass
 `n_wavenumbers=2000`; an explicit count overrides `resolving_power` and is
-rounded up to even. Line-list models emit a `UserWarning` below
-$R_{\rm grid}=3\times10^5$, including when an explicit point count is supplied.
-The thermal model has the same default and warns below $5\times10^5$, because the light of its hardest band
-[comes from thinner air](../how-to/thermal_emission.md#thermal-spectral-grid).
-PSG-only cross-section models do not emit this band-depth warning. Both
-`from_default_setup` and `from_default_setup_cached` accept these grid options;
-the cached factory includes resolving power in its cache key.
+rounded up to even. Opacities with lines warn below
+$R_{\rm grid}=3\times10^5$, and below $5\times10^5$ if the range goes beyond 2500 nm, because the light of the hardest band
+of thermal light [comes from thinner air](../how-to/thermal_emission.md#thermal-spectral-grid).
 
 Reflected outputs, including precomputed models, use linear interpolation to
 preserve nonnegative values inside the grid. A wavelength outside of the modeled
@@ -847,8 +778,8 @@ range is refused, as by every tabulated model: configure a range that covers the
 
 ## Choosing a physical model
 
-- Attach a physical model to a planet, and read its flux and contrast
-  through the two methods every model shares.
+- Attach a physical model to a planet, and read its reflected light, its own light
+  and both together through the methods that every model shares.
 - Estimate a reflected-light model with `Ag (Rp/a)^2` times the Lambert
   phase function, and know what that estimate does and does not check.
 - Pick the variant that fits the data: a closed form, a table over phase or

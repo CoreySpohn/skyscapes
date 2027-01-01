@@ -173,7 +173,14 @@ class _Refraction:
     king_below: tuple[float, ...] = (1.0,)
 
     def cross_section(self, nu: Array) -> Array:
-        """Rayleigh cross-section [cm^2] at wavenumbers [cm^-1]."""
+        """Rayleigh cross-section.
+
+        Args:
+            nu: Wavenumbers [cm^-1].
+
+        Returns:
+            Cross-section [cm^2], in the shape of the wavenumbers.
+        """
         x = jnp.minimum(nu, _LAST_NU) ** 2
         excess = self.constant + sum(b / (pole - x) for b, pole in self.poles)
         king, below = (
@@ -297,7 +304,16 @@ class _TableAndLines:
     measured: np.ndarray
 
     def xsmatrix(self, temperature: Array, pressure: Array, share: Array) -> Array:
-        """Cross-section [cm^2/molecule] in every layer, ``(layers, waves)``."""
+        """Cross-section in every layer.
+
+        Args:
+            temperature: Temperatures of the layers [K].
+            pressure: Their pressures [bar].
+            share: Their shares of the gas.
+
+        Returns:
+            Cross-section [cm^2/molecule], ``(layers, waves)``.
+        """
         state = temperature, pressure, share
         return jnp.where(
             self.measured, self.table.xsmatrix(*state), self.lines.xsmatrix(*state)
@@ -340,9 +356,6 @@ def read_gas(
     Returns:
         Molar mass [g]; what gives ``xsmatrix``, or None for a gas that does not absorb
         in the range; and the Rayleigh cross-section [cm^2/molecule] on ``nu_grid``.
-
-    Raises:
-        PrecisionError: HITRAN line opacity needs float64 on its wavenumber grid.
     """
     recipe = MOLECULE_RECIPES[name]
     scattering = _build_rayleigh_xs(nu_grid, name, recipe.polarizability_override)

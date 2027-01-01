@@ -1,14 +1,13 @@
 """Rayleigh scattering of the gases of an atmosphere against measured numbers."""
 
 from dataclasses import replace
-from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-import skyscapes.physical_model.exojax.components.species as species_pm
-from skyscapes.physical_model.exojax.components.species import _REFRACTION
+from skyscapes.physical_model.atmosphere import molecules
+from skyscapes.physical_model.atmosphere.molecules import _REFRACTION
 
 # Measured Rayleigh cross-sections [1e-27 cm^2] and what they may differ by. He et al.
 # (2021), Table 2, ACP 21, 14927, CC BY 4.0, whose own spread is 1 to 2 percent. For N2
@@ -25,9 +24,9 @@ MEASURED_RAYLEIGH = {
 
 
 def _rayleigh(name, wavelength_nm):
-    own = {**species_pm.MOLECULE_RECIPES, **species_pm.BULK_GAS_RECIPES}[name]
+    own = molecules.MOLECULE_RECIPES[name]
     nu = 1e7 / jnp.asarray(wavelength_nm)
-    return species_pm._build_rayleigh_xs(nu, name, own.polarizability_override)
+    return molecules._build_rayleigh_xs(nu, name, own.polarizability_override)
 
 
 @pytest.mark.parametrize("name", MEASURED_RAYLEIGH)
@@ -76,19 +75,13 @@ def test_a_stated_polarizability_is_taken(monkeypatch):
     ExoJAX takes N2 with a warning. The index of N2 gives 8 percent more than this.
     """
     alpha, nu = 1.74e-24, jnp.full(1, 2e4)
-    for recipes in (species_pm.MOLECULE_RECIPES, species_pm.BULK_GAS_RECIPES):
-        known = recipes.get("N2", species_pm.MoleculeRecipe("N2"))
-        stated = replace(known, polarizability_override=alpha)
-        monkeypatch.setitem(recipes, "N2", stated)
-    monkeypatch.setattr(
-        species_pm, "_read_lines", lambda **_: SimpleNamespace(molmass=28.0)
-    )
-    lines = dict(databases_dir=".", crit=0.0)
+    recipes = molecules.MOLECULE_RECIPES
+    stated = replace(recipes["N2"], polarizability_override=alpha)
+    monkeypatch.setitem(recipes, "N2", stated)
     with pytest.warns(UserWarning, match="No King correction factor .* 'N2'"):
-        *_, one = species_pm.build_species_prebuilt(name="N2", nu_grid=nu, **lines)
-        _, other = species_pm.build_bulk_prebuilt(name="N2", nu_grid=nu)
+        *_, got = molecules.read_gas("N2", nu, ".", 0.0)
     due = 128 * np.pi**5 / 3 * 2e4**4 * alpha**2
-    np.testing.assert_allclose([one, other], due, rtol=1e-12)
+    np.testing.assert_allclose(got, due, rtol=1e-12)
     assert _REFRACTION["N2"].cross_section(nu)[0] > 1.07 * due
 
 

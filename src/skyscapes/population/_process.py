@@ -1,6 +1,7 @@
 """Planets that exist around a list of stars: their draws and their density."""
 
 from dataclasses import dataclass
+from typing import ClassVar
 
 import equinox as eqx
 import jax
@@ -18,7 +19,7 @@ from orbix.system import Body, SkyFrame, enclosed_mu, jacobi_to_barycentric
 from orbix.system import System as DynamicsSystem
 from orbix.system.frame_orbit import FrameOrbit
 
-from ..physical_model import AbstractPhysicalModel, LambertianPhysicalModel
+from ..physical_model import AbstractPhysicalModel, reflected_contrast
 from ..scene import Planet, Scene
 from ..scene.scene import _mask_dynamics
 from ..scene.star import AbstractStar
@@ -132,6 +133,7 @@ class _TypeReflector(AbstractPhysicalModel):
     type_index: jax.Array
     knots: Knots = eqx.field(static=True)
     spectrum: jax.Array
+    lights: ClassVar[tuple[str, ...]] = ("reflected",)
 
     def geometric_albedo(self, wavelength_nm):
         """Interpolate the selected type spectra at a scalar wavelength in nm.
@@ -145,23 +147,16 @@ class _TypeReflector(AbstractPhysicalModel):
         """
         return _type_albedo(self.type_index, wavelength_nm, self.knots, self.spectrum)
 
-    def contrast(
-        self, phase_angle_rad, star_planet_distance_AU, wavelength_nm, Rp_Rearth
-    ):
-        """Use the existing Lambertian phase law with the type's spectral albedo.
-
-        Args:
-            phase_angle_rad: Star-planet-observer phase angle [rad].
-            star_planet_distance_AU: Star-planet separation [AU].
-            wavelength_nm: A single wavelength [nm].
-            Rp_Rearth: Planet radius [Earth radii].
-
-        Returns:
-            Planet-to-star flux ratio, dimensionless.
-        """
-        return LambertianPhysicalModel(self.geometric_albedo(wavelength_nm)).contrast(
-            phase_angle_rad, star_planet_distance_AU, wavelength_nm, Rp_Rearth
+    def _read(self, wavelength_nm, geometry, lights):
+        """Lambert's phase function with the albedo of each planet's type."""
+        albedo = jax.vmap(self.geometric_albedo)(jnp.asarray(wavelength_nm))
+        contrast = reflected_contrast(
+            geometry.phase_rad,
+            geometry.star_planet_distance_AU,
+            albedo[..., None],
+            geometry.Rp_Rearth[:, None],
         )
+        return contrast, None
 
 
 def _relative_orbits(system):
