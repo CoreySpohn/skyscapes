@@ -18,6 +18,7 @@ _LAZY = {
     "from_surface_flux": "phoenix",
     "get_earth_like_planet_indices": "exovista",
     "phoenix_surface_flux": "phoenix",
+    "read_hpic": "hpic",
 }
 __all__ = sorted(_LAZY)
 __getattr__, __dir__ = lazy_names(__name__, _LAZY)

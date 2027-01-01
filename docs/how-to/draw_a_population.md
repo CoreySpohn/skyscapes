@@ -260,3 +260,27 @@ orientations of the draws follow, for the orbit blocks of a fit.
 
 Both need an eccentricity distribution, and x64 before you build the population, the
 stars and the scenes. Otherwise they raise an error.
+
+## Around the stars of the HWO target list
+
+{func}`skyscapes.io.read_hpic` reads the public
+[input catalog](https://doi.org/10.5281/zenodo.17178761) (Tuchow et al. 2024,
+arXiv:2402.08038) into `HostStars`.
+
+```python notest
+# full_HPIC.txt is in the archive behind the link above
+from skyscapes.io import read_hpic
+
+catalog = read_hpic("full_HPIC.txt")
+near = catalog.select(catalog.dwarf & (catalog.stars.dist_pc < 15.0))
+luminosity = near.stars.luminosity_Lsun
+tau_ceti = catalog.index("TIC 419015728")
+catalog.companions.delta_mag[tau_ceti]  # neighbors, by source
+```
+
+A star without a distance, V magnitude, luminosity, mass, temperature or radius is left
+out, and `catalog.left_out` says what it lacks. Each star is a blackbody of its
+temperature and radius, scaled to its V magnitude.
+`catalog.companions` holds separation and magnitude difference of the neighbors on the
+sky from the Washington Double Star catalog and from Gaia. Their light falls beside the
+target. One binary can stand in several columns.
