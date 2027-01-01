@@ -92,6 +92,7 @@ how-to/band_contrasts
 how-to/draw_a_population
 how-to/habitable_zone
 how-to/phoenix_star
+how-to/standard_star
 how-to/thermal_emission
 how-to/reflected_light
 ```

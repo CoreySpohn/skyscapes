@@ -19,6 +19,7 @@ table and the host star's, on the union of the two sets of knots;
 from __future__ import annotations
 
 import functools
+from typing import TypeGuard
 
 import equinox as eqx
 import interpax
@@ -109,7 +110,14 @@ def check_contrasts(cube, held, n_wavelengths: int, n_last: int, source: str) ->
 
 
 def bin_middles(edges_nm) -> np.ndarray:
-    """Middle of each bin [nm], where a mean in Jy is turned into photons."""
+    """Middle of each bin [nm], where a mean in Jy is turned into photons.
+
+    Args:
+        edges_nm: Edges of the bins [nm].
+
+    Returns:
+        The middles, one fewer than the edges.
+    """
     edges_nm = np.asarray(edges_nm, dtype=np.float64)
     return (edges_nm[1:] + edges_nm[:-1]) / 2
 
@@ -282,7 +290,7 @@ def wavenumber_knots(nu_grid: HostGrid) -> Knots:
     return Knots(np.sort(np.asarray(wavenumber_cm_to_nm(nu_grid.values))))
 
 
-def is_table(source) -> bool:
+def is_table(source) -> TypeGuard[SpectralTable]:
     """Whether ``source`` is a tabulated spectrum with static knots.
 
     Args:

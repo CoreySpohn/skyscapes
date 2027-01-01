@@ -11,6 +11,7 @@ _LAZY = {
     "atmosphere_surface_flux": "phoenix",
     "castelli_kurucz_surface_flux": "castelli_kurucz",
     "exovista_header": "exovista",
+    "from_calspec": "calspec",
     "from_castelli_kurucz": "castelli_kurucz",
     "from_exovista": "exovista",
     "from_phoenix": "phoenix",
