@@ -504,7 +504,7 @@ Left out are
 - the **continuum** of water and the mixing of close lines.
 
 **Pairs of colliding molecules** absorb together. Their [files of HITRAN](https://hitran.org/cia/) have to be fetched by
-hand (see [thermal emission](../how-to/thermal_emission.md#collision-induced-absorption)), and `Opacities.from_hitran` asks for
+hand (see [thermal emission](#collision-induced-absorption)), and `Opacities.from_hitran` asks for
 those that matter. `without_pairs` leaves one out. Two
 molecules of oxygen absorb together near 477, 578, 630, 1066 and 1266 nm, and the depth
 goes as the square of the density of the air. So these bands tell much oxygen under a high
@@ -800,7 +800,7 @@ and their lines. To choose speed explicitly, pass
 `n_wavenumbers=2000`; an explicit count overrides `resolving_power` and is
 rounded up to even. Opacities with lines warn below
 $R_{\rm grid}=3\times10^5$, and below $5\times10^5$ if the range goes beyond 2500 nm, because the light of the hardest band
-of thermal light [comes from thinner air](../how-to/thermal_emission.md#thermal-spectral-grid).
+of thermal light [comes from thinner air](#thermal-spectral-grid).
 
 Reflected outputs, including precomputed models, use linear interpolation to
 preserve nonnegative values inside the grid. A wavelength outside of the modeled
