@@ -91,7 +91,15 @@ class TabulatedCIA(eqx.Module):
     n_nu: int = eqx.field(static=True)
 
     def part(self, coefficients_nm5: tuple[Array, ...], n_nu: int) -> TabulatedCIA:
-        """Give the table on ``n_nu`` points of the grid, from its columns there."""
+        """Give the table on some points of the grid.
+
+        Args:
+            coefficients_nm5: Columns of the table at these points, for each band.
+            n_nu: Number of these points.
+
+        Returns:
+            The table there.
+        """
         return TabulatedCIA(self.partners, self.temperatures, coefficients_nm5, n_nu)
 
     def coefficient_matrix_nm5(self, temperature_K: Array) -> Array:

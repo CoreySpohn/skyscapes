@@ -92,6 +92,7 @@ class LayeredPhysicalModel(AbstractPhysicalModel):
             Static.
         lights: Both lights, or the one that you need, which saves the other's time.
             Static.
+        planet_fields: Names of the fields that go by planet: none.
     """
 
     atmosphere: Atmosphere
@@ -103,7 +104,8 @@ class LayeredPhysicalModel(AbstractPhysicalModel):
 
     # The spectrum is points on the grid, a straight line in wavenumber between two.
     _knot_method: ClassVar[str] = "linear-in-wavenumber"
-    _without_planet_axis: ClassVar[bool] = True
+    # It describes one planet, or planets that are alike.
+    planet_fields: ClassVar[tuple[str, ...]] = ()
 
     def __check_init__(self):
         """Refuse a bad number of directions, unknown lights and gases without data."""

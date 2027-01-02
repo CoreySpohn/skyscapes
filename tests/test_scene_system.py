@@ -442,6 +442,7 @@ def test_a_model_of_time_is_read_at_the_dates(precision):
 
     class Brightening(AbstractPhysicalModel):
         lights = ("reflected",)
+        planet_fields = ()
 
         def _read(self, wavelength_nm, geometry, lights):
             ones = jnp.ones((len(wavelength_nm), *geometry.phase_rad.shape))

@@ -1,6 +1,7 @@
 """Photometric planets: radii and spectral physics."""
 
 from abc import abstractmethod
+from typing import ClassVar
 
 import equinox as eqx
 import jax
@@ -34,11 +35,14 @@ class AbstractPlanet(eqx.Module):
             finite, not positive.
         spin: How the planets turn about their axes, each number of shape
             ``B + (K,)``, or None. Only a planet with a map needs it.
+        planet_fields: Names of the fields that go by planet, as in
+            :class:`~skyscapes.physical_model.AbstractPhysicalModel`.
     """
 
     physical_model: eqx.AbstractVar[AbstractPhysicalModel]
     flux_scale: eqx.AbstractVar[Array]
     spin: eqx.AbstractVar[Spin | None]
+    planet_fields: eqx.AbstractClassVar[tuple[str, ...]]
 
     @abstractmethod
     def size(self, mass_Msun: Array, present: Array = True) -> tuple[Array, Array]:
@@ -77,6 +81,10 @@ class AbstractPlanet(eqx.Module):
         )
 
 
+# What every planet has, beside its size.
+_COMMON = "physical_model", "flux_scale", "spin"
+
+
 def _one_each(numbers, flux_scale, spin):
     """A factor and a spin for every planet, from scalars or arrays."""
     scale = jnp.asarray(flux_scale, dtype=numbers.dtype)
@@ -94,12 +102,14 @@ class Planet(AbstractPlanet):
         physical_model: See :class:`AbstractPlanet`.
         flux_scale: See there.
         spin: See there.
+        planet_fields: Names of the fields that go by planet.
     """
 
     Rp_Rearth: Array = eqx.field(converter=as_float_leaf)
     physical_model: AbstractPhysicalModel
     flux_scale: Array = eqx.field(converter=as_float_leaf)
     spin: Spin | None
+    planet_fields: ClassVar[tuple[str, ...]] = ("Rp_Rearth", *_COMMON)
 
     def __init__(self, Rp_Rearth, physical_model, flux_scale=1.0, spin=None):
         """Store radii and model; a scalar ``flux_scale`` broadcasts to the radii.
@@ -150,7 +160,8 @@ class CoolingPlanet(AbstractPlanet):
 
     The mass is that of the orbit, so one number moves the star, the size of the planet
     and its light. A ``GridAtmosphere`` without ``teff_K`` and ``log_gravity_cgs`` takes
-    both from here.
+    both from here. One that states ``teff_K`` keeps it, and the age then moves only the
+    radius and the gravity.
 
     Attributes:
         age_Gyr: Age [Gyr], shape ``B + (K,)``.
@@ -158,6 +169,7 @@ class CoolingPlanet(AbstractPlanet):
         physical_model: See :class:`AbstractPlanet`.
         flux_scale: See there.
         spin: See there.
+        planet_fields: Names of the fields that go by planet.
     """
 
     age_Gyr: Array = eqx.field(converter=as_float_leaf)
@@ -165,6 +177,7 @@ class CoolingPlanet(AbstractPlanet):
     physical_model: AbstractPhysicalModel
     flux_scale: Array = eqx.field(converter=as_float_leaf)
     spin: Spin | None
+    planet_fields: ClassVar[tuple[str, ...]] = ("age_Gyr", *_COMMON)
 
     def __init__(self, age_Gyr, tracks, physical_model, flux_scale=1.0, spin=None):
         """Store ages, tracks and model.
@@ -182,11 +195,13 @@ class CoolingPlanet(AbstractPlanet):
         self.flux_scale, self.spin = _one_each(self.age_Gyr, flux_scale, spin)
 
     def __check_init__(self):
-        """Require one age per planet and a finite ``flux_scale``."""
+        """Require one age per planet, tracks for them and a finite ``flux_scale``."""
         if self.age_Gyr.ndim == 0:
             raise ValueError(
                 "age_Gyr holds one age per planet: write [4.5] for one planet"
             )
+        if self.tracks.values.ndim != self.age_Gyr.ndim + 2:
+            raise ValueError("stacked scenes need the tracks stacked as the ages are")
         check_flux_scale(self.flux_scale)
 
     def size(self, mass_Msun: Array, present: Array = True) -> tuple[Array, Array]:

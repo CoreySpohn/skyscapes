@@ -95,10 +95,12 @@ class LambertianPhysicalModel(AbstractPhysicalModel):
         Ag: Geometric albedo, a share and not percent, shape ``(K,)``, or one number for
             all planets.
         lights: Reflected light alone.
+        planet_fields: Names of the fields that go by planet.
     """
 
     Ag: Array = eqx.field(converter=as_float_leaf)
     lights: ClassVar[tuple[str, ...]] = ("reflected",)
+    planet_fields: ClassVar[tuple[str, ...]] = ("Ag",)
 
     def __check_init__(self):
         """Require an albedo that a planet can have."""

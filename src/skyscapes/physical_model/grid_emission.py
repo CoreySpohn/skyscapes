@@ -27,11 +27,13 @@ class GridEmissionModel(AbstractPhysicalModel):
     Attributes:
         atmosphere: The family and the parameters of each planet, shape ``(K,)``.
         lights: Own light alone.
+        planet_fields: Names of the fields that go by planet.
         spectral_degree: 0; the photon density is constant in each bin.
     """
 
     atmosphere: GridAtmosphere
     lights: ClassVar[tuple[str, ...]] = ("own",)
+    planet_fields: ClassVar[tuple[str, ...]] = ("atmosphere",)
     spectral_degree: ClassVar[int] = 0
     _knot_method = "bins"
 

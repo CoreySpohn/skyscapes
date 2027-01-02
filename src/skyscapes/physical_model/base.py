@@ -83,14 +83,16 @@ class AbstractPhysicalModel(eqx.Module):
 
     Attributes:
         lights: Which lights the model has, of ``"reflected"`` and ``"own"``.
+        planet_fields: Names of the fields that have one entry for each planet along
+            their first axis, or that hold models. A scene picks planets out of these,
+            and never out of a table that the planets share.
         spectral_degree: Polynomial degree of the spectrum between knots.
     """
 
     lights: eqx.AbstractVar[tuple[str, ...]]
+    planet_fields: eqx.AbstractClassVar[tuple[str, ...]]
     spectral_degree: ClassVar[int] = 1
     _knot_method: ClassVar[str] = "linear"
-    # Whether the numbers of the model are those of one planet, with no axis for it.
-    _without_planet_axis: ClassVar[bool] = False
 
     @abstractmethod
     def _read(

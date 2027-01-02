@@ -1,5 +1,7 @@
 """Reflected light from one model and own light from another, for the same planets."""
 
+from typing import ClassVar
+
 import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
@@ -31,9 +33,11 @@ class SumPhysicalModel(AbstractPhysicalModel):
 
     Attributes:
         components: Models of the same ``K`` planets, whose ``lights`` differ.
+        planet_fields: Names of the fields that go by planet.
     """
 
     components: tuple[AbstractPhysicalModel, ...] = eqx.field(converter=tuple)
+    planet_fields: ClassVar[tuple[str, ...]] = ("components",)
 
     def __check_init__(self):
         """Refuse an empty sum and a light that comes twice."""

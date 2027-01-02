@@ -149,7 +149,8 @@ classes go in `Scene.planets` as one `Planet` per class; [source models](source_
 covers the grouping. Integrals over a band are not the job of a model: consumers integrate
 photon densities with `optixstuff.spectral.Quadrature` (see [band integrals](band_integrals.md)).
 
-To write a model of your own, derive from `AbstractPhysicalModel`, state `lights`, and give
+To write a model of your own, derive from `AbstractPhysicalModel`, state `lights` and
+`planet_fields`, the names of the fields with one entry for each planet, and give
 it one method, `_read(wavelength_nm, geometry, lights)`. It returns the contrast and the
 flux, each of shape `(W, K, T)`, with None for the one that it lacks. The `Geometry` also
 holds directions, positions, the mass and the time.
@@ -581,6 +582,11 @@ faster, and a number where colors, band depths or two phases of one planet
 matter. `directions=6` differs from 16 directions by at most 1.3 percent for
 that Earth at phases 30 to 135 degrees; 8 by 0.2 percent. The solve needs
 float64.
+
+The integral over the disk takes 16 places each way for light scattered once and 32 for the rest. At phases from 0 to 175 degrees, for clear air,
+clouds and a bare ground, that is within 0.1 percent of 40 and 80 places with 6 directions or more. The worst is thin air over a black
+ground, 0.09 percent at 5 degrees; a cloud of depth 3 is off by 0.01. With 3 directions the worst is 0.14 percent at 15 degrees, a cloud over
+a black ground.
 
 A grid that resolves molecular lines has over a hundred thousand points, and
 their columns of air differ in little but the depth of the gas. So 192 columns

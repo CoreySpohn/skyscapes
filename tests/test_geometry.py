@@ -101,6 +101,7 @@ class _GrayContrast(AbstractPhysicalModel):
     """Disk integral shared by all wavelengths at the requested times."""
 
     values: Array
+    planet_fields: ClassVar[tuple[str, ...]] = ("values",)
     lights: ClassVar[tuple[str, ...]] = ("reflected",)
 
     def _read(self, wavelength_nm, geometry, lights):
@@ -124,6 +125,14 @@ class _TwoTonePhysicalModel(AbstractPhysicalModel):
     obliquity_rad: Array = eqx.field(converter=as_float_leaf)
     azimuth_rad: Array = eqx.field(converter=as_float_leaf)
     longitude_rad: Array = eqx.field(converter=as_float_leaf)
+    planet_fields: ClassVar[tuple[str, ...]] = (
+        "Ag_north",
+        "Ag_south",
+        "period_s",
+        "obliquity_rad",
+        "azimuth_rad",
+        "longitude_rad",
+    )
     lights: ClassVar[tuple[str, ...]] = ("reflected",)
 
     def at_geometry(self, geometry: Geometry) -> AbstractPhysicalModel:

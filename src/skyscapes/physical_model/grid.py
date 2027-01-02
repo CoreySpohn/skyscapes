@@ -50,6 +50,7 @@ class GridPhysicalModel(AbstractPhysicalModel):
             The first knots outside these limits hold the endpoint spectra.
         held: ``"linear"`` or ``"bins"``, static. It must be given.
         lights: Reflected light alone.
+        planet_fields: Names of the fields that go by planet.
     """
 
     knots: Knots = eqx.field(static=True, converter=as_knots)
@@ -62,6 +63,7 @@ class GridPhysicalModel(AbstractPhysicalModel):
     )
     held: str = eqx.field(static=True, default=None, kw_only=True)
     lights: ClassVar[tuple[str, ...]] = ("reflected",)
+    planet_fields: ClassVar[tuple[str, ...]] = ("contrast_grid", "phase_bounds_deg")
 
     def __check_init__(self):
         """Require phases that increase, and a cube that fits both grids."""

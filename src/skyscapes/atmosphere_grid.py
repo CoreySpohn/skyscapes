@@ -13,6 +13,7 @@ family. None of the families needs a class of its own.
 import itertools
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import ClassVar
 
 import equinox as eqx
 import jax
@@ -217,10 +218,12 @@ class GridAtmosphere(eqx.Module):
             radius. A stated one has to agree with a mass that the planet has. So may
             ``teff_K`` for a ``CoolingPlanet``, which takes it from its mass and age. A
             stated one is kept, as the temperature of the light and not of the tracks.
+        planet_fields: Names of the fields that go by planet.
     """
 
     grid: SpectralGrid
     parameters: dict[str, Array]
+    planet_fields: ClassVar[tuple[str, ...]] = ("parameters",)
 
     def __init__(self, grid: SpectralGrid, **parameters):
         """Check names and, where they are known, values against the axes.

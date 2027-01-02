@@ -46,10 +46,12 @@ class BlackbodyPhysicalModel(AbstractPhysicalModel):
     Attributes:
         teff_K: Planet effective temperature [K], shape ``(K,)``.
         lights: Own light alone.
+        planet_fields: Names of the fields that go by planet.
     """
 
     teff_K: Array = eqx.field(converter=as_float_leaf)
     lights: ClassVar[tuple[str, ...]] = ("own",)
+    planet_fields: ClassVar[tuple[str, ...]] = ("teff_K",)
 
     def _read(self, wavelength_nm, geometry, lights):
         """``pi B(T) (Rp / d)^2``."""

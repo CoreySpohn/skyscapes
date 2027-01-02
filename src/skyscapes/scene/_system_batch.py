@@ -1,5 +1,6 @@
 """Fixed padding of planet slots; NumPy is only a transient here."""
 
+import equinox as eqx
 import jax
 import numpy as np
 from hwoutils.constants import GM_SUN_AU3_PER_D2
@@ -13,40 +14,30 @@ _PAD_ORBIT = dict(
     quat=np.asarray([0.0, np.sqrt(0.5), np.sqrt(0.5), 0.0]),
     epoch_d=np.asarray(0.0),
 )
-_SHARED_GRIDS = frozenset(
-    (
-        "wavelengths_nm",
-        "phase_angle_deg",
-        "times_d",
-        "sample_origin",
-        "spectrum",
-        "log_flux",
-    )
-)
 
 
-def _per_planet(path, value, count):
-    """Distinguish spectral coordinates from leading planet parameter axes."""
-    return (
-        np.ndim(value) > 0
-        and np.shape(value)[0] == count
-        and not any(getattr(key, "name", None) in _SHARED_GRIDS for key in path)
-    )
+def _says(node):
+    """Whether an object names its fields that go by planet."""
+    return hasattr(type(node), "planet_fields")
 
 
-def _map_planets(change, tree, count):
-    """Change every leaf that has one entry for each planet.
+def _map_planets(change, node, count):
+    """Change what has one entry for each planet, by what the object says it is.
 
-    A model of a single planet has no axis for it. Its leaves stay as they are, even
-    one whose length happens to be the number of planets.
+    An object with planets names these fields in ``planet_fields``. Whatever it does not
+    name, such as a table of kinds or of masses, stays as it is, whatever its length. In
+    a named field objects that speak for themselves are asked in turn. A number that is
+    given once for all planets stays too.
     """
 
-    def alone(node):
-        return getattr(node, "_without_planet_axis", False)
+    def visit(value):
+        if _says(value):
+            return _map_planets(change, value, count)
+        return change(value) if np.ndim(value) and len(value) == count else value
 
-    def visit(path, x):
-        if alone(x) or not _per_planet(path, x, count):
-            return x
-        return change(x)
+    def named(node):
+        fields = (getattr(node, name) for name in node.planet_fields)
+        return [field for field in fields if field is not None]
 
-    return jax.tree_util.tree_map_with_path(visit, tree, is_leaf=alone)
+    changed = [jax.tree.map(visit, field, is_leaf=_says) for field in named(node)]
+    return eqx.tree_at(named, node, changed) if changed else node

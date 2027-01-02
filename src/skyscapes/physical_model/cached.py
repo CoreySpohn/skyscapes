@@ -78,6 +78,7 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
         response: The solve: one of all directions, or of two streams.
         nu_grid: Its wavenumber grid [cm^-1], ascending. Static.
         cover: Where the columns of the solve lie, or None for one column.
+        planet_fields: Names of the fields that go by planet: none.
     """
 
     response: AbstractResponse
@@ -86,7 +87,8 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
 
     # The spectrum is points on the grid, a straight line in wavenumber between two.
     _knot_method: ClassVar[str] = "linear-in-wavenumber"
-    _without_planet_axis: ClassVar[bool] = True
+    # It describes one planet, or planets that are alike.
+    planet_fields: ClassVar[tuple[str, ...]] = ()
 
     def __check_init__(self):
         """Refuse a grid that falls, and a cover of other columns than were solved."""

@@ -1,5 +1,7 @@
 """Bounded interpolation of planet contrast at physical observation epochs."""
 
+from typing import ClassVar
+
 import equinox as eqx
 import interpax
 import jax
@@ -68,6 +70,7 @@ class TimeSeriesPhysicalModel(AbstractPhysicalModel):
         held: ``"linear"`` or ``"bins"``, static. It must be given.
         lights: Which lights the numbers hold, static: both unless told otherwise. The
             two lights of a sum cannot be asked for one by one.
+        planet_fields: Names of the fields that go by planet.
     """
 
     wavelengths_nm: HostGrid = eqx.field(static=True, converter=_wavelength_grid)
@@ -79,6 +82,7 @@ class TimeSeriesPhysicalModel(AbstractPhysicalModel):
     lights: tuple[str, ...] = eqx.field(
         static=True, default=LIGHTS, kw_only=True, converter=as_lights
     )
+    planet_fields: ClassVar[tuple[str, ...]] = ("contrast_grid",)
 
     @property
     def spectral_degree(self) -> int:

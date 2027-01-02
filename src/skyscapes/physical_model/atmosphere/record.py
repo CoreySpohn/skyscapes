@@ -35,6 +35,10 @@ class Column(eqx.Module):
     What is None, and every gas that is not named, is as on the planet: nothing is
     copied, so a fit holds each number once.
 
+    The bulk gases have the same pressures everywhere. So a column with more of another
+    gas has heavier air: 10 percent of water in place of 1 give it 1.11 bar at the
+    ground in place of 1.01.
+
     Attributes:
         gases: Gases with another share of the molecules here. Not those that are given
             by their pressure at the ground, which one planet has once.

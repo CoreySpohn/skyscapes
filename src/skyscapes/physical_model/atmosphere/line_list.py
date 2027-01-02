@@ -107,9 +107,9 @@ class LineListOpacity(eqx.Module):
         isotopologue: Row of ``partition_sum`` for each line.
         partition_temperature: Temperatures [K], one row for each isotopologue.
         partition_sum: Partition sums there.
-        molmass: Mean molar mass of the gas [g/mol].
         repeats: Fourier transform of what the repeats of a line add beside it, for a
             Lorentz width of one step.
+        molmass: Mean molar mass of the gas [g/mol].
         resolution: Sampling resolving power of the grid.
         n_before: Points of ``wide_grid`` before the grid that is asked for.
         n_nu: Points of the grid that is asked for.
