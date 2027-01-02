@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -47,6 +49,8 @@ class GridPhysicalModel(AbstractPhysicalModel):
         phase_bounds_deg: Optional sampled phase limits [deg], shape ``(K, 2)``.
             The first knots outside these limits hold the endpoint spectra.
         held: ``"linear"`` or ``"bins"``, static. It must be given.
+        lights: Reflected light alone.
+        planet_fields: Names of the fields that go by planet.
     """
 
     knots: Knots = eqx.field(static=True, converter=as_knots)
@@ -58,6 +62,8 @@ class GridPhysicalModel(AbstractPhysicalModel):
         converter=lambda x: None if x is None else as_float_leaf(x),
     )
     held: str = eqx.field(static=True, default=None, kw_only=True)
+    lights: ClassVar[tuple[str, ...]] = ("reflected",)
+    planet_fields: ClassVar[tuple[str, ...]] = ("contrast_grid", "phase_bounds_deg")
 
     def __check_init__(self):
         """Require phases that increase, and a cube that fits both grids."""
@@ -90,24 +96,13 @@ class GridPhysicalModel(AbstractPhysicalModel):
         """Ends of the phase axis [rad]."""
         return jnp.deg2rad(self.phase_angle_deg[jnp.array([0, -1])])
 
-    def contrast(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-    ) -> Array:
-        """Per-planet contrast at (wavelength, phase).
+    def _read(self, wavelength_nm, geometry, lights):
+        """The table at each wavelength; the distance and the radius are in it."""
+        waves = jnp.asarray(wavelength_nm)
+        return jax.vmap(lambda nm: self._at(nm, geometry.phase_rad))(waves), None
 
-        Args:
-            phase_angle_rad: Phase angle per planet [rad], shape ``(K, T)``.
-            star_planet_distance_AU: Shape ``(K, T)``; ignored (grid has the ratio).
-            wavelength_nm: Scalar wavelength.
-            Rp_Rearth: Shape ``(K,)``; ignored (grid encodes flux ratio).
-
-        Returns:
-            Contrast, shape ``(K, T)``.
-        """
+    def _at(self, wavelength_nm, phase_angle_rad):
+        """Contrast at one wavelength and at phases ``(K, T)``, of the same shape."""
         # Promote all interp inputs to a common dtype. Loaded ExoVista
         # contrast cubes are float32; when the orbit propagator runs at
         # float64 (a host build) it returns float64 phase angles, and

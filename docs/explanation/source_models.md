@@ -307,14 +307,12 @@ Lambert contrast over phase angle, each at its own distance from the star (1 and
 5.2 AU), shows what one entry per planet carries.
 
 ```{code-cell} ipython3
+from skyscapes.geometry import Geometry
+
 beta = jnp.linspace(0.0, jnp.pi * 0.98, 100)[None, :] * jnp.ones((2, 1))
 distance_AU = jnp.array([[1.0], [5.2]]) * jnp.ones((2, 100))
-two_contrast = two_planet.physical_model.contrast(
-    phase_angle_rad=beta,
-    star_planet_distance_AU=distance_AU,
-    wavelength_nm=550.0,
-    Rp_Rearth=two_planet.Rp_Rearth,
-)
+seen = Geometry.at_phase(beta, distance_AU, two_planet.Rp_Rearth)
+two_contrast = two_planet.physical_model.contrast(550.0, seen)
 names = ["Earth-like", "Jupiter-like"]
 planet_styles = ep.style.SourceStyles(names)
 fig, ax = plt.subplots(figsize=(5.8, 3.2), layout="constrained")
@@ -328,6 +326,8 @@ plt.show()
 
 This is the per-planet-type batching convention. Planets whose physical models are different
 classes go into `Scene.planets` as a tuple of `Planet` instances, one per class.
+
+A `CoolingPlanet` has ages and cooling tracks where `Planet` has radii: see [from mass and age](../how-to/grid_atmospheres.md#from-mass-and-age).
 
 The printout is the whole planet group. How a `Planet` is placed on an orbit and read
 through a scene is on the [first scene tutorial](../tutorials/first_scene.md); the details
@@ -655,7 +655,6 @@ so as to conserve flux. The Castelli and Kurucz files do not say, so
 `from_castelli_kurucz` takes `held` from you.
 
 A computed atmosphere gives points too, on the wavenumber grid it was built on,
-with a straight line in wavenumber between two of them. `ExoJaxPhysicalModel`,
-`PrecomputedPhysicalModel` and `ExoJaxEmissionModel` say so with
-`held = "linear"`, by either route of `directions`, so what is said above about
-points holds for the spacing of that grid.
+with a straight line in wavenumber between two of them. So what is said above about
+points holds for the spacing of that grid, for `LayeredPhysicalModel` and
+`PrecomputedPhysicalModel`.

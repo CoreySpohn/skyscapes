@@ -3,7 +3,7 @@
 The PSG (NASA's Planetary Spectrum Generator) hosts pre-computed
 absorption cross-sections in a uniform ASCII format for many
 atmospheric gases that have no lines to sum
-(:mod:`~skyscapes.physical_model.exojax.line_list`) -- either
+(:mod:`~skyscapes.physical_model.atmosphere.line_list`) -- either
 because the band is an electronic continuum (e.g. O3 Chappuis,
 SO2 in the UV) or because HITRAN has no entries in the desired
 wavelength range. This module ships an ``Opa``-shaped adapter that
@@ -115,7 +115,7 @@ class PsgCrossSectionOpacity:
     """Cross-section-backed opacity from any PSG xs file.
 
     Takes the place of a
-    :class:`~skyscapes.physical_model.exojax.line_list.LineListOpacity`: exposes
+    :class:`~skyscapes.physical_model.atmosphere.line_list.LineListOpacity`: exposes
     ``xsmatrix(Tarr, pressure, share) -> (n_layers, n_nu)`` and a ``molmass``
     attribute.
 
@@ -131,13 +131,15 @@ class PsgCrossSectionOpacity:
     Attributes:
         name: Molecule name (e.g. ``"O3"``, ``"SO2"``).
         molmass: Molar mass [g/mol]. Caller supplies; used by
-            ``opacity_profile_xs`` to convert mmr to column density.
+            whoever turns the weight of a gas into molecules.
         nu_grid: Wavenumber grid [cm^-1] this adapter was built for.
+        measured: Whether the file covers each point of the grid.
     """
 
     name: str
     molmass: float
     nu_grid: Array
+    measured: np.ndarray
     _T_grid: Array
     _sigma_at_nu: Array
 
@@ -159,7 +161,7 @@ class PsgCrossSectionOpacity:
             url: PSG download URL for this molecule.
             molmass: Molar mass [g/mol].
             nu_grid: Wavenumber grid [cm^-1], shape ``(n_nu,)``. Should
-                match the rt_engine's ``nu_grid``.
+                match the model's ``nu_grid``.
             cache_dir: Directory for the cached PSG file. Defaults to
                 ``~/.cache/skyscapes/`` if None.
             xs_table_path: Optional explicit path to a PSG-format
@@ -185,10 +187,11 @@ class PsgCrossSectionOpacity:
         nu_data = nu_data[sort_idx]
         sigma_2d = sigma_2d[sort_idx, :]
 
-        # Pre-interpolate each temperature column to the rt_engine's
+        # Pre-interpolate each temperature column to the model's
         # wavenumber grid. Out-of-range wavenumbers get 0 (no
         # absorption outside the file's coverage).
         nu_grid_np = np.asarray(nu_grid)
+        self.measured = (nu_grid_np >= nu_data[0]) & (nu_grid_np <= nu_data[-1])
         sigma_at_nu = np.zeros((T_grid.size, nu_grid_np.size), dtype=np.float64)
         for j in range(T_grid.size):
             sigma_at_nu[j, :] = np.interp(

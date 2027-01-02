@@ -125,15 +125,12 @@ them. The planet below has the Lambert phase curve scaled by a factor that grows
 550 nm, so the response-weighted band contrast sits above the point read.
 
 ```{code-cell} ipython3
+from skyscapes.geometry import Geometry
 from skyscapes.physical_model import GridPhysicalModel
 
 phase_nodes = jnp.linspace(0.0, jnp.pi, 19)
-lambert = LambertianPhysicalModel(Ag=jnp.array([0.3])).contrast(
-    phase_angle_rad=phase_nodes[None, :],
-    star_planet_distance_AU=jnp.ones((1, 19)),
-    wavelength_nm=550.0,
-    Rp_Rearth=jnp.ones(1),
-)
+seen = Geometry.at_phase(phase_nodes[None, :], 1.0, 1.0)  # 1 AU, 1 Earth radius
+lambert = LambertianPhysicalModel(Ag=jnp.array([0.3])).contrast(550.0, seen)
 knots = np.linspace(400.0, 900.0, 11)
 tilt = 1.0 + ((knots - 550.0) / 50.0) ** 2
 tabulated = GridPhysicalModel(

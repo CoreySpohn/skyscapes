@@ -1,26 +1,18 @@
-"""Abstract physical-model interface for a planet's radiative output.
+"""What light a planet sends: that of its star, sent back, and its own.
 
-Subclasses own whatever spectral-physics parameters describe "this kind of
-planet" (Lambertian, grid-interpolated, radiative-transfer, thermal
-emission). ``photon_flux_density`` returns photon flux at the observer.
-Its default multiplies contrast by the host star's photon flux; thermal
-models provide flux directly. The phase-dependent hook maps
-(phase_angle, star-planet distance, wavelength, planet radius) onto a
-contrast (flux ratio relative to the host star).
-Time-dependent models override ``contrast_at_time`` instead of identifying
-physical epochs with orbital phase.
+A model of a planet gives one or both of two lights, and names them in ``lights``.
 
-The planet radius is supplied as a method argument rather than a class
-field -- ``Rp_Rearth`` is a property of the planet, not the physical
-model. ``Scene`` forwards ``planet.Rp_Rearth`` to the physical
-model at call time.
+- ``"reflected"``: light of the star that the planet sends back. It goes with the star,
+  so it is a **contrast**, the ratio to the flux of the star.
+- ``"own"``: light that the planet makes. It knows nothing of the star, so it is a
+  **flux** at the observer.
 
-``node_photon_flux_density`` reads a planet on the nodes of a band rule. A
-model with no knots returns its contrast at the nodes times the host star's
-node-effective flux (reflected light) or its own flux at the nodes (thermal
-light). A model that declares knots is integrated as a table: its flux is
-evaluated on the fine grid of the operator built for its knots and the star's,
-and reduced.
+Where the planet stands, how large it is and how far away the observer is come in one
+:class:`~skyscapes.geometry.Geometry`. A ``Scene`` makes it from the orbits. Without a
+scene, ``Geometry.at_phase`` makes one.
+
+A model writes one method, ``_read``, for both lights. Everything else here follows from
+it: the sum of the lights, their ratio to the star, and the integral over a band.
 """
 
 from abc import abstractmethod
@@ -36,13 +28,50 @@ from optixstuff.spectral import digest_knots
 from .._tables import ProductTable, product_key
 from ..geometry import Geometry
 
+LIGHTS = ("own", "reflected")
+
+
+def as_lights(names) -> tuple[str, ...]:
+    """Put the names of some lights in one order, each once.
+
+    Args:
+        names: Names out of ``LIGHTS``.
+
+    Returns:
+        The names, sorted.
+
+    Raises:
+        ValueError: If there is none, or an unknown one.
+    """
+    names = tuple(sorted(set(names)))
+    if not names or set(names) - set(LIGHTS):
+        raise ValueError(f"lights are one or both of {LIGHTS}, got {names}")
+    return names
+
+
+def star_flux(star, wavelength_nm, geometry: Geometry) -> Array:
+    """Light of the star at the observer.
+
+    Args:
+        star: The star.
+        wavelength_nm: Wavelengths [nm], ``(W,)``.
+        geometry: Geometry with the times and the distance.
+
+    Returns:
+        Photon flux density [ph s^-1 m^-2 nm^-1], ``(W, T)``.
+    """
+    return jax.vmap(
+        lambda nm: jnp.broadcast_to(
+            star.photon_flux_density(nm, geometry.time_d, dist_pc=geometry.dist_pc),
+            geometry.time_d.shape,
+        )
+    )(jnp.asarray(wavelength_nm))
+
 
 class AbstractPhysicalModel(eqx.Module):
-    """Spectral-physics layer for a planet.
+    """The light of a planet against wavelength, phase and time.
 
-    Concrete subclasses own per-planet physical-model parameters (albedo,
-    grid contrast cube, ExoJax composition, etc.). The host planet's
-    radius is supplied at call time via ``contrast(..., Rp_Rearth=...)``.
+    The parameters of a simple model have one entry for each planet, shape ``(K,)``.
 
     A model with a ``knots`` attribute (an ``optixstuff.spectral.Knots`` on a
     static field, or a property over static data) is a tabulated spectrum. Its
@@ -53,20 +82,145 @@ class AbstractPhysicalModel(eqx.Module):
     the union of its parts.
 
     Attributes:
+        lights: Which lights the model has, of ``"reflected"`` and ``"own"``.
+        planet_fields: Names of the fields that have one entry for each planet along
+            their first axis, or that hold models. A scene picks planets out of these,
+            and never out of a table that the planets share.
         spectral_degree: Polynomial degree of the spectrum between knots.
     """
 
+    lights: eqx.AbstractVar[tuple[str, ...]]
+    planet_fields: eqx.AbstractClassVar[tuple[str, ...]]
     spectral_degree: ClassVar[int] = 1
     _knot_method: ClassVar[str] = "linear"
 
-    def at_geometry(self, geometry: Geometry) -> "AbstractPhysicalModel":
-        """Prepare the spectral model for all times before wavelength mapping.
+    @abstractmethod
+    def _read(
+        self, wavelength_nm: Array, geometry: Geometry, lights: tuple[str, ...]
+    ) -> tuple[Array | None, Array | None]:
+        """Read the lights that are asked for, a subset of those of the model.
 
-        A phase-only model needs no preparation. Scene passes the record's
-        phase, separation, radius, time and distance to its usual kernels.
-        Override to use directions or velocities, keeping the same knots.
+        Args:
+            wavelength_nm: Wavelengths [nm], shape ``(W,)``, on the host if they were
+                given there.
+            geometry: Geometry of the ``K`` planets at ``T`` times.
+            lights: The lights that are wanted.
+
+        Returns:
+            What goes with the star, as a contrast, and what does not, as a photon flux
+            density at the observer [ph/s/m^2/nm]. Each of shape ``(W, K, T)``, or None.
+        """
+
+    def at_geometry(self, geometry: Geometry) -> "AbstractPhysicalModel":
+        """Take from the geometry what the model does not state, such as gravity.
+
+        Called once before any light is read.
+
+        Args:
+            geometry: Geometry of the planets, from a ``Scene``.
+
+        Returns:
+            The model. One that needs nothing returns itself.
         """
         return self
+
+    def _lights(self, wavelength_nm, geometry, lights):
+        """Both parts with the wavelengths last, ``(K, T)`` and their shape."""
+        wave = wavelength_nm
+        if not isinstance(wave, jax.Array):
+            wave = np.asarray(wave, float)
+        parts = self._read(wave.reshape(-1), geometry, lights)
+        shape = (*geometry.phase_rad.shape, *wave.shape)
+        return tuple(
+            None if part is None else jnp.moveaxis(part, 0, -1).reshape(shape)
+            for part in parts
+        )
+
+    def _require(self, light: str) -> None:
+        """Refuse a light that the model does not have."""
+        if light not in self.lights:
+            have = " and ".join(sorted(self.lights))
+            raise ValueError(
+                f"{type(self).__name__} has no {light} light, only {have} light"
+            )
+
+    def reflected_contrast(self, wavelength_nm: Array, geometry: Geometry) -> Array:
+        """Light of the star that the planets send back, over that of the star.
+
+        Args:
+            wavelength_nm: Wavelengths [nm], any shape.
+            geometry: Geometry of the ``K`` planets at ``T`` times.
+
+        Returns:
+            Contrast, shape ``(K, T) + wavelength_nm.shape``.
+
+        Raises:
+            ValueError: If the model has no reflected light.
+        """
+        self._require("reflected")
+        return self._lights(wavelength_nm, geometry, ("reflected",))[0]
+
+    def own_flux_density(self, wavelength_nm: Array, geometry: Geometry) -> Array:
+        """Light that the planets make themselves, at the observer.
+
+        Args:
+            wavelength_nm: Wavelengths [nm], any shape.
+            geometry: Geometry of the ``K`` planets at ``T`` times.
+
+        Returns:
+            Photon flux density [ph s^-1 m^-2 nm^-1], shape
+            ``(K, T) + wavelength_nm.shape``.
+
+        Raises:
+            ValueError: If the model has no light of its own.
+        """
+        self._require("own")
+        return self._lights(wavelength_nm, geometry, ("own",))[1]
+
+    def photon_flux_density(
+        self, wavelength_nm: Array, geometry: Geometry, star=None
+    ) -> Array:
+        """All light of the planets at the observer.
+
+        Args:
+            wavelength_nm: Wavelengths [nm], any shape.
+            geometry: Geometry of the ``K`` planets at ``T`` times.
+            star: The star. A model with own light alone does not need it.
+
+        Returns:
+            Photon flux density [ph s^-1 m^-2 nm^-1], shape
+            ``(K, T) + wavelength_nm.shape``.
+        """
+        contrast, flux = self._lights(wavelength_nm, geometry, self.lights)
+        if contrast is None:
+            return flux
+        contrast = contrast * self._star(star, wavelength_nm, geometry)
+        return contrast if flux is None else contrast + flux
+
+    def contrast(self, wavelength_nm: Array, geometry: Geometry, star=None) -> Array:
+        """All light of the planets over that of the star.
+
+        Args:
+            wavelength_nm: Wavelengths [nm], any shape.
+            geometry: Geometry of the ``K`` planets at ``T`` times.
+            star: The star. A model with reflected light alone does not need it.
+
+        Returns:
+            Planet-to-star flux ratio, shape ``(K, T) + wavelength_nm.shape``.
+        """
+        contrast, flux = self._lights(wavelength_nm, geometry, self.lights)
+        if flux is None:
+            return contrast
+        flux = flux / self._star(star, wavelength_nm, geometry)
+        return flux if contrast is None else contrast + flux
+
+    def _star(self, star, wavelength_nm, geometry):
+        """Flux of the star, shape ``(T,)`` and that of the wavelengths."""
+        if star is None:
+            raise ValueError(f"{type(self).__name__} needs the star here")
+        wave = jnp.asarray(wavelength_nm)
+        flux = star_flux(star, wave.reshape(-1), geometry)
+        return jnp.moveaxis(flux, 0, -1).reshape(*geometry.time_d.shape, *wave.shape)
 
     @property
     def knot_digest(self) -> str | None:
@@ -93,303 +247,55 @@ class AbstractPhysicalModel(eqx.Module):
         """
         return self.knots.nm if self._tabulated else np.empty(0)
 
-    def photon_flux_density(
-        self,
-        wavelength_nm: Array,
-        time_d: Array,
-        *,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        Rp_Rearth: Array,
-        star,
-        dist_pc: Array,
-    ) -> Array:
-        """Planet photons [ph s^-1 m^-2 nm^-1], shape (K, T) + wavelength shape.
-
-        Contrast and its spectral parameters belong to this model. Scene
-        supplies orbix star-relative phase and distance, both (K, T), and
-        Planet supplies radii (K,). Time is (T,) days from the scene epoch.
-        Each wavelength returns stellar photon density times model contrast.
-        Thermal kernels evaluate that product directly to retain dynamic range.
-        No integration or band width enters this method.
-
-        Args:
-            wavelength_nm: Wavelengths [nm], any shape.
-            time_d: Observation times in days from the scene epoch, shape ``(T,)``.
-            phase_angle_rad: Star-planet-observer phase angle [rad], shape ``(K, T)``.
-            star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
-            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``.
-            star: Host ``AbstractStar``, providing the stellar photon flux.
-            dist_pc: Distance of the system from the observer [pc].
-
-        Returns:
-            Photon flux density at the observer [ph s^-1 m^-2 nm^-1], shape
-            ``(K, T) + wavelength_nm.shape``.
-        """
-        wave = jnp.asarray(wavelength_nm)
-
-        def at_wavelength(w):
-            return self._photon_flux_density(
-                w,
-                time_d=time_d,
-                phase_angle_rad=phase_angle_rad,
-                star_planet_distance_AU=star_planet_distance_AU,
-                Rp_Rearth=Rp_Rearth,
-                star=star,
-                dist_pc=dist_pc,
-            )
-
-        values = jax.vmap(at_wavelength)(wave.reshape(-1))
-        return jnp.moveaxis(values, 0, -1).reshape(phase_angle_rad.shape + wave.shape)
-
     def node_photon_flux_density(
-        self,
-        quadrature,
-        resolution,
-        time_d: Array,
-        *,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        Rp_Rearth: Array,
-        star,
-        star_nodes: Array,
-        dist_pc: Array,
+        self, quadrature, resolution, geometry: Geometry, *, star, star_nodes: Array
     ) -> Array:
         """Node-effective planet photon flux density [ph s^-1 m^-2 nm^-1].
 
         The values on the band rule's nodes whose weighted sum with a response
         of degree below a piece's order is the band integral of the planet's
         flux times that response. A model without knots returns its contrast
-        at the nodes times ``star_nodes``, exact to that degree for a smooth
-        contrast under any star. A model that declares knots evaluates its
+        at the nodes times ``star_nodes``, and its own flux there, exact to that degree
+        for smooth spectra under any star. A model that declares knots evaluates its
         flux on the fine grid of the operator ``resolution`` holds for its
-        knots and the star's, and reduces it, exact in both tables. Thermal
-        models override this method to return their flux at the nodes.
+        knots and the star's, and reduces it, exact in both tables.
 
         Args:
             quadrature: Band rule from ``optixstuff.spectral.Quadrature.build``.
             resolution: ``optixstuff.spectral.Resolution`` from
                 ``scene.resolution(quadrature)``.
-            time_d: Observation times in days from the scene epoch, shape ``(T,)``.
-            phase_angle_rad: Star-planet-observer phase angle [rad], shape ``(K, T)``.
-            star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
-            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``.
+            geometry: Geometry of the ``K`` planets at ``T`` times.
             star: Host ``AbstractStar``.
             star_nodes: The host star's node-effective photon flux density on
                 ``quadrature``, times its ``flux_scale``, shape ``(W, Q, T)``.
-            dist_pc: Distance of the system from the observer [pc].
 
         Returns:
             Node-effective photon flux density, shape ``(W, Q, K, T)``.
         """
-        geometry = dict(
-            phase_angle_rad=phase_angle_rad,
-            star_planet_distance_AU=star_planet_distance_AU,
-            Rp_Rearth=Rp_Rearth,
-            star=star,
-            dist_pc=dist_pc,
-        )
         if self._tabulated:
-            try:
-                if resolution.product_slots:
-                    rule = resolution.product_rule(quadrature, product_key(self, star))
-                else:
-                    # A manual merge of quadratures, keys and rules loses the
-                    # slot links. Require the full current grid and factor stamp.
-                    rule = resolution.rule(quadrature, ProductTable(self, star))
-            except LookupError as error:
-                raise LookupError(
-                    f"no rule for {type(self).__name__} under {type(star).__name__}: "
-                    f"{error}. Rebuild with scene.resolution(quadrature)"
-                ) from error
+            rule = self._product_rule(quadrature, resolution, star)
             points = quadrature.nodes_nm if rule.kind == "identity" else rule.fine_nm
-            return rule.apply(self._flux_at(points, time_d, **geometry))
-        nodes = quadrature.nodes_nm
-
-        def at_node(wavelength_nm):
-            return self.contrast_at_time(
-                phase_angle_rad,
-                star_planet_distance_AU,
-                wavelength_nm,
-                Rp_Rearth,
-                time_d=time_d,
-                star=star,
-                dist_pc=dist_pc,
-            )
-
-        contrast = jax.vmap(at_node)(nodes.reshape(-1))
-        contrast = contrast.reshape(nodes.shape + jnp.shape(phase_angle_rad))
-        return contrast * star_nodes[:, :, None, :]
-
-    def _flux_at(self, wavelength_nm, time_d, **geometry):
-        """Photon flux with the wavelength axes first, shape wave + ``(K, T)``."""
-        flux = self.photon_flux_density(wavelength_nm, time_d, **geometry)
-        return jnp.moveaxis(flux, (0, 1), (-2, -1))
-
-    def _photon_flux_density(
-        self,
-        wavelength_nm: Array,
-        *,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        Rp_Rearth: Array,
-        time_d: Array,
-        star,
-        dist_pc: Array,
-    ) -> Array:
-        """Planet photon flux density at the observer [ph/s/m^2/nm].
-
-        The default multiplies ``contrast_at_time`` by stellar flux.
-        Thermal models override this method to evaluate flux directly.
-
-        Args:
-            wavelength_nm: Scalar wavelength [nm].
-            phase_angle_rad: Phase angle [rad], shape ``(K, T)``.
-            star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
-            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``.
-            time_d: Observation times in days from the scene epoch, shape ``(T,)``.
-            dist_pc: Observer distance supplied by the system [pc].
-            star: Host ``AbstractStar``, providing observer flux.
-
-        Returns:
-            Photon flux density, shape ``(K, T)``.
-        """
-        contrast = self.contrast_at_time(
-            phase_angle_rad=phase_angle_rad,
-            star_planet_distance_AU=star_planet_distance_AU,
-            wavelength_nm=wavelength_nm,
-            Rp_Rearth=Rp_Rearth,
-            time_d=time_d,
-            star=star,
-            dist_pc=dist_pc,
+            flux = self.photon_flux_density(points, geometry, star)
+            return rule.apply(jnp.moveaxis(flux, (0, 1), (-2, -1)))
+        contrast, flux = (
+            None if part is None else jnp.moveaxis(part, (0, 1), (-2, -1))
+            for part in self._lights(quadrature.nodes_nm, geometry, self.lights)
         )
-        return contrast * star.photon_flux_density(
-            wavelength_nm, time_d, dist_pc=dist_pc
-        )
+        if contrast is None:
+            return flux
+        contrast = contrast * star_nodes[:, :, None, :]
+        return contrast if flux is None else contrast + flux
 
-    @abstractmethod
-    def contrast(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-    ) -> Array:
-        """Return planet-to-star contrast.
-
-        Args:
-            phase_angle_rad: Star-planet-observer phase angle ``beta``,
-                shape ``(K, T)`` for K planets and T times.
-            star_planet_distance_AU: Star-planet distance, shape ``(K, T)``.
-            wavelength_nm: Scalar wavelength [nm]. Use ``Scene.contrast_cube``
-                to evaluate an array of wavelengths.
-            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``,
-                supplied by the host ``Planet``.
-
-        Returns:
-            Flux-ratio contrast, shape ``(K, T)``.
-        """
-
-    def contrast_at_time(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-        *,
-        time_d: Array,
-        star=None,
-        dist_pc: Array | None = None,
-    ) -> Array:
-        """Return contrast with the observation epochs and the host star available.
-
-        The default forwards the four radiative arguments to ``contrast``
-        and ignores ``time_d`` and ``star``. Existing phase-dependent models
-        therefore keep their behavior without implementing another method.
-        A model whose planet flux does not scale with the star's (thermal
-        emission) overrides this method and divides by the star's flux.
-
-        Args:
-            phase_angle_rad: Phase angle [rad], shape ``(K, T)``.
-            star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
-            wavelength_nm: Scalar wavelength [nm], as accepted by ``contrast``.
-            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``.
-            time_d: Observation times in days from the scene epoch, shape ``(T,)``.
-            star: The host ``AbstractStar``; ``Scene`` always supplies it.
-            dist_pc: Observer distance supplied by the system [pc].
-
-        Returns:
-            Planet-to-star flux ratio, shape ``(K, T)``.
-        """
-        return self.contrast(
-            phase_angle_rad, star_planet_distance_AU, wavelength_nm, Rp_Rearth
-        )
-
-
-class AbstractTimedModel(AbstractPhysicalModel):
-    """A model whose contrast needs the date or the host star, not a phase alone.
-
-    By default the contrast is the model's own flux, ``_photon_flux_density``, over the
-    flux of the star.
-    """
-
-    def contrast(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-    ) -> Array:
-        """Refuse: neither the date nor the star is given here.
-
-        Args:
-            phase_angle_rad: Unused.
-            star_planet_distance_AU: Unused.
-            wavelength_nm: Unused.
-            Rp_Rearth: Unused.
-
-        Raises:
-            ValueError: Always. It points to :meth:`contrast_at_time`.
-        """
-        raise ValueError(
-            f"{type(self).__name__} needs the date and the star. "
-            "Use contrast_at_time(..., time_d=..., star=...)"
-        )
-
-    def contrast_at_time(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-        *,
-        time_d: Array,
-        star=None,
-        dist_pc: Array | None = None,
-    ) -> Array:
-        """Planet flux over the flux of the star at one wavelength.
-
-        Args:
-            phase_angle_rad: Phase angle [rad], shape ``(K, T)``.
-            star_planet_distance_AU: Star-planet distance [AU], shape ``(K, T)``.
-            wavelength_nm: Scalar wavelength [nm].
-            Rp_Rearth: Planet radius [Earth radii], shape ``(K,)``.
-            time_d: Observation times in days from the scene epoch, shape ``(T,)``.
-            star: The host ``AbstractStar``; required.
-            dist_pc: Observer distance supplied by the system [pc].
-
-        Returns:
-            Planet-to-star flux ratio, shape ``(K, T)``.
-        """
-        if star is None:
-            raise ValueError(f"{type(self).__name__} needs the host star")
-        flux = self._photon_flux_density(
-            wavelength_nm,
-            phase_angle_rad=phase_angle_rad,
-            star_planet_distance_AU=star_planet_distance_AU,
-            Rp_Rearth=Rp_Rearth,
-            time_d=time_d,
-            star=star,
-            dist_pc=dist_pc,
-        )
-        return flux / star.photon_flux_density(wavelength_nm, time_d, dist_pc=dist_pc)
+    def _product_rule(self, quadrature, resolution, star):
+        """The operator of this table under the star, from the resolution."""
+        try:
+            if resolution.product_slots:
+                return resolution.product_rule(quadrature, product_key(self, star))
+            # A manual merge of quadratures, keys and rules loses the
+            # slot links. Require the full current grid and factor stamp.
+            return resolution.rule(quadrature, ProductTable(self, star))
+        except LookupError as error:
+            raise LookupError(
+                f"no rule for {type(self).__name__} under {type(star).__name__}: "
+                f"{error}. Rebuild with scene.resolution(quadrature)"
+            ) from error

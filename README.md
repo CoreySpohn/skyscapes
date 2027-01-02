@@ -34,9 +34,9 @@ downstream products.
 
 Orbits are not computed here. They belong to
 [orbix](https://github.com/CoreySpohn/orbix), and a `Scene` composes them.
-`ExoJaxPhysicalModel` uses [ExoJAX](https://github.com/HajimeKawahara/exojax)
-for opacities. With a number of directions it solves for the reflected light
-in skyscapes. With `directions="column"` it uses ExoJAX's two-stream solver.
+`LayeredPhysicalModel` computes the light that a planet reflects and the heat that it
+sends out from its gases, clouds and ground. It reads the lines of the gases with
+[ExoJAX](https://github.com/HajimeKawahara/exojax).
 
 ## Quick start
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from functools import wraps
 from inspect import signature
 from numbers import Integral
@@ -34,7 +35,7 @@ from . import _system_batch
 from ._system_batch import _PAD_ORBIT
 from .field import FieldGalaxies, FieldSources
 from .local_zodi import AbstractLocalZodi
-from .planet import Planet
+from .planet import AbstractPlanet
 from .sources import Sources, _quadrature_stamps, _scene_words
 from .star import AbstractStar, _NodeStar
 
@@ -177,6 +178,13 @@ def _require_distinct_days(time_d):
         )
 
 
+def _one_wavelength(wavelength_nm):
+    """A wavelength without an axis, and a refusal of several."""
+    if np.size(wavelength_nm) != 1:
+        raise ValueError("need one wavelength; use contrast_cube")
+    return wavelength_nm.reshape(()) if np.ndim(wavelength_nm) else wavelength_nm
+
+
 def _batch_method(method):
     """Check the dates and apply an unbatched reader over each leading scene axis."""
     parameters = signature(method)
@@ -303,7 +311,7 @@ class Scene(eqx.Module):
     """
 
     star: AbstractStar
-    planets: tuple[Planet, ...]
+    planets: tuple[AbstractPlanet, ...]
     dynamics: DynamicsSystem
     valid: Array
     disk: AbstractDisk | None = None
@@ -416,16 +424,18 @@ class Scene(eqx.Module):
         Returns:
             The module that holds it and the orbits, in which each value that goes by
             planet is that of this one.
+
+        Raises:
+            ValueError: The scene is a stack of systems.
         """
+        if self.batch_shape:
+            raise ValueError("only_planet takes one system: map over a stack with vmap")
         within = [(group, k) for group in self.planets for k in range(group.n_planets)]
         group, k = within[planet]
-
-        def own(path, x):
-            return x[k] if _system_batch._per_planet(path, x, group.n_planets) else x
-
         row = self.body_index[planet]
         orbit = jax.tree.map(lambda x: x[row], self.dynamics.orbits)
-        return jax.tree_util.tree_map_with_path(own, group), orbit
+        alone = _system_batch._map_planets(lambda x: x[k], group, group.n_planets)
+        return alone, orbit
 
     @property
     def requires_observer(self) -> bool:
@@ -491,7 +501,9 @@ class Scene(eqx.Module):
         """
         self.dust_free = bool(dust_free)
         self.star = star
-        self.planets = (planets,) if isinstance(planets, Planet) else tuple(planets)
+        self.planets = (
+            (planets,) if isinstance(planets, AbstractPlanet) else tuple(planets)
+        )
         self.dynamics = dynamics
         shape = dynamics.planets.mass_Msun.shape
         self.valid = (
@@ -672,7 +684,7 @@ class Scene(eqx.Module):
         Returns:
             The assembled scene.
         """
-        planets = (planets,) if isinstance(planets, Planet) else tuple(planets)
+        planets = (planets,) if isinstance(planets, AbstractPlanet) else tuple(planets)
         count = sum(p.n_planets for p in planets)
         for name, value in dict(
             planet_mass_Msun=planet_mass_Msun,
@@ -812,7 +824,7 @@ class Scene(eqx.Module):
             ValueError: The state shapes or permutation are invalid, or automatic
                 ordering encounters traced inputs or an unbound star-relative state.
         """
-        planets = (planets,) if isinstance(planets, Planet) else tuple(planets)
+        planets = (planets,) if isinstance(planets, AbstractPlanet) else tuple(planets)
         count = sum(p.n_planets for p in planets)
         expected = (count + 1, 3)
         if np.shape(position_AU) != expected or np.shape(velocity_AU_per_d) != expected:
@@ -1305,79 +1317,58 @@ class Scene(eqx.Module):
         return _from_ephemeris(self, time_d, _time_axis(eph))
 
     def _planet_groups(self, geometry):
-        """Prepare each model once and adapt its record to the spectral calls."""
+        """Prepare each model once, with the geometry and the scale of its planets."""
         start = 0
         for planet in self.planets:
             stop = start + planet.n_planets
             group = geometry._group(slice(start, stop))
             mask = group.present
 
-            def fill(path, x, mask=mask):
+            def fill(x, mask=mask):
                 # A mask on the output cannot undo NaNs in a host derivative.
-                if not mask.size or not _system_batch._per_planet(path, x, mask.size):
-                    return x
                 present = mask.reshape((mask.size,) + (1,) * (x.ndim - 1))
                 idle = jnp.where(mask.any(), x[jnp.argmax(mask)], jnp.ones_like(x))
                 return jnp.where(present, x, jax.lax.stop_gradient(idle))
 
-            model = jax.tree_util.tree_map_with_path(fill, planet.physical_model)
+            model = planet.physical_model
+            if mask.size:
+                model = _system_batch._map_planets(fill, model, mask.size)
             model = model.at_geometry(group)
             # An idle slot must stay inside a phase table's domain.
             low, high = model._phase_limits_rad
             phase = group.phase_rad
-            arguments = dict(
-                phase_angle_rad=jnp.where(
-                    mask[:, None], phase, like((low + high) / 2, phase)
-                ),
-                star_planet_distance_AU=group.star_planet_distance_AU,
-                Rp_Rearth=group.Rp_Rearth,
-                time_d=group.time_d,
-                star=self.star,
-                dist_pc=group.dist_pc,
-            )
-            yield model, arguments, jnp.where(mask, planet.flux_scale, 0)
+            phase = jnp.where(mask[:, None], phase, like((low + high) / 2, phase))
+            group = replace(group, phase_rad=phase)
+            yield model, group, jnp.where(mask, planet.flux_scale, 0)
             start = stop
 
-    def _photometry(self, wavelength_nm, time_d, ephemeris, *, flux=False):
-        """Dispatch physical models on star-relative phase/distance, each (K, T).
+    def _photometry(self, wavelength_nm, time_d, ephemeris, read):
+        """Read every model with ``read(model, geometry)``, shape (K, T) + wavelengths.
 
         ``time_d`` is days from the scene epoch.
         """
-        if wavelength_nm is not None and jnp.size(wavelength_nm) != 1:
-            raise ValueError("need one wavelength; use contrast_cube")
-        if wavelength_nm is not None and jnp.ndim(wavelength_nm):
-            wavelength_nm = jnp.asarray(wavelength_nm).reshape(())
         record = self._geometry(time_d, ephemeris)
         values = []
-        for model, arguments, scale in self._planet_groups(record):
-            value = (
-                model.photon_flux_density(wavelength_nm, **arguments)
-                if flux
-                else model.contrast_at_time(wavelength_nm=wavelength_nm, **arguments)
-            )
+        for i, (model, group, scale) in enumerate(self._planet_groups(record)):
+            try:
+                value = read(model, group)
+            except ValueError as error:
+                raise ValueError(f"planets[{i}]: {error}") from error
             values.append(value * scale.reshape(scale.shape + (1,) * (value.ndim - 1)))
-        result = (
-            jnp.concatenate(values, axis=0)
-            if values
-            else jnp.empty(
-                (0, jnp.size(time_d)),
-                dtype=self.dist_pc.dtype
-                if wavelength_nm is None
-                else jnp.result_type(jnp.asarray(wavelength_nm), self.dist_pc),
-            )
-        )
-        return (
-            jnp.where(self.valid[:, None], result, jnp.zeros_like(result))
-            * self.valid[:, None]
-        )
+        if values:
+            result = jnp.concatenate(values, axis=0)
+        else:
+            dtype = jnp.result_type(jnp.asarray(wavelength_nm), self.dist_pc)
+            shape = 0, jnp.size(time_d), *jnp.shape(wavelength_nm)
+            result = jnp.empty(shape, dtype=dtype)
+        valid = self.valid.reshape(self.valid.shape + (1,) * (result.ndim - 1))
+        return jnp.where(valid, result, jnp.zeros_like(result)) * valid
 
     @_batch_method
     def contrasts(
         self, wavelength_nm: Array, time_d: Array, *, ephemeris=None
     ) -> Array:
-        """Per-planet contrast at a scalar wavelength [nm], shape ``(K_total, T)``.
-
-        ``time_d`` is days from the scene epoch.
+        """All light of each planet over that of the star, at one wavelength.
 
         A point read: right for a monochromatic question and for a smooth
         contrast. A band quantity under a rough star (a thermal planet's
@@ -1392,7 +1383,61 @@ class Scene(eqx.Module):
         Returns:
             Planet-to-star flux ratio, dimensionless, shape ``(K_total, T)``.
         """
-        return self._photometry(wavelength_nm, time_d, ephemeris)
+        wave = _one_wavelength(wavelength_nm)
+        return self._photometry(
+            wave, time_d, ephemeris, lambda m, g: m.contrast(wave, g, self.star)
+        )
+
+    @_batch_method
+    def reflected_contrasts(
+        self, wavelength_nm: Array, time_d: Array, *, ephemeris=None
+    ) -> Array:
+        """Light of the star that each planet sends back, over that of the star.
+
+        Args:
+            wavelength_nm: Wavelengths [nm], any shape.
+            time_d: Observation times, days from the scene epoch, shape ``(T,)``.
+            ephemeris: Optional scene ephemeris solved at these dates.
+
+        Returns:
+            Contrast, shape ``(K_total, T) + wavelength_nm.shape``.
+
+        Raises:
+            ValueError: If a planet has no reflected light, or one that cannot be told
+                from its own.
+        """
+        return self._photometry(
+            wavelength_nm,
+            time_d,
+            ephemeris,
+            lambda m, g: m.reflected_contrast(wavelength_nm, g),
+        )
+
+    @_batch_method
+    def own_flux_densities(
+        self, wavelength_nm: Array, time_d: Array, *, ephemeris=None
+    ) -> Array:
+        """Light that each planet makes itself, at the observer.
+
+        Args:
+            wavelength_nm: Wavelengths [nm], any shape.
+            time_d: Observation times, days from the scene epoch, shape ``(T,)``.
+            ephemeris: Optional scene ephemeris solved at these dates.
+
+        Returns:
+            Photon flux density [ph s^-1 m^-2 nm^-1], shape
+            ``(K_total, T) + wavelength_nm.shape``.
+
+        Raises:
+            ValueError: If a planet has no light of its own, or one that cannot be told
+                from the light of its star.
+        """
+        return self._photometry(
+            wavelength_nm,
+            time_d,
+            ephemeris,
+            lambda m, g: m.own_flux_density(wavelength_nm, g),
+        )
 
     @_batch_method
     def contrast_cube(
@@ -1408,10 +1453,13 @@ class Scene(eqx.Module):
         Returns:
             Planet-to-star flux ratio, dimensionless, shape ``(W, K_total, T)``.
         """
-        eph = self.ephemeris(time_d) if ephemeris is None else ephemeris
-        return jax.vmap(lambda w: self.contrasts(w, time_d, ephemeris=eph))(
-            jnp.asarray(wavelengths_nm)
+        values = self._photometry(
+            wavelengths_nm,
+            time_d,
+            ephemeris,
+            lambda m, g: m.contrast(wavelengths_nm, g, self.star),
         )
+        return jnp.moveaxis(values, -1, 0)
 
     def spectral_breaks_nm(self) -> np.ndarray:
         """Union of stellar, planetary, disk and local-zodi wavelength breaks [nm].
@@ -1595,9 +1643,9 @@ class Scene(eqx.Module):
     def _node_planets(self, quadrature, resolution, geometry, star):
         """Node planet flux (W, Q, K, T) under the node star (W, Q, T), with scales."""
         values = []
-        for model, arguments, planet_scale in self._planet_groups(geometry):
+        for model, group, planet_scale in self._planet_groups(geometry):
             value = model.node_photon_flux_density(
-                quadrature, resolution, **arguments, star_nodes=star
+                quadrature, resolution, group, star=self.star, star_nodes=star
             )
             values.append(value * planet_scale[:, None])
         nodes = quadrature.nodes_nm
@@ -1726,10 +1774,10 @@ class Scene(eqx.Module):
     def planet_flux_densities(
         self, wavelength_nm: Array, time_d: Array, *, ephemeris=None
     ) -> Array:
-        """Per-planet flux density [ph/s/m^2/nm], shape ``(K_total, T)``.
+        """All light of each planet at the observer, at one wavelength.
 
-        ``time_d`` is days from the scene epoch. A point read, like
-        :meth:`contrasts`; band quantities come from :meth:`sources`.
+        A point read, like :meth:`contrasts`; band quantities come from
+        :meth:`sources`.
 
         Args:
             wavelength_nm: A single wavelength [nm].
@@ -1741,7 +1789,13 @@ class Scene(eqx.Module):
             Planet photon flux density at the observer [ph s^-1 m^-2 nm^-1],
             shape ``(K_total, T)``.
         """
-        return self._photometry(wavelength_nm, time_d, ephemeris, flux=True)
+        wave = _one_wavelength(wavelength_nm)
+        return self._photometry(
+            wave,
+            time_d,
+            ephemeris,
+            lambda m, g: m.photon_flux_density(wave, g, self.star),
+        )
 
     def __repr__(self) -> str:
         """Tree-shaped summary: star + planets + disk + midplane geometry.

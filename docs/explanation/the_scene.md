@@ -112,18 +112,16 @@ star-planet distance. Third it calls each source's own method with those quantit
 Doing the three steps explicitly, and then asking the scene, gives the same numbers.
 
 ```{code-cell} ipython3
+from skyscapes.geometry import Geometry
+
 times = jnp.linspace(0.0, 365.25, 5)
 
 ephemeris = scene.ephemeris(times)  # step 1
 index = ephemeris.scene_planet_indices
 beta = ephemeris.phase_angle_rad(index, 0)  # step 2
 distance_AU = ephemeris.distance_AU(index, 0)
-by_hand = scene.planets[0].physical_model.contrast(  # step 3
-    phase_angle_rad=beta,
-    star_planet_distance_AU=distance_AU,
-    wavelength_nm=550.0,
-    Rp_Rearth=scene.planets[0].Rp_Rearth,
-)
+seen = Geometry.at_phase(beta, distance_AU, scene.planets[0].Rp_Rearth)
+by_hand = scene.planets[0].physical_model.contrast(550.0, seen)  # step 3
 
 from_scene = scene.contrasts(550.0, times)
 print("phase angle [deg]:", jnp.rad2deg(beta[0]))

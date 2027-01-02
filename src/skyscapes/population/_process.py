@@ -12,13 +12,13 @@ from hwoutils.epoch import Epoch
 from hwoutils.leaves import is_concrete, require_range
 from hwoutils.precision import like, require_float64
 from hwoutils.random import poisson
-from optixstuff.spectral import Knots
 from orbix.equations.orbit import mean_motion
 from orbix.system import Body, SkyFrame, enclosed_mu, jacobi_to_barycentric
 from orbix.system import System as DynamicsSystem
 from orbix.system.frame_orbit import FrameOrbit
 
-from ..physical_model import AbstractPhysicalModel, LambertianPhysicalModel
+from ..geometry import _sizes
+from ..physical_model import TypedPhysicalModel
 from ..scene import Planet, Scene
 from ..scene.scene import _mask_dynamics
 from ..scene.star import AbstractStar
@@ -46,7 +46,6 @@ from ._tables import (
     PlanetTypes,
     _draw_mass_and_radius,
     _mass_radius_log_density,
-    _type_albedo,
 )
 from .orbit_law import OrbitLaw, eccentricity_term
 from .orientation import IsotropicInclination
@@ -118,50 +117,6 @@ class HostStars(eqx.Module):
                     f"star_id must be unique, and {ids[np.argmax(count > 1)]} is not. "
                     "Stars with one ID get the same planets."
                 )
-
-
-class _TypeReflector(AbstractPhysicalModel):
-    """One spectral reflector class, distinguished by a per-planet type leaf.
-
-    Attributes:
-        type_index: Integer index of each planet's type into ``spectrum``.
-        knots: Static wavelength grid of the linear albedo spectra [nm].
-        spectrum: Geometric albedo spectra, shape ``(n_types, n_wavelengths)``.
-    """
-
-    type_index: jax.Array
-    knots: Knots = eqx.field(static=True)
-    spectrum: jax.Array
-
-    def geometric_albedo(self, wavelength_nm):
-        """Interpolate the selected type spectra at a scalar wavelength in nm.
-
-        Args:
-            wavelength_nm: A single wavelength [nm].
-
-        Returns:
-            Geometric albedo of each planet's type, dimensionless, with the
-            shape of ``type_index``.
-        """
-        return _type_albedo(self.type_index, wavelength_nm, self.knots, self.spectrum)
-
-    def contrast(
-        self, phase_angle_rad, star_planet_distance_AU, wavelength_nm, Rp_Rearth
-    ):
-        """Use the existing Lambertian phase law with the type's spectral albedo.
-
-        Args:
-            phase_angle_rad: Star-planet-observer phase angle [rad].
-            star_planet_distance_AU: Star-planet separation [AU].
-            wavelength_nm: A single wavelength [nm].
-            Rp_Rearth: Planet radius [Earth radii].
-
-        Returns:
-            Planet-to-star flux ratio, dimensionless.
-        """
-        return LambertianPhysicalModel(self.geometric_albedo(wavelength_nm)).contrast(
-            phase_angle_rad, star_planet_distance_AU, wavelength_nm, Rp_Rearth
-        )
 
 
 def _relative_orbits(system):
@@ -493,10 +448,11 @@ class OccurrencePopulation(eqx.Module):
             ),
             valid,
         )
-        model = _TypeReflector(
+        # One phase angle: every type is lit as a matte ball is.
+        model = TypedPhysicalModel(
             jnp.where(valid, label, 0),
             self.types.wavelength_nm,
-            self.types.albedo,
+            self.types.albedo[:, None],
         )
         return Scene(
             star,
@@ -726,7 +682,7 @@ class OccurrencePopulation(eqx.Module):
             )
             planet = scene.planets[0]
             label = jnp.where(scene.valid[0], planet.physical_model.type_index[0], 0)
-            radius = jnp.where(scene.valid[0], planet.Rp_Rearth[0], 0.0)
+            radius = jnp.where(scene.valid[0], _sizes(scene)[0][0], 0.0)
             return orbit, mass[0] / _MASS_RATIO, radius, label.astype(jnp.int32)
 
         read = one
@@ -802,8 +758,9 @@ class OccurrencePopulation(eqx.Module):
         """
         a_AU, eccentricity, mass, bound = _bound_orbits(scene)
         planet, table = scene.planets[0], self.occurrence
-        exists = bound & (planet.Rp_Rearth > 0)
-        radius = jnp.where(exists, planet.Rp_Rearth, 1.0)
+        radius = _sizes(scene)[0]
+        exists = bound & (radius > 0)
+        radius = jnp.where(exists, radius, 1.0)
         a_scaled = a_AU / jnp.sqrt(luminosity)
         ia, a_width, in_a = _cell_of(a_scaled, table.a_edges_AU)
         named, in_cell = _mass_radius_log_density(mass, radius)
@@ -970,8 +927,7 @@ class OccurrencePopulation(eqx.Module):
 
         def one(scene, luminosity):
             a_AU, _, _, bound = _bound_orbits(scene)
-            radius = jnp.concatenate([p.Rp_Rearth for p in scene.planets])
-            return bound & earth_like(a_AU, radius, luminosity)
+            return bound & earth_like(a_AU, _sizes(scene)[0], luminosity)
 
         return _per_system(one, system, stars.luminosity_Lsun)
 

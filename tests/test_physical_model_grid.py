@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from hwoutils.testing import ulps
 
+from skyscapes.geometry import Geometry
 from skyscapes.physical_model import (
     GridPhysicalModel,
 )
@@ -34,10 +35,10 @@ def test_grid_returns_grid_value_on_nodes():
     )
     # Interior phase in radians: 90 deg = pi/2
     result = model.contrast(
-        phase_angle_rad=jnp.array([[jnp.pi / 2]]),
-        star_planet_distance_AU=jnp.array([[1.0]]),  # ignored by GridPhysicalModel
-        wavelength_nm=jnp.array([600.0]),
-        Rp_Rearth=jnp.array([1.0]),  # ignored by GridPhysicalModel
+        600.0,
+        Geometry.at_phase(
+            jnp.array([[jnp.pi / 2]]), jnp.array([[1.0]]), jnp.array([1.0])
+        ),
     )
     assert jnp.allclose(result, 0.1, rtol=1e-6)
 
@@ -58,10 +59,12 @@ def test_grid_multiple_planets_independent():
         knots=wl, phase_angle_deg=phase_deg, contrast_grid=grids, held="linear"
     )
     result = model.contrast(
-        phase_angle_rad=jnp.array([[jnp.pi / 3], [jnp.pi / 3]]),
-        star_planet_distance_AU=jnp.array([[1.0], [1.0]]),
-        wavelength_nm=jnp.array([600.0]),
-        Rp_Rearth=jnp.array([1.0, 2.0]),
+        600.0,
+        Geometry.at_phase(
+            jnp.array([[jnp.pi / 3], [jnp.pi / 3]]),
+            jnp.array([[1.0], [1.0]]),
+            jnp.array([1.0, 2.0]),
+        ),
     )
     assert jnp.allclose(result[0], 0.1, rtol=1e-6)
     assert jnp.allclose(result[1], 0.2, rtol=1e-6)
@@ -86,10 +89,12 @@ def test_grid_handles_x64_query_against_float32_cube():
     )
 
     result = model.contrast(
-        phase_angle_rad=jnp.array([[jnp.pi / 2]], dtype=jnp.float64),
-        star_planet_distance_AU=jnp.array([[1.0]], dtype=jnp.float64),
-        wavelength_nm=jnp.array(600.0, dtype=jnp.float64),
-        Rp_Rearth=jnp.asarray([1.0], dtype=jnp.float32),
+        jnp.array(600.0, dtype=jnp.float64),
+        Geometry.at_phase(
+            jnp.array([[jnp.pi / 2]], dtype=jnp.float64),
+            jnp.array([[1.0]], dtype=jnp.float64),
+            jnp.asarray([1.0], dtype=jnp.float32),
+        ),
     )
     # Result follows the promoted dtype (float64).
     assert result.dtype == jnp.float64
@@ -116,7 +121,9 @@ def test_grid_refuses_extrapolation():
     def read(wave, phase_deg):
         # The second date is inside: one bad date is enough for a refusal.
         phase = jnp.deg2rad(jnp.array([[phase_deg, 60.0]]))
-        return model.contrast(phase, jnp.ones((1, 2)), wave, jnp.ones(1))[0, 0]
+        return model.contrast(
+            wave, Geometry.at_phase(phase, jnp.ones((1, 2)), jnp.ones(1))
+        )[0, 0]
 
     for fn in (read, eqx.filter_jit(read)):
         for wave, phase, corner in (
@@ -148,9 +155,9 @@ def test_grid_reads_an_integer_phase():
         jnp.ones((1, 2, 3)),
         held="linear",
     )
-    read = (jnp.zeros((1, 1), dtype=jnp.int8), jnp.ones((1, 1)), 550.0, jnp.ones(1))
+    view = Geometry.at_phase(jnp.zeros((1, 1), dtype=jnp.int8), 1, 1)
     for fn in (model.contrast, eqx.filter_jit(model.contrast)):
-        assert fn(*read) == 1.0
+        assert fn(550.0, view) == 1.0
 
 
 def test_table_out_of_order_is_refused():
@@ -171,6 +178,7 @@ def test_single_phase_keeps_spectral_interpolation():
         [400.0, 600.0], [90.0], jnp.array([[[0.25], [0.75]]]), held="linear"
     )
     out = model.contrast(
-        jnp.array([[jnp.pi / 2]]), jnp.ones((1, 1)), 500.0, jnp.ones(1)
+        500.0,
+        Geometry.at_phase(jnp.array([[jnp.pi / 2]]), jnp.ones((1, 1)), jnp.ones(1)),
     )
     np.testing.assert_array_equal(out, [[0.5]])

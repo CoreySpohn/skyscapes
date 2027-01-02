@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 from hwoutils.lazy import lazy_names
 
-from ._layers import Reflection, reflect
-from .base import AbstractPhysicalModel, AbstractTimedModel
+from ._layers import AbstractResponse, EvenResponse, Response, respond
+from .base import AbstractPhysicalModel
 from .blackbody import BlackbodyPhysicalModel
 from .cached import PrecomputedPhysicalModel
 from .grid import GridPhysicalModel
@@ -15,28 +15,28 @@ from .grid_emission import GridEmissionModel
 from .lambertian import LambertianPhysicalModel, lambert_phase, reflected_contrast
 from .sum import SumPhysicalModel
 from .time_series import TimeSeriesPhysicalModel
+from .typed import TypedPhysicalModel
 
 if TYPE_CHECKING:
-    from .exojax import ExoJaxEmissionModel, ExoJaxPhysicalModel
+    from .atmosphere import LayeredPhysicalModel
 
-__getattr__, __dir__ = lazy_names(
-    __name__, {"ExoJaxEmissionModel": "exojax", "ExoJaxPhysicalModel": "exojax"}
-)
+__getattr__, __dir__ = lazy_names(__name__, {"LayeredPhysicalModel": "atmosphere"})
 
 __all__ = [
     "AbstractPhysicalModel",
-    "AbstractTimedModel",
+    "AbstractResponse",
     "BlackbodyPhysicalModel",
-    "ExoJaxEmissionModel",
-    "ExoJaxPhysicalModel",
+    "EvenResponse",
     "GridEmissionModel",
     "GridPhysicalModel",
     "LambertianPhysicalModel",
+    "LayeredPhysicalModel",
     "PrecomputedPhysicalModel",
-    "Reflection",
+    "Response",
     "SumPhysicalModel",
     "TimeSeriesPhysicalModel",
+    "TypedPhysicalModel",
     "lambert_phase",
-    "reflect",
     "reflected_contrast",
+    "respond",
 ]

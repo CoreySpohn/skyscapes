@@ -130,27 +130,24 @@ $$
 
 where $\Phi$ is the Lambert phase function, one at $\beta = 0$ and zero at 180 degrees:
 the brightness at a phase angle over that at full phase. Now ask the library for the
-whole curve, for two albedos. A physical model's
-`contrast` method is the phase-only question: a phase angle, a distance and a
-wavelength in, a contrast out. The scene asks the time-aware `contrast_at_time`, which
-the [physical models](../explanation/physical_models.md) page covers.
+whole curve, for two albedos. A physical model takes wavelengths and a
+`Geometry`, the record of where the planets are, and gives a contrast back. A scene
+makes the geometry from the orbit. `Geometry.at_phase` makes one without an orbit, from
+phase angles, a distance in AU and a radius in Earth radii.
 
-Phase and distance have shape `(K, T)` for `K` planets and `T` times. Here we
-sample 181 phases in place of times. `[None, :]` adds a leading axis for one
-planet. `jnp.ones(1)` gives one radius per planet in Earth radii.
+The phases have shape `(K, T)` for `K` planets and `T` times. Here we sample 181 phases
+in place of times, and `[None, :]` adds a leading axis for one planet.
 
 ```{code-cell} ipython3
+from skyscapes.geometry import Geometry
+
 beta = jnp.linspace(0.0, jnp.pi, 181)[None, :]
+seen = Geometry.at_phase(beta, 1.0, 1.0)  # 1 AU from the star, 1 Earth radius
 
 
 def lambert_contrast(albedo):
     model = LambertianPhysicalModel(Ag=jnp.array([albedo]))
-    return model, model.contrast(
-        phase_angle_rad=beta,
-        star_planet_distance_AU=jnp.ones_like(beta),
-        wavelength_nm=550.0,
-        Rp_Rearth=jnp.ones(1),
-    )
+    return model, model.contrast(550.0, seen)
 
 
 model, contrast = lambert_contrast(0.3)
@@ -306,12 +303,7 @@ ephemeris = scene.ephemeris(times)
 index = ephemeris.scene_planet_indices  # which bodies in the ephemeris are planets
 phase = ephemeris.phase_angle_rad(index, 0)  # body 0, the star, is the reference
 distance_AU = ephemeris.distance_AU(index, 0)
-by_hand = model.contrast(
-    phase_angle_rad=phase,
-    star_planet_distance_AU=distance_AU,
-    wavelength_nm=550.0,
-    Rp_Rearth=planet.Rp_Rearth,
-)
+by_hand = model.contrast(550.0, Geometry.at_phase(phase, distance_AU, planet.Rp_Rearth))
 print("phase angle [deg]:", jnp.rad2deg(phase[0]))
 print("star-planet distance [AU]:", distance_AU[0])
 print("largest difference from the scene:", float(jnp.max(jnp.abs(by_hand - scene.contrasts(550.0, times)))))

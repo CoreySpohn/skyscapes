@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 from hwoutils.constants import d2s
 from hwoutils.leaves import as_float_leaf
@@ -15,6 +16,34 @@ from orbix.system import (
     phase_angle_rad,
     rotate,
 )
+
+
+class Spin(eqx.Module):
+    """How planets turn about their own axes, one number for each planet.
+
+    The axis is the normal of the orbit, tilted by ``obliquity_rad`` toward
+    ``azimuth_rad``. That is measured in the direction of orbital motion from the mean
+    longitude at the scene epoch. A fit that changes that longitude or the orbital plane
+    turns the axis with it. Quoting the same orbit at another element epoch leaves it
+    fixed.
+
+    For Earth use 23.4 degrees of tilt (in radians). At the June solstice the north pole
+    leans toward the Sun, so its azimuth is the true anomaly of that solstice from
+    periastron plus pi, minus the mean anomaly at the scene epoch.
+
+    Attributes:
+        period_s: Sidereal rotation period [s], about 86164 for Earth. A planet that
+            always shows its star one side has the period of its orbit.
+        obliquity_rad: Tilt of the axis from the normal of the orbit [rad].
+        azimuth_rad: Direction toward which it is tilted [rad].
+        longitude_rad: Longitude of the prime meridian at the scene epoch [rad], from
+            the tilted azimuth direction. It advances by the right-hand rule.
+    """
+
+    period_s: Array = eqx.field(converter=as_float_leaf)
+    obliquity_rad: Array = eqx.field(converter=as_float_leaf)
+    azimuth_rad: Array = eqx.field(converter=as_float_leaf)
+    longitude_rad: Array = eqx.field(converter=as_float_leaf)
 
 
 class Geometry(eqx.Module):
@@ -36,10 +65,12 @@ class Geometry(eqx.Module):
     from the original displacement: normalizing that first can change the last
     bit, and acos loses narrow crescents.
     Radii, masses and presence are (K,). Nonpositive or missing masses
-    appear as NaN here and count as zero in the orbital solve. Ignore finite
-    fills where present is false. The rows of epoch_axes (K,3,3) are the
+    appear as NaN here and count as zero in the orbital solve. An
+    effective temperature teff_K (K,) that the planet does not know is NaN.
+    Ignore finite fills where present is false. The rows of epoch_axes (K,3,3) are the
     Jacobi mean-longitude direction at the scene epoch, the direction a
-    quarter turn ahead and the orbit normal, in sky coordinates.
+    quarter turn ahead and the orbit normal, in sky coordinates. The spin is NaN for a
+    planet that states none, and None if no planet states one.
     """
 
     star_direction: Array
@@ -55,44 +86,108 @@ class Geometry(eqx.Module):
     present: Array
     time_d: Array = eqx.field(converter=as_float_leaf)
     phase_rad: Array
+    teff_K: Array
+    spin: Spin | None = None
 
-    def body_direction(
-        self,
-        direction: Array,
+    @classmethod
+    def at_phase(
+        cls,
+        phase_rad: Array,
+        star_planet_distance_AU: Array,
+        Rp_Rearth: Array,
         *,
-        period_s: Array,
-        obliquity_rad: Array,
-        azimuth_rad: Array,
-        longitude_rad: Array,
-    ) -> Array:
+        dist_pc: Array = 10.0,
+        mass_Msun: Array = jnp.nan,
+        teff_K: Array = jnp.nan,
+        time_d: Array | None = None,
+        spin: Spin | None = None,
+    ) -> "Geometry":
+        """Geometry of planets at given phases, to read a model without orbits.
+
+        The star lies east of the observer's line as seen from each planet, and nothing
+        moves. A Scene is the way to a planet on an orbit.
+
+        Args:
+            phase_rad: Star-planet-observer phase angles [rad], shape (K, T).
+            star_planet_distance_AU: Distances from the star [AU], of a shape that fits.
+            Rp_Rearth: Radii [Earth radii], shape (K,) or one number.
+            dist_pc: Distance of the observer [pc].
+            mass_Msun: Masses [solar masses], shape (K,) or one number; NaN if unknown.
+            teff_K: Effective temperatures [K], in the same way.
+            time_d: Times [days], shape (T,), zero by default.
+            spin: How the planets turn, to read a map. The axes of the orbit are east,
+                north and away here. An obliquity and an azimuth of ``pi / 2`` put the
+                north pole up, with the prime meridian toward the observer at day 0.
+
+        Returns:
+            The record.
+        """
+        phase = as_float_leaf(phase_rad)
+        if phase.ndim != 2:
+            raise ValueError(
+                f"phase_rad has the shape {phase.shape}: give (planets, times), so "
+                "[[1.2]] for one planet at one time"
+            )
+        planets, times = phase.shape
+        distance, dist, radius, mass, teff = (
+            like(x, phase)
+            for x in (star_planet_distance_AU, dist_pc, Rp_Rearth, mass_Msun, teff_K)
+        )
+        distance = jnp.broadcast_to(distance, phase.shape)
+        zero = jnp.zeros_like(phase)
+        east = -jnp.sin(phase) * distance / dist
+        return cls(
+            star_direction=jnp.stack([jnp.sin(phase), zero, -jnp.cos(phase)], -1),
+            observer_direction=like([0, 0, -1], phase),
+            star_planet_distance_AU=distance,
+            dist_pc=dist,
+            offset_arcsec=jnp.stack([east, zero], -1),
+            planet_rv_m_per_s=zero,
+            star_rv_m_per_s=zero[:1].reshape(-1),
+            epoch_axes=jnp.broadcast_to(jnp.eye(3, dtype=phase.dtype), (planets, 3, 3)),
+            Rp_Rearth=jnp.broadcast_to(radius, (planets,)),
+            mass_Msun=jnp.broadcast_to(mass, (planets,)),
+            present=jnp.ones(planets, bool),
+            time_d=jnp.zeros(times, phase.dtype) if time_d is None else time_d,
+            phase_rad=phase,
+            teff_K=jnp.broadcast_to(teff, (planets,)),
+            spin=spin,
+        )
+
+    def body_direction(self, direction: Array, spin: Spin | None = None) -> Array:
         """Express a sky direction in the rotating planet frame, shape (K,T,3).
 
-        Supply star_direction or observer_direction and one value per planet
-        for each spin parameter. Tilt the orbit normal by obliquity_rad
-        toward azimuth_rad, measured in the direction of orbital motion
-        from the mean longitude at the scene epoch. A fit that changes
-        that longitude or the orbital plane turns the spin axis with it.
-        Quoting the same orbit at another element epoch leaves it fixed.
+        Args:
+            direction: Direction in the sky, as star_direction or observer_direction.
+            spin: How the planets turn, by default what their Planet states.
 
-        For Earth use 23.4 degrees of tilt (in radians). At the June
-        solstice the north pole leans toward the Sun, so its azimuth is
-        the true anomaly of that solstice from periastron plus pi, minus
-        the mean anomaly at the scene epoch.
+        Returns:
+            Parts along three axes: the prime meridian at the equator, the equator a
+            quarter turn east of it, and the north pole.
 
-        At zero longitude the prime meridian points along the tilted
-        azimuth direction. It starts at longitude_rad at the scene epoch
-        and advances by the right-hand rule about the pole. The sidereal
-        rotation period is period_s in seconds (about 86164 for Earth).
+        Raises:
+            ValueError: If no planet states a spin.
+            EquinoxRuntimeError: If one of several states none.
         """
+        spin = self.spin if spin is None else spin
+        if spin is None:
+            raise ValueError("no spin is known here: give the Planet a spin")
+        spin = eqx.error_if(
+            spin,
+            jnp.any(jnp.isnan(spin.period_s) & self.present),
+            "a planet here states no spin: give its Planet a spin",
+        )
+        # An idle slot states none, and must not spoil the slopes of the others.
+        spin = jax.tree.map(lambda x: jnp.where(self.present, x, 1.0), spin)
         sky = jnp.broadcast_to(direction, self.star_direction.shape)
         orbit = jnp.einsum("kij,ktj->kti", self.epoch_axes, sky)
-        longitude = longitude_rad[:, None] + 2 * jnp.pi * (
-            self.time_d * d2s / period_s[:, None]
+        longitude = spin.longitude_rad[:, None] + 2 * jnp.pi * (
+            self.time_d * d2s / spin.period_s[:, None]
         )
-        turn = from_axis_angle([0.0, 0.0, 1.0], -azimuth_rad)
-        tilt = from_axis_angle([0.0, 1.0, 0.0], -obliquity_rad)
-        spin = from_axis_angle([0.0, 0.0, 1.0], -longitude)
-        return rotate(spin, rotate(tilt[:, None], rotate(turn[:, None], orbit)))
+        turn = from_axis_angle([0.0, 0.0, 1.0], -spin.azimuth_rad)
+        tilt = from_axis_angle([0.0, 1.0, 0.0], -spin.obliquity_rad)
+        day = from_axis_angle([0.0, 0.0, 1.0], -longitude)
+        return rotate(day, rotate(tilt[:, None], rotate(turn[:, None], orbit)))
 
     def _group(self, slots):
         """Slice planet fields together, sharing the clock and observer."""
@@ -107,6 +202,8 @@ class Geometry(eqx.Module):
             mass_Msun=self.mass_Msun[slots],
             present=self.present[slots],
             phase_rad=self.phase_rad[slots],
+            teff_K=self.teff_K[slots],
+            spin=jax.tree.map(lambda x: x[slots], self.spin),
         )
 
 
@@ -129,16 +226,35 @@ def _observables(ephemeris, indices):
     )
 
 
+def _joined_spins(planets):
+    """The spins of all planets of a scene, NaN where there is none."""
+    if all(planet.spin is None for planet in planets):
+        return None
+
+    def stated(planet):
+        nothing = jnp.full_like(planet.flux_scale, jnp.nan)
+        return planet.spin or Spin(*[nothing] * 4)
+
+    return jax.tree.map(lambda *x: jnp.concatenate(x), *map(stated, planets))
+
+
+def _sizes(scene):
+    """Radii [Earth radii] and effective temperatures [K] of a scene's planets."""
+    if not scene.planets:
+        return (jnp.empty(0, dtype=scene.planet_mass_Msun.dtype),) * 2
+    first, found = 0, []
+    for planet in scene.planets:
+        slots = slice(first, first := first + planet.n_planets)
+        found.append(planet.size(scene.planet_mass_Msun[slots], scene.valid[slots]))
+    return tuple(jnp.concatenate(x) for x in zip(*found, strict=True))
+
+
 def _from_ephemeris(scene, time_d, eph):
     """Attach scene-order physical properties to the already solved states."""
     indices = eph.scene_planet_indices
     distance, phase, offsets, star = _observables(eph, indices)
     mask = scene.valid
-    radius = (
-        jnp.concatenate([planet.Rp_Rearth for planet in scene.planets])
-        if scene.planets
-        else jnp.empty(0, dtype=distance.dtype)
-    )
+    radius, teff = _sizes(scene)
     dynamics = scene._masked_dynamics()
     orbit = dynamics.orbits
     # Orbix's first axis follows mean longitude at the elements' epoch.
@@ -161,6 +277,8 @@ def _from_ephemeris(scene, time_d, eph):
         present=mask,
         time_d=time_d,
         phase_rad=phase,
+        teff_K=teff,
+        spin=_joined_spins(scene.planets),
     )
 
 

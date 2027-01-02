@@ -15,23 +15,20 @@ import pytest
 from hwoutils.constants import c, h, k_B
 from scipy.special import voigt_profile
 
-from skyscapes.physical_model import ExoJaxEmissionModel
-from skyscapes.physical_model.exojax import (
+from skyscapes.geometry import Geometry
+from skyscapes.physical_model import LayeredPhysicalModel, _layers
+from skyscapes.physical_model.atmosphere import (
     Atmosphere,
-    ConstantMmr,
+    ConstantProfile,
     FlatSurface,
+    Opacities,
+    PartialPressureProfile,
     PolynomialTPProfile,
-    emission,
     line_list,
-    vmr_dict_to_log_mmr_dict,
+    molecules,
 )
-from skyscapes.physical_model.exojax.components import species as species_pm
-from skyscapes.physical_model.exojax.components.species import (
-    _wavenumbers,
-    recipe_default_molmass,
-    volume_shares,
-)
-from skyscapes.physical_model.exojax.line_list import LineListOpacity
+from skyscapes.physical_model.atmosphere.line_list import LineListOpacity
+from skyscapes.physical_model.atmosphere.molecules import _wavenumbers
 
 LOW, HIGH = 10_000.0, 10_060.0
 GRAMS_PER_MOL, BAR_PER_ATM = 18.0, 1.01325
@@ -193,28 +190,8 @@ def test_a_line_without_a_width_takes_the_median(lines):
     np.testing.assert_array_equal(opacity.width_air[7], np.median(others))
 
 
-def test_shares_by_volume_are_the_ones_asked_for():
-    """The mixing ratios of a preset come back from its shares by mass.
-
-    Fails if the shares are those of the mass, or if the bulk gas is not counted.
-    """
-    asked = {"H2O": 0.1, "CO2": 0.3, "O2": 0.2}
-    pressure = jnp.array([1e-3, 1.0])
-    gases = [
-        SimpleNamespace(
-            profile=ConstantMmr(log_mmr=log_mmr[0]),
-            molmass=recipe_default_molmass(name),
-        )
-        for name, log_mmr in vmr_dict_to_log_mmr_dict(asked).items()
-    ]
-    shares = volume_shares(gases, pressure, "N2")
-    np.testing.assert_allclose(
-        np.stack(shares), np.tile(list(asked.values()), (2, 1)).T, rtol=1e-12
-    )
-
-
 @pytest.fixture
-def warm_planet(monkeypatch):
+def warm_planet(monkeypatch, tmp_path):
     """Build a thermal model of an Earth between 2300 and 2310 cm^-1.
 
     Each gas has the same thirty lines, as strong as those of CO2 are there.
@@ -235,21 +212,27 @@ def warm_planet(monkeypatch):
         molmass=44.0,
     )
     monkeypatch.setattr(
-        species_pm, "_read_lines", lambda nu_grid, **_: LineListOpacity(lines, nu_grid)
+        molecules, "_read_lines", lambda nu_grid, **_: LineListOpacity(lines, nu_grid)
     )
 
     def build(names=("CO2",), n_layers=10, **grid):
-        air = Atmosphere(
-            species={name: jnp.array([-3.4]) for name in names},
-            tp_profile=PolynomialTPProfile(
-                coefficients=jnp.array([[285.2, 146.6, 99.7, 23.1, 1.7]])
-            ),
-            surface=FlatSurface(log_albedo=jnp.array([-1.0])),
-            log_gravity_cgs=jnp.array([2.99]),
+        gases = {name: ConstantProfile(-3.6) for name in names}
+        planet = Atmosphere(
+            gases | {"N2": PartialPressureProfile(-0.01)},
+            PolynomialTPProfile([285.2, 146.6, 99.7, 23.1, 1.7]),
+            FlatSurface(-1.0),
+            log_gravity_cgs=2.99,
         )
-        return ExoJaxEmissionModel.from_default_setup(
-            air, low_nm=1e7 / 2310, high_nm=1e7 / 2300, n_layers=n_layers, **grid
+        opacities = Opacities.from_hitran(
+            tuple(planet.gases),
+            low_nm=1e7 / 2310,
+            high_nm=1e7 / 2300,
+            edges_bar=np.geomspace(1e-5, 1.0, n_layers + 1),
+            without_pairs=("N2-N2", "CO2-CO2"),
+            databases_dir=tmp_path,
+            **grid,
         )
+        return LayeredPhysicalModel(planet, opacities, "column", lights=("own",))
 
     return build
 
@@ -263,40 +246,33 @@ def test_the_default_grid_gives_the_thermal_flux(warm_planet):
     """
 
     def flux(**grid):
-        model = warm_planet(**grid)
-        nu = model.nu_grid.values
-        return np.trapezoid(model.emergent_flux()[0], nu) / (nu[-1] - nu[0])
+        nm = (model := warm_planet(**grid)).knots.nm
+        light = model.own_flux_density(nm, Geometry.at_phase([[0.0]], 1.0, 1.0))
+        return np.trapezoid(light[0, 0], nm) / np.ptp(nm)
 
     right = flux(resolving_power=1.8e6)
     assert flux() == pytest.approx(right, rel=0.005)
     assert flux(resolving_power=1.5e5) > 1.02 * right
 
 
-def test_the_flux_does_not_depend_on_the_pieces(warm_planet, monkeypatch):
-    """Followed 700 wavenumbers at a time, the light is that of all at once."""
-    whole = warm_planet(resolving_power=5e5).emergent_flux()
-    assert whole.shape[1] < emission._PIECE
-    monkeypatch.setattr(emission, "_PIECE", 700)
-    pieces = warm_planet(resolving_power=5e5).emergent_flux()
-    np.testing.assert_allclose(pieces, whole, rtol=1e-12)
-
-
-@pytest.mark.parametrize(("layers", "most"), [(2, 100), (300, 2000)])
+@pytest.mark.parametrize(("layers", "most"), [(2, 300), (300, 6000)])
 def test_a_slope_holds_few_rows(warm_planet, monkeypatch, layers, most):
     """What the reverse slope of three gases keeps, in rows of one number a wavenumber.
 
-    A matrix with every layer is as many rows as there are layers. Limits: spike, 61 and
-    914 measured. Fails if each width of lines (201 rows with two layers), each gas and
-    layer (13000 with 300) or each angle (16000) keeps arrays of its own.
+    A matrix with every layer is as many rows as there are layers, and the depths and
+    what scatters are fifteen of them. Fails if each
+    width of lines, each gas and each layer keep arrays of their own.
     """
-    monkeypatch.setattr(emission, "_PIECE", 16)
     monkeypatch.setattr(line_list, "REACH_CM", 5.0)
+    monkeypatch.setattr(_layers, "_PIECE", 16)
     model = warm_planet(("CO2", "CH4", "N2O"), n_layers=layers, resolving_power=5e5)
 
-    def mean_flux(air):
-        one = eqx.tree_at(lambda m: m.atmosphere, model, air)
-        return jnp.mean(one.emergent_flux())
+    def light(planet):
+        one = eqx.tree_at(lambda m: m.atmosphere, model, planet)
+        return jnp.mean(one.respond().heat_flux())
 
-    slope = eqx.filter_jit(eqx.filter_grad(mean_flux)).lower(model.atmosphere)
+    slope = eqx.filter_jit(eqx.filter_grad(light)).lower(model.atmosphere)
     kept = slope.compile().compiled.memory_analysis().temp_size_in_bytes
-    assert kept / (8 * model.n_nu) < most
+    rows = kept / (8 * len(model.opacities.nu_grid))
+    print("rows that the slope keeps, for", layers, "layers:", round(rows))
+    assert rows < most

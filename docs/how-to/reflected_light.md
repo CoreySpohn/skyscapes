@@ -16,10 +16,11 @@ clouds at two phases.
 
 ## One layer of gas over the ground
 
-{func}`~skyscapes.physical_model.reflect` solves an atmosphere from the star to the ground and back. It knows no
+{func}`~skyscapes.physical_model.respond` solves an atmosphere from the star to the ground and back. It knows no
 gases. It takes the optical depth of each layer (top first), the share of it that each kind of scatterer
 scatters, the shape of that scattering, the albedo of the ground, and a number of directions. One solve
-serves every phase angle.
+serves every phase angle. Every array starts with an axis of columns, because a planet can be part clear and part
+clouded. Here there is one column.
 
 Here one layer absorbs and does not scatter, over a ground that reflects 15 percent. Its optical depth is different at each of
 the four "wavelengths" of the example.
@@ -31,20 +32,19 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 
-from skyscapes.physical_model import reflect
+from skyscapes.physical_model import respond
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
 
 depth = np.array([0.0, 0.1, 0.3, 1.0])
-scatters = jnp.zeros((1, 1, 4))  # (kinds, layers, wavelengths): nothing scatters
-even = np.zeros((128, 1))  # how it would scatter, as Legendre moments
-even[0] = 1.0
-ground = jnp.full(4, 0.15)
-solved = reflect(jnp.asarray(depth)[None], scatters, even, ground, 6)
+scatters = np.zeros((1, 1, 1, 4))  # (columns, kinds, layers, wavelengths): nothing
+even = np.ones((1, 1, 1))  # how it would scatter, as Legendre moments
+ground = np.full((1, 4), 0.15)
+solved = respond(depth[None, None], scatters, even, ground, directions=6)
 
 phases_deg = np.array([60.0, 120.0])  # 0 is a full planet, 180 a new one
-curve = np.asarray(solved.contrast_curve(jnp.radians(phases_deg)))
+curve = np.asarray(solved.contrast_curve(jnp.radians(phases_deg))[0])
 print(curve.round(4))
 ```
 
@@ -85,17 +85,19 @@ ax.legend(frameon=False)
 plt.show()
 ```
 
-The dots are `reflect` and the lines the sum. The same gas takes more light from the crescent than from the
+The dots are `respond` and the lines the sum. The same gas takes more light from the crescent than from the
 gibbous planet. A model that has one spectrum for all phases cannot know that.
 
 ## An Earth with water
 
-{class}`~skyscapes.physical_model.ExoJaxPhysicalModel` gives `reflect` a real atmosphere. An
-{class}`~skyscapes.physical_model.exojax.Atmosphere` says what the planet is: how much of each gas, as the
-logarithm of its share of the mass, the temperatures, the ground, the clouds and the gravity. Here half of the planet lies under
-a cloud. `cloud_cover` is that half, and the rest is clear sky.
+{class}`~skyscapes.physical_model.LayeredPhysicalModel` gives `respond` a real atmosphere. An
+{class}`~skyscapes.physical_model.atmosphere.Atmosphere` says what the planet is. One bar of nitrogen weighs on the ground. Water
+makes up half a percent of the molecules, given as a logarithm. The ground reflects 15 percent. `columns` names a second kind of place,
+which differs from the first by its cloud, and `cover` puts half of the planet under it.
 
-Water absorbs in many thousand narrow lines, and they come from the [HITRAN](https://hitran.org) database. **The first time that you
+Water absorbs in many thousand narrow lines, and they come from the [HITRAN](https://hitran.org) database.
+{class}`~skyscapes.physical_model.atmosphere.Opacities` reads them for one range of wavelengths, and for layers between the
+pressures that you give. **The first time that you
 use a gas its list is downloaded** to `~/.cache/skyscapes/exojax`. That takes a few minutes and 90 MB for
 water, and no account. Because of it the block below is shown and not run.
 
@@ -103,67 +105,69 @@ water, and no account. Because of it the block below is shown and not run.
 import jax
 import jax.numpy as jnp
 import numpy as np
-from skyscapes.physical_model import ExoJaxPhysicalModel, PrecomputedPhysicalModel
-from skyscapes.physical_model.exojax import (
+from skyscapes.geometry import Geometry
+from skyscapes.physical_model import LayeredPhysicalModel, PrecomputedPhysicalModel
+from skyscapes.physical_model.atmosphere import (
     Atmosphere,
+    Column,
+    ConstantProfile,
+    EvenCover,
     FlatSurface,
     GrayCloud,
+    Opacities,
+    PartialPressureProfile,
     PowerLawTPProfile,
 )
 
 jax.config.update("jax_enable_x64", True)
 
-air = Atmosphere(
-    species={"H2O": jnp.array([-2.5])},  # 0.3 percent of the mass
-    tp_profile=PowerLawTPProfile(
-        T_eq_K=jnp.array([288.0]), T_alpha=jnp.array([0.07])
-    ),
-    surface=FlatSurface(log_albedo=jnp.log10(jnp.array([0.15]))),
-    clouds=GrayCloud(
-        log_pressure_bar=jnp.log10(jnp.array([0.7])),
-        log_opt_depth=jnp.array([1.0]),
-    ),
-    cloud_cover=jnp.array([0.5]),
-    log_gravity_cgs=jnp.array([2.99]),
+cloud = GrayCloud(log_pressure_bar=np.log10(0.7), log_opt_depth=1.0)
+earth = Atmosphere(
+    gases={
+        "N2": PartialPressureProfile(log_pressure_bar=0.0),  # 1 bar at the ground
+        "H2O": ConstantProfile(log_vmr=-2.3),  # 0.5 percent of the molecules
+    },
+    tp_profile=PowerLawTPProfile(T_eq_K=288.0, T_alpha=0.07),
+    surface=FlatSurface(log_albedo=np.log10(0.15)),
+    columns=(Column(clouds=cloud),),
+    cover=EvenCover([0.5]),
+    log_gravity_cgs=2.99,
 )
-model = ExoJaxPhysicalModel.from_default_setup(
-    air,
-    directions=6,
+opacities = Opacities.from_hitran(
+    ("N2", "H2O"),
     low_nm=870.0,
     high_nm=990.0,
-    n_layers=50,
+    edges_bar=np.geomspace(1e-5, 1.1, 51),
 )
-earth = PrecomputedPhysicalModel.from_physical_model(model)  # the slow part, once
-earth.save("earth_870_990.npz")
+model = LayeredPhysicalModel(earth, opacities, directions=6, lights=("reflected",))
+kept = PrecomputedPhysicalModel.from_physical_model(model)  # the slow part, once
+kept.save("earth_870_990.npz")
 
-phase = jnp.radians(jnp.array([[60.0, 120.0]]))  # (planets, times)
+phases = Geometry.at_phase(jnp.radians(jnp.array([[60.0, 120.0]])), 1.0, 1.0)
 wavelengths_nm = np.linspace(935.0, 940.0, 501)
-contrast = jax.lax.map(
-    lambda nm: earth.contrast(phase, jnp.ones((1, 2)), nm, jnp.ones(1))[0],
-    jnp.asarray(wavelengths_nm),
-)
-print(contrast.mean(axis=0))
+contrast = kept.reflected_contrast(wavelengths_nm, phases)  # (planets, phases, wavelengths)
+print(contrast.mean(axis=-1))
 ```
 
-The model takes 15 seconds on one core and 3.2 GB of memory. Both grow with the width of the band and the number of layers.
-Twice the layers change the light in the middle of the band by 2 parts per thousand, and a grid 1.7 times as fine by less than 1.
+The solve of 78000 points took 50 seconds and 2.3 GB of memory on one core of a laptop, and reading it takes little. Twice as many
+layers change the light from 936 to 940 nm by less than 0.2 percent.
 
 Averaged to a resolving power of 140, the spectrum is:
 
 | Wavelength [nm] | 873 | 892 | 911 | 924 | 937 | 951 | 965 | 985 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Contrast at 60 degrees [1e-10] | 2.44 | 2.28 | 1.60 | 1.84 | 0.68 | 0.89 | 1.35 | 2.13 |
-| Contrast at 120 degrees [1e-10] | 0.83 | 0.78 | 0.60 | 0.66 | 0.32 | 0.39 | 0.53 | 0.74 |
+| Contrast at 60 degrees [1e-10] | 2.40 | 2.28 | 1.59 | 1.83 | 0.67 | 0.88 | 1.34 | 2.12 |
+| Contrast at 120 degrees [1e-10] | 0.81 | 0.78 | 0.59 | 0.66 | 0.32 | 0.39 | 0.53 | 0.74 |
 
 This example uses HITRAN water lines and a grey cloud. The 940 nm values in
 [physical models](../explanation/physical_models.md) use synthetic absorption and a water cloud.
 
-From 936 to 940 nm 0.31 of the light beside the band is left at 60 degrees, and 0.42 at 120 degrees. That is the other way
+From 936 to 940 nm 0.31 of the light is left at 60 degrees, and 0.41 at 120 degrees. That is the other way
 round than in the clear layer above, and the clouds do it:
 
 | Light left from 936 to 940 nm | 60 degrees | 120 degrees |
 |---|---:|---:|
-| No clouds | 0.17 | 0.12 |
+| No clouds | 0.17 | 0.11 |
 | Clouds over half of the planet | 0.31 | 0.41 |
 | Clouds everywhere | 0.35 | 0.46 |
 

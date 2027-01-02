@@ -1,5 +1,7 @@
 """Bounded interpolation of planet contrast at physical observation epochs."""
 
+from typing import ClassVar
+
 import equinox as eqx
 import interpax
 import jax
@@ -16,7 +18,13 @@ from optixstuff.spectral import Knots
 
 from .._sample_time import SampleOrigin
 from .._tables import check_contrasts, knots_of, read_table
-from .base import AbstractTimedModel
+from ..geometry import Geometry
+from .base import LIGHTS, AbstractPhysicalModel, as_lights
+
+_TOTAL = (
+    "TimeSeriesPhysicalModel holds ratios to the star with own light in them, and "
+    "cannot tell the lights apart: ask for the contrast or the photon flux of both"
+)
 
 
 def _wavelength_grid(values) -> HostGrid:
@@ -27,7 +35,7 @@ def _wavelength_grid(values) -> HostGrid:
         raise ValueError(f"wavelengths_nm: {error}") from None
 
 
-class TimeSeriesPhysicalModel(AbstractTimedModel):
+class TimeSeriesPhysicalModel(AbstractPhysicalModel):
     """Tabulated planet-to-star contrast over wavelength and days from the scene epoch.
 
     ``held`` says what the numbers are along wavelength. ``"linear"``: points of
@@ -60,6 +68,9 @@ class TimeSeriesPhysicalModel(AbstractTimedModel):
             on disk, and a float32 cube is retained under x64.
         sample_origin: First-sample offset of a shared-epoch import, or None.
         held: ``"linear"`` or ``"bins"``, static. It must be given.
+        lights: Which lights the numbers hold, static: both unless told otherwise. The
+            two lights of a sum cannot be asked for one by one.
+        planet_fields: Names of the fields that go by planet.
     """
 
     wavelengths_nm: HostGrid = eqx.field(static=True, converter=_wavelength_grid)
@@ -68,6 +79,10 @@ class TimeSeriesPhysicalModel(AbstractTimedModel):
 
     sample_origin: SampleOrigin | None = None
     held: str = eqx.field(static=True, default=None, kw_only=True)
+    lights: tuple[str, ...] = eqx.field(
+        static=True, default=LIGHTS, kw_only=True, converter=as_lights
+    )
+    planet_fields: ClassVar[tuple[str, ...]] = ("contrast_grid",)
 
     @property
     def spectral_degree(self) -> int:
@@ -115,32 +130,46 @@ class TimeSeriesPhysicalModel(AbstractTimedModel):
         """
         return self.wavelengths_nm.values
 
-    def contrast_at_time(
-        self,
-        phase_angle_rad: Array,
-        star_planet_distance_AU: Array,
-        wavelength_nm: Array,
-        Rp_Rearth: Array,
-        *,
-        time_d: Array,
-        star=None,
-        dist_pc: Array | None = None,
-    ) -> Array:
-        """Interpolate contrast at the supplied physical epochs.
+    def reflected_contrast(self, wavelength_nm: Array, geometry: Geometry) -> Array:
+        """The table, if it holds reflected light alone.
 
         Args:
-            phase_angle_rad: Phase angle [rad]; ignored.
-            star_planet_distance_AU: Star-planet distance [AU]; ignored.
-            wavelength_nm: Scalar wavelength, or one wavelength per query epoch.
-            Rp_Rearth: Planet radius [Earth radii]; ignored.
-            time_d: Observation times in days from the scene epoch,
-                shape ``(T_query,)``.
-            star: The host star; ignored.
-            dist_pc: Observer distance [pc]; ignored.
+            wavelength_nm: Wavelengths [nm], any shape.
+            geometry: Geometry of the ``K`` planets at ``T`` times.
 
         Returns:
-            Contrast, shape ``(K, T_query)``, with NaN outside table support.
+            Contrast, shape ``(K, T) + wavelength_nm.shape``.
+
+        Raises:
+            ValueError: If the numbers hold own light too, alone or in one sum.
         """
+        if len(self.lights) > 1:
+            raise ValueError(_TOTAL)
+        return super().reflected_contrast(wavelength_nm, geometry)
+
+    def own_flux_density(self, wavelength_nm: Array, geometry: Geometry) -> Array:
+        """Refused: the table is a ratio to a star that is not given here.
+
+        Args:
+            wavelength_nm: Unused.
+            geometry: Unused.
+
+        Returns:
+            Nothing.
+
+        Raises:
+            ValueError: Always.
+        """
+        self._require("own")
+        raise ValueError(_TOTAL)
+
+    def _read(self, wavelength_nm, geometry, lights):
+        """The table at each wavelength, all of it as a ratio to the star."""
+        waves = jnp.asarray(wavelength_nm)
+        return jax.vmap(lambda nm: self._at(nm, geometry.time_d))(waves), None
+
+    def _at(self, wavelength_nm, time_d):
+        """Contrast at one wavelength and the times ``(T,)``, shape ``(K, T)``."""
         if self.sample_origin is not None:
             time_d = self.sample_origin.relative(time_d)
         dtype = jnp.result_type(

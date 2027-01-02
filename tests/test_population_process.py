@@ -17,6 +17,7 @@ from optixstuff.spectral import Band, Quadrature
 from orbix.system import FrameOrbit
 
 from skyscapes.disk import AYOExozodi
+from skyscapes.geometry import Geometry
 from skyscapes.population import (
     HostStars,
     OccurrencePopulation,
@@ -454,10 +455,12 @@ def test_type_photometry(process, marks):
     # Verify the physical-model hook independently of the population accessor.
     geom = single.ephemeris(jnp.array([0.0]))
     expected = LambertianPhysicalModel(albedo[0]).contrast(
-        geom.phase_angle_rad(jnp.array([1]), 0),
-        geom.distance_AU(jnp.array([1]), 0),
-        jnp.asarray(600.0),
-        single.planets[0].Rp_Rearth,
+        600.0,
+        Geometry.at_phase(
+            geom.phase_angle_rad(jnp.array([1]), 0),
+            geom.distance_AU(jnp.array([1]), 0),
+            single.planets[0].Rp_Rearth,
+        ),
     )
     np.testing.assert_allclose(
         actual[0], expected, rtol=float(roundoff(1.0, n_ops=16, dtype=expected.dtype))
@@ -577,13 +580,14 @@ def test_star_and_world_identity(process):
 @pytest.fixture(scope="module")
 def packed_mark(marks):
     """One drawn planet, alone and in a batch of one with two empty slots."""
-    from skyscapes.scene._system_batch import _PAD_ORBIT
+    from skyscapes.scene._system_batch import _PAD_ORBIT, _map_planets
 
     host, singles = marks
     single = jax.tree.map(lambda x: x[0], singles)
 
     def grow(x, fill=0.0):
-        return jnp.concatenate((x, jnp.broadcast_to(fill, (2, *x.shape[1:]))))
+        idle = jnp.broadcast_to(jnp.asarray(fill, x.dtype), (2, *x.shape[1:]))
+        return jnp.concatenate((x, idle))
 
     dynamics = eqx.tree_at(
         lambda d: (d.planets, d.orbits),
@@ -598,7 +602,7 @@ def packed_mark(marks):
     )
     packed = Scene(
         single.star,
-        jax.tree.map(grow, single.planets[0]),
+        _map_planets(grow, single.planets[0], 1),
         dynamics,
         valid=jnp.array([True, False, False]),
     )

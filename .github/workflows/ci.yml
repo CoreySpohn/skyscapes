@@ -97,7 +97,7 @@ jobs:
       - name: Quick tier
         run: |
           # Initialize the RADIS config and example data cache before workers start.
-          python -c "import skyscapes.physical_model.exojax"
+          python -c "import skyscapes.physical_model.atmosphere"
           python -c "from skyscapes.datasets import fetch_scene; fetch_scene()"
           pytest tests/ -m "not slow" -n 2 --dist loadfile --precision=${{ matrix.precision }} -ra --tb=short \
             --timeout=900 \

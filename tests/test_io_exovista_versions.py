@@ -30,6 +30,7 @@ from hwoutils.testing import ulps
 from optixstuff.spectral import Band, Knots, Quadrature, Resolution
 
 from skyscapes._sample_time import SampleOrigin, with_sample_origin
+from skyscapes.geometry import Geometry
 from skyscapes.io import (
     exovista_header,
     from_exovista,
@@ -336,7 +337,10 @@ def test_phase_model_preserves_face_on_and_snapshot_spectra(
     # 550 nm lies in the channel of 600 nm, which reaches down to 548 nm.
     for wavelength, expected in [(500.0, 1.0), (550.0, 2.0), (700.0, 4.0)]:
         np.testing.assert_allclose(
-            model.contrast(phases, jnp.ones_like(phases), wavelength, jnp.ones(1))[0],
+            model.contrast(
+                wavelength,
+                Geometry.at_phase(phases, jnp.ones_like(phases), jnp.ones(1)),
+            )[0],
             expected * np.asarray(expected_amplitude) * 1e-10,
             rtol=1e-6,
             atol=0,

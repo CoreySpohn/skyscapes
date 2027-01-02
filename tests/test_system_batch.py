@@ -268,6 +268,7 @@ def test_other_model_padding(kind):
     """
     from skyscapes.physical_model import (
         BlackbodyPhysicalModel,
+        EvenResponse,
         GridPhysicalModel,
         PrecomputedPhysicalModel,
         TimeSeriesPhysicalModel,
@@ -280,7 +281,8 @@ def test_other_model_padding(kind):
         )
     elif kind == "cached":
         model = PrecomputedPhysicalModel(
-            jnp.full((6, 6), 0.3), jnp.linspace(1e4, 3e4, 6), 6
+            EvenResponse(jnp.full((1, 6), 0.3, float), None),
+            jnp.linspace(1e4, 3e4, 6),
         )
     elif kind == "thermal":
         model = BlackbodyPhysicalModel(jnp.full(6, 300.0))

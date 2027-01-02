@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from hwoutils.constants import Rearth2AU
 
+from skyscapes.geometry import Geometry
 from skyscapes.physical_model import (
     AbstractPhysicalModel,
     LambertianPhysicalModel,
@@ -31,7 +32,9 @@ def test_an_albedo_that_no_planet_has_is_refused():
             LambertianPhysicalModel(Ag=wrong)
     beta, distance, radius = jnp.ones((2, 3)), jnp.ones((2, 3)), jnp.array([1.0, 2.0])
     one, each = (
-        LambertianPhysicalModel(Ag=Ag).contrast(beta, distance, 550.0, radius)
+        LambertianPhysicalModel(Ag=Ag).contrast(
+            550.0, Geometry.at_phase(beta, distance, radius)
+        )
         for Ag in (1.4, [1.4, 1.4])
     )
     assert one.shape == (2, 3) and jnp.array_equal(one, each)
@@ -41,10 +44,8 @@ def test_lambertian_phase_zero_angle():
     """At beta=0 (full illumination), Lambert phase = 1."""
     lamb = LambertianPhysicalModel(Ag=jnp.array([0.3]))
     contrast = lamb.contrast(
-        phase_angle_rad=jnp.array([[0.0]]),
-        star_planet_distance_AU=jnp.array([[1.0]]),
-        wavelength_nm=jnp.array([500.0]),
-        Rp_Rearth=jnp.array([1.0]),
+        500.0,
+        Geometry.at_phase(jnp.array([[0.0]]), jnp.array([[1.0]]), jnp.array([1.0])),
     )
     # contrast = Ag * phase(0) * (Rp/r)^2 = 0.3 * 1 * (Rearth2AU)^2
     expected = 0.3 * 1.0 * Rearth2AU**2
@@ -63,10 +64,8 @@ def test_lambertian_phase_pi_is_dark():
         lambert_phase(60.0)
     lamb = LambertianPhysicalModel(Ag=jnp.array([0.3]))
     contrast = lamb.contrast(
-        phase_angle_rad=jnp.array([[jnp.pi]]),
-        star_planet_distance_AU=jnp.array([[1.0]]),
-        wavelength_nm=jnp.array([500.0]),
-        Rp_Rearth=jnp.array([1.0]),
+        500.0,
+        Geometry.at_phase(jnp.array([[jnp.pi]]), jnp.array([[1.0]]), jnp.array([1.0])),
     )
     assert contrast == 0.0
 
@@ -88,16 +87,16 @@ def test_lambertian_inverse_square():
     """At fixed phase, contrast proportional to 1/r**2."""
     lamb = LambertianPhysicalModel(Ag=jnp.array([0.3]))
     c1 = lamb.contrast(
-        phase_angle_rad=jnp.array([[jnp.pi / 3]]),
-        star_planet_distance_AU=jnp.array([[1.0]]),
-        wavelength_nm=jnp.array([500.0]),
-        Rp_Rearth=jnp.array([1.0]),
+        500.0,
+        Geometry.at_phase(
+            jnp.array([[jnp.pi / 3]]), jnp.array([[1.0]]), jnp.array([1.0])
+        ),
     )
     c2 = lamb.contrast(
-        phase_angle_rad=jnp.array([[jnp.pi / 3]]),
-        star_planet_distance_AU=jnp.array([[2.0]]),
-        wavelength_nm=jnp.array([500.0]),
-        Rp_Rearth=jnp.array([1.0]),
+        500.0,
+        Geometry.at_phase(
+            jnp.array([[jnp.pi / 3]]), jnp.array([[2.0]]), jnp.array([1.0])
+        ),
     )
     assert jnp.allclose(c2 / c1, 0.25, rtol=1e-6)
 
@@ -106,16 +105,16 @@ def test_lambertian_wavelength_independent():
     """Gray Lambertian -- contrast should not depend on wavelength."""
     lamb = LambertianPhysicalModel(Ag=jnp.array([0.3]))
     c_blue = lamb.contrast(
-        phase_angle_rad=jnp.array([[jnp.pi / 4]]),
-        star_planet_distance_AU=jnp.array([[1.0]]),
-        wavelength_nm=jnp.array([400.0]),
-        Rp_Rearth=jnp.array([1.0]),
+        400.0,
+        Geometry.at_phase(
+            jnp.array([[jnp.pi / 4]]), jnp.array([[1.0]]), jnp.array([1.0])
+        ),
     )
     c_red = lamb.contrast(
-        phase_angle_rad=jnp.array([[jnp.pi / 4]]),
-        star_planet_distance_AU=jnp.array([[1.0]]),
-        wavelength_nm=jnp.array([800.0]),
-        Rp_Rearth=jnp.array([1.0]),
+        800.0,
+        Geometry.at_phase(
+            jnp.array([[jnp.pi / 4]]), jnp.array([[1.0]]), jnp.array([1.0])
+        ),
     )
     assert jnp.allclose(c_blue, c_red, rtol=1e-6, atol=0)
 
@@ -152,10 +151,8 @@ def test_lambertian_matches_closed_form_dmag():
 
     lamb = LambertianPhysicalModel(Ag=jnp.array([0.3]))
     contrast = lamb.contrast(
-        phase_angle_rad=phase_angle_rad,
-        star_planet_distance_AU=star_planet_distance_AU,
-        wavelength_nm=jnp.array([500.0]),
-        Rp_Rearth=jnp.array([1.0]),
+        500.0,
+        Geometry.at_phase(phase_angle_rad, star_planet_distance_AU, jnp.array([1.0])),
     )
     dMag_new = -2.5 * jnp.log10(contrast + jnp.finfo(contrast.dtype).tiny)
     assert jnp.allclose(dMag_new, dMag_ref, rtol=1e-6)

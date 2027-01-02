@@ -1,4 +1,8 @@
-"""Local HITRAN CIA tables (Karman et al. 2019, Icarus 328, 160).
+"""Absorption by colliding pairs of molecules, from local HITRAN CIA tables.
+
+Two molecules absorb together while they collide, at wavelengths where neither absorbs
+alone. The depth of a layer goes as the product of both densities, so with the square of
+the density of the air. The tables are those of Karman et al. (2019), Icarus 328, 160.
 
 ExoJAX 2.5's reader assumes a single rectangular spectral grid. Four of
 these files instead contain multiple bands, changing grids, and sometimes
@@ -21,17 +25,52 @@ from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import as_float_leaf
 from jaxtyping import Array
 
+# File of each pair, and the wavenumbers [cm^-1] between which it has a table.
 CIA_FILES = {
-    "N2-N2": "N2-N2_2021.cia",
-    "O2-O2": "O2-O2_2024.cia",
-    "O2-N2": "O2-N2_2024.cia",
-    "CO2-CO2": "CO2-CO2_2024.cia",
-    "N2-H2O": "N2-H2O_2018.cia",
+    "N2-N2": ("N2-N2_2021.cia", 0.0, 5000.0),
+    "O2-O2": ("O2-O2_2024.cia", 1150.0, 33670.0),
+    "O2-N2": ("O2-N2_2024.cia", 1300.0, 13839.6),
+    "CO2-CO2": ("CO2-CO2_2024.cia", 1.0, 4499.6),
+    "N2-H2O": ("N2-H2O_2018.cia", 1930.0, 2830.0),
+    "H2-H2": ("H2-H2_2011.cia", 20.0, 10000.0),
+    "H2-He": ("H2-He_2011.cia", 20.0, 20000.0),
 }
+
+# Pairs that HITRAN has too and that are not read here.
+OTHER_PAIRS = (
+    "CO2-CH4",
+    "CO2-H2",
+    "CO2-H2O",
+    "CO2-He",
+    "CH4-CH4",
+    "CH4-He",
+    "H2-CH4",
+    "N2-CH4",
+    "N2-H2",
+    "N2-He",
+    "O2-CO2",
+)
+
+
+def prepare_pairs(
+    pairs: tuple[str, ...], directory: str | Path | None
+) -> dict[str, Path]:
+    """Find the file of every pair, before anything slow is built.
+
+    Args:
+        pairs: Keys of ``CIA_FILES``, each once.
+        directory: See :func:`cia_path`.
+
+    Returns:
+        Path of the file of each pair.
+    """
+    if len(set(pairs)) != len(pairs):
+        raise ValueError("a pair is named twice")
+    return {pair: cia_path(pair, directory) for pair in pairs}
 
 
 class TabulatedCIA(eqx.Module):
-    """CIA coefficients [nm^5 molecule^-2] on the emission spectral grid.
+    """CIA coefficients [nm^5 molecule^-2] on the spectral grid of a model.
 
     Bands carry independent temperature grids. Outside each spectral block
     the coefficient is zero; temperatures clamp to each band's endpoints.
@@ -52,7 +91,15 @@ class TabulatedCIA(eqx.Module):
     n_nu: int = eqx.field(static=True)
 
     def part(self, coefficients_nm5: tuple[Array, ...], n_nu: int) -> TabulatedCIA:
-        """Give the table on ``n_nu`` points of the grid, from its columns there."""
+        """Give the table on some points of the grid.
+
+        Args:
+            coefficients_nm5: Columns of the table at these points, for each band.
+            n_nu: Number of these points.
+
+        Returns:
+            The table there.
+        """
         return TabulatedCIA(self.partners, self.temperatures, coefficients_nm5, n_nu)
 
     def coefficient_matrix_nm5(self, temperature_K: Array) -> Array:
@@ -98,11 +145,12 @@ def cia_path(pair: str, directory: str | Path | None) -> Path:
         if directory is None
         else Path(directory).expanduser()
     )
-    path = directory / CIA_FILES[pair]
+    path = directory / CIA_FILES[pair][0]
     if not path.is_file():
         raise FileNotFoundError(
             f"Missing CIA file {path}. Obtain it from https://hitran.org/cia/; "
-            "CIA files are never downloaded automatically."
+            "it is not downloaded for you. Or leave the pair out with "
+            f"without_pairs=({pair!r},)."
         )
     return path
 
