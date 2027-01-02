@@ -58,7 +58,7 @@ from .lambertian import lambert_phase
 _PLACES = 16
 # Wavelengths solved at a time; bounds the memory of a solve and of its slope.
 _BATCH = 100
-# The same for two streams, whose solve is light.
+# The same for what :func:`in_pieces` cuts.
 _PIECE = 2048
 # Wavelengths that are solved in one section of a spectrum, for the light of the star
 # and for the heat, and the most that a section holds.
@@ -1234,12 +1234,46 @@ def _even_heat(depth, share, first, second, ground, heat, ground_heat):
     return jnp.pi * (direct(*gauss_legendre_rule(0, 1, 6)) + streams - alone)
 
 
+def in_pieces(solve, waves: int, *arrays):
+    """Map a function over pieces of a spectrum, which keeps few of its arrays.
+
+    The reverse slope of a piece computes it again, so that what the function makes of
+    its arguments is held for one piece at a time.
+
+    Args:
+        solve: Takes the numbers of some wavelengths, and the arrays there. All that it
+            returns has the wavelengths last.
+        waves: Number of wavelengths.
+        *arrays: Arrays, or trees of them, with the wavelengths last.
+
+    Returns:
+        What ``solve`` returns, for all wavelengths.
+    """
+    pieces = -(-waves // _PIECE)
+    missing = -waves % pieces
+
+    def cut(x):
+        # The pieces first, and the last one filled up with its last value.
+        filled = jnp.pad(x, [(0, 0)] * (x.ndim - 1) + [(0, missing)], mode="edge")
+        return jnp.moveaxis(filled.reshape(*x.shape[:-1], pieces, -1), -2, 0)
+
+    def join(x):
+        return jnp.moveaxis(x, 0, -2).reshape(*x.shape[1:-1], -1)[..., :waves]
+
+    whole = jnp.arange(waves), *arrays
+    solved = jax.lax.map(
+        jax.checkpoint(lambda piece: solve(*piece)), jax.tree.map(cut, whole)
+    )
+    return jax.tree.map(join, solved)
+
+
 @eqx.filter_jit
 def respond_evenly(
     depth, share, moments, ground, heat=None, ground_heat=None, *, starlight=True
 ) -> EvenResponse:
     """Solve columns of layers in two streams, hundreds of times faster.
 
+    All wavelengths are solved at once: cut a long spectrum with :func:`in_pieces`.
     Heat that is not scattered is exact, as in :func:`respond`. Only the scattered rest
     is that of two streams, whose layers let the forward peak of their scattering pass.
 
@@ -1276,9 +1310,7 @@ def respond_evenly(
             )
         return back, own
 
-    # The reverse slope of a piece solves it again and keeps nothing of it.
-    waves = jnp.arange(depth.shape[-1])
-    solved = jax.lax.map(jax.checkpoint(at_wave), waves, batch_size=_PIECE)
+    solved = jax.vmap(at_wave)(jnp.arange(depth.shape[-1]))
     return EvenResponse(*(None if x is None else x.T for x in solved))
 
 

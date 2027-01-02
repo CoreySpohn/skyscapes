@@ -47,7 +47,8 @@ from .._tables import checked_wavelength
 # times narrower.
 _CK_COEFFICIENT = 1.008  # radius at one Earth mass of the terran branch
 _CK_TERRAN, _CK_NEPTUNIAN, _CK_JOVIAN = 0.279, 0.589, -0.044
-_M_BREAK_1, _M_BREAK_2 = 2.04, 131.6  # regime breaks [Earth masses]
+_M_BREAK_1 = 2.04  # the lower regime break [Earth masses]
+_M_BREAK_2 = 131.6  # the upper one
 _CK_SCATTER_TERRAN, _CK_SCATTER_NEPTUNIAN, _CK_SCATTER_JOVIAN = 0.0403, 0.146, 0.0737
 _R_SPLIT = 10.0  # Earth radii: the radius table below, the mass table above
 _R_AT_BREAK_1 = _CK_COEFFICIENT * _M_BREAK_1**_CK_TERRAN

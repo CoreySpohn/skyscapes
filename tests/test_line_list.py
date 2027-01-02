@@ -255,13 +255,15 @@ def test_the_default_grid_gives_the_thermal_flux(warm_planet):
     assert flux(resolving_power=1.5e5) > 1.02 * right
 
 
-@pytest.mark.parametrize(("layers", "most"), [(2, 300), (300, 6000)])
+@pytest.mark.parametrize(("layers", "most"), [(2, 100), (300, 2000)])
 def test_a_slope_holds_few_rows(warm_planet, monkeypatch, layers, most):
     """What the reverse slope of three gases keeps, in rows of one number a wavenumber.
 
-    A matrix with every layer is as many rows as there are layers, and the depths and
-    what scatters are fifteen of them. Fails if each
-    width of lines, each gas and each layer keep arrays of their own.
+    A matrix with every layer is as many rows as there are layers. Measured are 62 rows
+    for two layers and 915 for 300, three matrices. Each limit lies midway, in
+    logarithms, between that and the least that a fault keeps: each gas and layer with
+    arrays of its own 172 and 13000, each width of lines 209 with two layers, and the
+    depths and heat of the whole spectrum at once 4400 with 300.
     """
     monkeypatch.setattr(line_list, "REACH_CM", 5.0)
     monkeypatch.setattr(_layers, "_PIECE", 16)

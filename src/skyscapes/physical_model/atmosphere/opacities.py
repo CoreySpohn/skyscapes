@@ -169,19 +169,38 @@ class AbstractOpacities(eqx.Module):
         """``sum(cross-section * share) / weight`` at every edge, ``(edges, waves)``."""
         raise NotImplementedError
 
-    def depths(self, air: Air) -> tuple[Contribution, ...]:
-        """Optical depth of every layer by gases, by pairs and by Rayleigh scattering.
+    def _mean_mass(self, air: Air) -> Array:
+        """Mean mass of a molecule at every edge [u]."""
+        return sum(x * self.gases[name].molar_mass_g for name, x in air.shares.items())
+
+    def absorbed(self, air: Air) -> Array:
+        """What the gases absorb at every edge, without the pairs of molecules.
+
+        It is the slow part of :meth:`depths`, and needs the whole grid at once.
 
         Args:
             air: The state of the air, from :meth:`air`.
 
         Returns:
+            Cross-section of a molecule over its mean mass [cm^2/u], ``(edges, waves)``.
+        """
+        return self._gas_absorption(air, self._mean_mass(air))
+
+    def depths(
+        self, air: Air, absorbed: Array | None = None, at: Array | None = None
+    ) -> tuple[Contribution, ...]:
+        """Optical depth of every layer by gases, by pairs and by Rayleigh scattering.
+
+        Args:
+            air: The state of the air, from :meth:`air`.
+            absorbed: What :meth:`absorbed` gives, at the points ``at``.
+            at: Points of the grid, whole numbers, or None for all.
+
+        Returns:
             What absorbs and what scatters, each of shape ``(layers, waves)``.
         """
-        # Mean mass of a molecule at every edge [u].
-        weight = sum(
-            x * self.gases[name].molar_mass_g for name, x in air.shares.items()
-        )
+        weight = self._mean_mass(air)
+        absorbed = self._gas_absorption(air, weight) if absorbed is None else absorbed
         per_bar = bar2dyn_cm2 / (m_u * air.gravity_cgs)  # molecules of 1 u
         thick = jnp.diff(air.pressure_bar)
         filled = jnp.clip(air.ground_bar - air.pressure_bar[:-1], 0.0, thick)
@@ -191,20 +210,21 @@ class AbstractOpacities(eqx.Module):
             above = (filled - below)[:, None] * at_edges[:-1]
             return per_bar * (above + below[:, None] * at_edges[1:])
 
-        absorbed = self._gas_absorption(air, weight)
         # Molecules in a nm^3. Lengths are in nm: in cm the coefficients of pairs are
         # below the range of float32.
         density = air.pressure_bar * (bar2dyn_cm2 * nm2cm**3 / _BOLTZMANN)
         density = density / air.temperature_K
         for table in self.pairs.values():
             a, b = table.partners
+            table = table if at is None else table.part(at)
             if {a, b} <= set(air.shares):
                 # Cross-section of a molecule a by the molecules b around it.
                 amount = air.shares[a] * air.shares[b] * density / weight
                 xs = table.coefficient_matrix_nm5(air.temperature_K) / cm2nm**2
                 absorbed = absorbed + amount[:, None] * xs
         scattered = sum(
-            (x / weight)[:, None] * self.gases[name].rayleigh_xs
+            (x / weight)[:, None]
+            * self.gases[name].rayleigh_xs[slice(None) if at is None else at]
             for name, x in air.shares.items()
         )
         scattered = layers(scattered)

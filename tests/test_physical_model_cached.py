@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
@@ -72,6 +74,22 @@ def test_a_kept_planet_is_the_live_one(directions, tmp_path):
     ends, middle = (kept.reflected_contrast(1e7 / n, view) for n in (nu, nu.mean()))
     np.testing.assert_allclose(middle, ends.mean(-1), rtol=1e-11)
     np.testing.assert_array_equal(read.spectral_breaks_nm(), live.spectral_breaks_nm())
+
+
+@pytest.mark.parametrize("light", ["reflected", "own"])
+@pytest.mark.parametrize(
+    "directions",
+    ["column", pytest.param(3, marks=pytest.mark.medium(reason="solves layers"))],
+)
+def test_a_file_holds_one_light(directions, light, tmp_path):
+    """A planet of which one light was solved comes back from a file with that one."""
+    live = replace(layered(directions), lights=(light,))
+    PrecomputedPhysicalModel.from_physical_model(live).save(tmp_path / "planet.npz")
+    read = PrecomputedPhysicalModel.load(tmp_path / "planet.npz")
+    assert read.lights == (light,)
+    name = {"reflected": "reflected_contrast", "own": "own_flux_density"}[light]
+    got, want = (getattr(m, name)(600.0, seen((0.1, 1.2))) for m in (read, live))
+    np.testing.assert_allclose(got, want, rtol=1e-12)
 
 
 @pytest.mark.float64_only(reason="the solve with directions is in float64")

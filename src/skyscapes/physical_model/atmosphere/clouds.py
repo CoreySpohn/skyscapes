@@ -79,6 +79,18 @@ class AbstractClouds(eqx.Module, strict=True):
             A :class:`Contribution`, or None for no cloud.
         """
 
+    def part(self, at: Array, waves: int):
+        """The same clouds at some points of the wavenumber grid.
+
+        Args:
+            at: Which points, whole numbers.
+            waves: Number of points of the whole grid.
+
+        Returns:
+            Clouds whose values for each wavelength are those at these points.
+        """
+        return self
+
 
 class NoCloud(AbstractClouds):
     """A clear sky."""
@@ -186,6 +198,29 @@ class MieCloud(AbstractClouds):
         order = jnp.arange(N_CLOUD_MOMENTS)
         moments = self.g_grid[None, :] ** order[:, None]
         return Contribution(depth, self.ssa_grid * depth, moments)
+
+    def part(self, at: Array, waves: int) -> MieCloud:
+        """The same cloud at some points of the wavenumber grid.
+
+        Args:
+            at: Which points, whole numbers.
+            waves: Number of points of the whole grid.
+
+        Returns:
+            The cloud there.
+
+        Raises:
+            ValueError: If the cloud was made for another grid.
+        """
+        grids = self.ssa_grid, self.g_grid
+        if any(grid.shape != (waves,) for grid in grids):
+            raise ValueError(
+                f"the grids of the cloud have {[g.shape for g in grids]} values, and "
+                f"the spectrum has {waves} points"
+            )
+        return eqx.tree_at(
+            lambda c: (c.ssa_grid, c.g_grid), self, tuple(grid[at] for grid in grids)
+        )
 
 
 def _deck(cloud, edges_bar, ground_bar, n_waves) -> Array:
