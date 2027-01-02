@@ -283,7 +283,6 @@ def test_other_model_padding(kind):
         model = PrecomputedPhysicalModel(
             EvenResponse(jnp.full((1, 6), 0.3, float), None),
             jnp.linspace(1e4, 3e4, 6),
-            [1.0],
         )
     elif kind == "thermal":
         model = BlackbodyPhysicalModel(jnp.full(6, 300.0))

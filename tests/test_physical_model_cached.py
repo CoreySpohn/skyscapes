@@ -165,6 +165,15 @@ def test_a_read_between_close_knots_follows_the_line(repeated):
         np.testing.assert_allclose(got, want, rtol=max(float(ulps(8, 1.0)), 1e-9))
 
 
+def test_a_cover_of_other_columns_is_refused():
+    """Two columns without a cover would both count in full."""
+    two = EvenResponse(jnp.ones((2, 3)), None)
+    with pytest.raises(ValueError, match="2 columns, and the cover is for 1"):
+        PrecomputedPhysicalModel(two, GRID)
+    with pytest.raises(ValueError, match="2 columns, and the cover is for 3"):
+        PrecomputedPhysicalModel(two, GRID, EvenCover([0.2, 0.3]))
+
+
 def test_a_falling_grid_is_refused():
     """Fails if a table in ascending wavelength is read as one in wavenumber."""
     with pytest.raises(ValueError, match="ascending wavenumber"):

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import HostGrid
@@ -88,11 +89,17 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
     _without_planet_axis: ClassVar[bool] = True
 
     def __check_init__(self):
-        """Refuse a grid that falls, on which a search finds the wrong cell."""
+        """Refuse a grid that falls, and a cover of other columns than were solved."""
         if np.any(np.diff(self.nu_grid.values) < 0):
             raise ValueError(
                 "nu_grid is in ascending wavenumber; turn the grid and the "
                 "wavelengths of the response round together"
+            )
+        solved = jax.tree.leaves(self.response)[0].shape[0]
+        covered = 1 if self.cover is None else self.cover.columns + 1
+        if solved != covered:
+            raise ValueError(
+                f"the response has {solved} columns, and the cover is for {covered}"
             )
 
     @property
