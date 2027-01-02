@@ -228,7 +228,7 @@ def warm_planet(monkeypatch, tmp_path):
             low_nm=1e7 / 2310,
             high_nm=1e7 / 2300,
             edges_bar=np.geomspace(1e-5, 1.0, n_layers + 1),
-            without_pairs=("N2-N2",),
+            without_pairs=("N2-N2", "CO2-CO2"),
             databases_dir=tmp_path,
             **grid,
         )
