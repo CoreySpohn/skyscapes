@@ -20,7 +20,7 @@ from .base import AbstractPhysicalModel
 if TYPE_CHECKING:
     from .atmosphere import AbstractCover, LayeredPhysicalModel
 
-# Raise it when the arrays of a file change their meaning.
+# Raise it when the arrays of a file change their meaning, or a class its fields.
 CACHE_FORMAT_VERSION = 5
 _PARTS = ("response", "cover")
 
@@ -52,8 +52,11 @@ def _read_part(data, name):
             return jnp.asarray(value)
         return value if value.ndim else value.item()
 
-    fields = [f for f in dataclasses.fields(kind) if f"{name}.{f.name}" in data]
-    return kind(**{field.name: read(field) for field in fields})
+    # A file leaves out what was None, such as a light that was not solved.
+    fields = dataclasses.fields(kind)
+    return kind(
+        **{f.name: read(f) if f"{name}.{f.name}" in data else None for f in fields}
+    )
 
 
 def _kinds():
