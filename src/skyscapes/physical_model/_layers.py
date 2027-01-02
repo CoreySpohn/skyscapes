@@ -34,6 +34,7 @@ from __future__ import annotations
 from abc import abstractmethod
 from functools import partial
 from math import factorial
+from typing import NamedTuple
 
 import equinox as eqx
 import jax
@@ -428,6 +429,18 @@ def _once(phase, share, depth, keep, mu, mu0):
     return jnp.sum(scattered * each, -1) / (4 * (mu + mu0))
 
 
+class PlaceParts(NamedTuple):
+    """Part of each column at the places of the lit disk, ``(C,) + phases + (places,)``.
+
+    Attributes:
+        coarse: At ``n ** 2`` places, for light scattered once.
+        fine: At ``4 n ** 2`` places, for the rest.
+    """
+
+    coarse: Array
+    fine: Array
+
+
 class AbstractResponse(eqx.Module):
     """What columns of layers over a ground send out, for all phase angles at once.
 
@@ -447,9 +460,8 @@ class AbstractResponse(eqx.Module):
         Args:
             phase_angle_rad: Star-planet-observer phase angles [rad], any shape.
             cover: Part of each column, shape ``(C,)``, or ``(C,)`` and the shape of
-                the phase angles if it changes. For a map a pair of arrays with a
-                last axis beside these, for the places of the disk: ``n ** 2`` of them,
-                and then ``4 n ** 2``. None gives every column by itself.
+                the phase angles if it changes. For a map a :class:`PlaceParts`.
+                None gives every column by itself.
 
         Returns:
             Shape ``(C,) + phase_angle_rad.shape + (waves,)``, and without ``C`` if a
@@ -591,9 +603,8 @@ class Response(AbstractResponse):
         Args:
             phase_angle_rad: Star-planet-observer phase angles [rad], any shape.
             cover: Part of each column, shape ``(C,)``, or ``(C,)`` and the shape of
-                the phase angles if it changes. For a map a pair of arrays with a
-                last axis beside these, for the places of the disk: ``n ** 2`` of them,
-                and then ``4 n ** 2``. None gives every column by itself.
+                the phase angles if it changes. For a map a :class:`PlaceParts`.
+                None gives every column by itself.
 
         Returns:
             Shape ``(C,) + phase_angle_rad.shape + (waves,)``, and without ``C`` if a
@@ -605,8 +616,8 @@ class Response(AbstractResponse):
         flat = _before_new(angle.reshape(-1))
         n = self.matrices.shape[-1]
         nodes = gauss_legendre_rule(0, 1, n)[0]
-        mapped = isinstance(cover, tuple)
-        count = round(cover[0].shape[-1] ** 0.5) if mapped else _PLACES
+        mapped = isinstance(cover, PlaceParts)
+        count = round(cover.coarse.shape[-1] ** 0.5) if mapped else _PLACES
         shape = len(self.matrices), flat.size, -1
         # A column weighs at every place as much as the cover has of it there.
         whole = jnp.ones((*shape[:2], 1), angle.dtype)
@@ -1110,9 +1121,9 @@ class EvenResponse(AbstractResponse):
         albedo = spherical_to_geometric_albedo(self.reflectivity)
         angle = jnp.asarray(phase_angle_rad, albedo.dtype)
         phase = lambert_phase(angle)
-        if isinstance(cover, tuple):
+        if isinstance(cover, PlaceParts):
             # Every place is matte, so its part of the light is its mu mu0.
-            cover = cover[1]
+            cover = cover.fine
             disk = partial(_disk, count=round(cover.shape[-1] ** 0.5))
             mu, mu0, _, solid = jax.vmap(disk)(_before_new(angle.reshape(-1)))
             weight = (solid * mu * mu0).reshape(cover.shape[1:])
@@ -1347,7 +1358,7 @@ def read_response(response, nu_grid, wavelength_nm, geometry, lights, cover):
     if "reflected" in lights:
         if even is None:
             counts = cover.places, 2 * cover.places
-            parts = tuple(_lit_cover(cover, geometry, n) for n in counts)
+            parts = PlaceParts(*(_lit_cover(cover, geometry, n) for n in counts))
         else:
             parts = jnp.broadcast_to(even[:, None], (len(even), *shape))
         contrast = read(

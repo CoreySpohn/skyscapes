@@ -248,6 +248,10 @@ def test_stacked_scenes_of_as_many_kinds():
     got = stack_scenes(scenes).planet_flux_densities(600.0, days)
     want = jnp.stack([one.planet_flux_densities(600.0, days) for one in scenes])
     np.testing.assert_allclose(got, want, rtol=1e-6)
+    with pytest.raises(ValueError, match="takes one system"):
+        stack_scenes(scenes).only_planet(1)
+    rows = jax.vmap(lambda one: one.only_planet(1)[0].Rp_Rearth)(stack_scenes(scenes))
+    np.testing.assert_array_equal(rows, np.full(3, RADII[1]))
     with pytest.raises(ValueError, match="the table stacked"):
         TypedPhysicalModel(jnp.zeros((3, 3), int), WAVES, TABLE[:, :1])
     with pytest.raises(ValueError, match="the tracks stacked"):

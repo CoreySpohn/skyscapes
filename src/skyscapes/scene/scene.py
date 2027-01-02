@@ -424,7 +424,12 @@ class Scene(eqx.Module):
         Returns:
             The module that holds it and the orbits, in which each value that goes by
             planet is that of this one.
+
+        Raises:
+            ValueError: The scene is a stack of systems.
         """
+        if self.batch_shape:
+            raise ValueError("only_planet takes one system: map over a stack with vmap")
         within = [(group, k) for group in self.planets for k in range(group.n_planets)]
         group, k = within[planet]
         row = self.body_index[planet]
