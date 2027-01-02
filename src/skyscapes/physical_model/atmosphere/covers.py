@@ -37,7 +37,11 @@ class AbstractCover(eqx.Module, strict=True):
 
 
 class AbstractEvenCover(AbstractCover):
-    """Columns that are spread evenly over the globe, though their parts may change."""
+    """Columns that are spread evenly over the globe, though their parts may change.
+
+    Attributes:
+        even: True.
+    """
 
     even: ClassVar[bool] = True
 

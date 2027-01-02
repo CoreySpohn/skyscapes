@@ -74,13 +74,27 @@ class _WhenNeeded:
 
     @cached_property
     def built(self) -> Any:
-        """The object that ``make`` returns."""
+        """The object itself, made at the first read.
+
+        Returns:
+            What ``make`` returns.
+        """
         # The first read may be inside jit, and what is kept must hold no tracer.
         with jax.ensure_compile_time_eval():
             return self.make(**self.arguments)
 
     def __getattr__(self, name: str) -> Any:
-        """Read ``name`` from the object."""
+        """Read an attribute of the object.
+
+        Args:
+            name: Name of the attribute.
+
+        Returns:
+            Its value.
+
+        Raises:
+            AttributeError: For the names of Python's own protocols.
+        """
         if name.startswith("__"):
             raise AttributeError(name)
         return getattr(self.built, name)
@@ -121,7 +135,14 @@ class MoleculeRecipe:
     polarizability_override: float | None = None
 
     def has_lines_at(self, high_nm: float) -> bool:
-        """Whether a range that ends at a wavelength [nm] takes lines of the gas."""
+        """Whether a range takes lines of the gas.
+
+        Args:
+            high_nm: Wavelength at which the range ends [nm].
+
+        Returns:
+            False where the table of the gas has all of the range.
+        """
         return self.lines and high_nm > self.psg_last_nm
 
 

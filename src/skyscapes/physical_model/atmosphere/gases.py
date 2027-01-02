@@ -28,7 +28,15 @@ from jaxtyping import Array
 
 
 def require_one_number(part: eqx.Module, *names: str) -> None:
-    """Refuse an array where one planet has one number."""
+    """Refuse an array where one planet has one number.
+
+    Args:
+        part: The part of an atmosphere that holds the numbers.
+        *names: Names of its fields.
+
+    Raises:
+        ValueError: If one of them is an array.
+    """
     for name in names:
         shape = jnp.shape(getattr(part, name))
         if shape:
@@ -39,7 +47,15 @@ def require_one_number(part: eqx.Module, *names: str) -> None:
 
 
 def require_log_share(part: eqx.Module, *names: str) -> None:
-    """Refuse NaN and the log of a share above one, as of a share given itself."""
+    """Refuse NaN and the log of a share above one, as of a share given itself.
+
+    Args:
+        part: The profile of a gas.
+        *names: Names of its fields that are logarithms of shares.
+
+    Raises:
+        ValueError: If one of them is above zero or NaN.
+    """
     for name in names:
         value = getattr(part, name)
         if is_concrete(value) and not np.all(np.asarray(value) <= 0):

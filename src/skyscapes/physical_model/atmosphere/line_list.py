@@ -40,7 +40,14 @@ _SHARING_VARIANCE = 1.0 / 6.0
 
 
 def wavenumber_range(nu_grid: np.ndarray) -> tuple[float, float]:
-    """Lowest and highest wavenumber [cm^-1] whose lines a grid needs."""
+    """Range of the lines that a grid needs.
+
+    Args:
+        nu_grid: Wavenumbers of the grid [cm^-1], ascending.
+
+    Returns:
+        Lowest and highest wavenumber [cm^-1].
+    """
     first, last = float(nu_grid[0]), float(nu_grid[-1])
     return max(first - REACH_CM, first / 2), last + REACH_CM
 
