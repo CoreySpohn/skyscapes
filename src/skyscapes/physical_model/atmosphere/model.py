@@ -13,6 +13,7 @@ from ..._tables import covered_wavelength
 from ...geometry import Geometry
 from .._layers import (
     AbstractResponse,
+    in_pieces,
     read_response,
     respond_evenly,
     respond_spectrum,
@@ -146,39 +147,56 @@ class LayeredPhysicalModel(AbstractPhysicalModel):
             ph s^-1 m^-2 nm^-1 sr^-1.
         """
         lights = self.lights if lights is None else lights
-        wavelength_nm = self.knots.nm[::-1]
-        waves = len(wavelength_nm)
-        gases, columns = None, []
+        waves = len(self.opacities.nu_grid)
+        columns, absorbed = [], []
         for place, same_gases in self.atmosphere.places():
             air = self.opacities.air(place)
-            if gases is None or not same_gases:
-                depths = self.opacities.depths(air)
-                gases = depths if gases is None else gases
-            else:
-                depths = gases
-            cloud = place.clouds.compute(air.pressure_bar, air.ground_bar, waves)
-            heat = self._heat_of(place, air, wavelength_nm) if "own" in lights else None
+            # A column with the gases of the first one takes what those absorb.
+            if not columns or not same_gases:
+                absorbed.append(self.opacities.absorbed(air))
+            columns.append((place, air, len(absorbed) - 1 if not same_gases else 0))
+        options = dict(starlight="reflected" in lights)
+
+        def layers(at, absorbed):
+            return self._layers_at(at, absorbed, columns, "own" in lights)
+
+        if self.directions == "column":
+            return in_pieces(
+                lambda *piece: respond_evenly(*layers(*piece), **options),
+                waves,
+                absorbed,
+            )
+        whole = layers(jnp.arange(waves), absorbed)
+        return respond_spectrum(*whole, directions=self.directions, **options)
+
+    def _layers_at(self, at, absorbed, columns, warm):
+        """The arguments of a solve at some points of the grid."""
+        # On the host, as a ground checks its knots against them.
+        wavelength_nm = self.knots.nm[::-1]
+        depth, scattered, moments, ground, heat = [], [], [], [], []
+        for place, air, which in columns:
+            gases = self.opacities.depths(air, absorbed[which], at)
+            cloud = place.clouds.part(at, len(wavelength_nm))
+            cloud = cloud.compute(air.pressure_bar, air.ground_bar, len(at))
+            whole, shares, orders = _mixture((*gases, cloud))
+            depth.append(whole)
+            scattered.append(shares)
+            moments.append(orders)
             if place.surface is None:
-                ground = jnp.zeros(waves)
+                ground.append(jnp.zeros(len(at)))
             else:
-                ground = place.surface.albedo(wavelength_nm)
-            columns.append((*_mixture((*depths, cloud)), ground, heat))
-        depth, scattered, moments, ground, heat = zip(*columns, strict=True)
+                ground.append(place.surface.albedo(wavelength_nm)[at])
+            if warm:
+                heat.append(self._heat_of(place, air, jnp.asarray(wavelength_nm)[at]))
         arguments = (
             jnp.stack(depth),
             *_stacked_kinds(scattered, moments),
             jnp.stack(ground),
         )
-        if "own" in lights:
-            arguments += tuple(jnp.stack(h) for h in zip(*heat, strict=True))
-        options = dict(starlight="reflected" in lights)
-        if self.directions == "column":
-            return respond_evenly(*arguments, **options)
-        return respond_spectrum(*arguments, directions=self.directions, **options)
+        return arguments + tuple(jnp.stack(h) for h in zip(*heat, strict=True))
 
-    def _heat_of(self, place, air, wavelength_nm):
+    def _heat_of(self, place, air, wave):
         """Black-body radiance of every layer and of the ground."""
-        wave = jnp.asarray(wavelength_nm)
         ends = jnp.minimum(air.pressure_bar, air.ground_bar)
         warm = planck_photon_radiance(wave, place.tp_profile.temperature(ends)[:, None])
         ground = None if place.surface is None else place.surface.temperature_K

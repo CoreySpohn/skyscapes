@@ -90,17 +90,17 @@ class TabulatedCIA(eqx.Module):
     coefficients_nm5: tuple[Array, ...]
     n_nu: int = eqx.field(static=True)
 
-    def part(self, coefficients_nm5: tuple[Array, ...], n_nu: int) -> TabulatedCIA:
+    def part(self, at: Array) -> TabulatedCIA:
         """Give the table on some points of the grid.
 
         Args:
-            coefficients_nm5: Columns of the table at these points, for each band.
-            n_nu: Number of these points.
+            at: Which points, whole numbers.
 
         Returns:
             The table there.
         """
-        return TabulatedCIA(self.partners, self.temperatures, coefficients_nm5, n_nu)
+        cut = tuple(band[:, at] for band in self.coefficients_nm5)
+        return TabulatedCIA(self.partners, self.temperatures, cut, len(at))
 
     def coefficient_matrix_nm5(self, temperature_K: Array) -> Array:
         """Interpolate layer temperatures, returning shape (n_layers, n_nu).

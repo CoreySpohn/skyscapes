@@ -150,6 +150,10 @@ default is within 0.1 percent in each of the five bands.
 and nearly all of that goes into adding up lines. While the temperatures stay as they are, `opacities.at_state(earth)` adds them up once for many
 calls.
 
+A fit needs slopes too. With `"column"` the arrays that grow with the spectrum hold about 2 numbers for each point and layer for the light, and 3 for
+the light and its slopes, whatever the number of gases. At 8 bytes a number the slopes of this example take 110 MB for them, and those of 919000
+points and 100 layers 2.2 GB. To this comes what one gas needs at one pressure, which is more for a short spectrum.
+
 ## What is left out
 
 - The planet glows evenly: there is no day and night, and no change with phase.
