@@ -35,7 +35,7 @@ from . import _system_batch
 from ._system_batch import _PAD_ORBIT
 from .field import FieldGalaxies, FieldSources
 from .local_zodi import AbstractLocalZodi
-from .planet import Planet
+from .planet import AbstractPlanet
 from .sources import Sources, _quadrature_stamps, _scene_words
 from .star import AbstractStar, _NodeStar
 
@@ -311,7 +311,7 @@ class Scene(eqx.Module):
     """
 
     star: AbstractStar
-    planets: tuple[Planet, ...]
+    planets: tuple[AbstractPlanet, ...]
     dynamics: DynamicsSystem
     valid: Array
     disk: AbstractDisk | None = None
@@ -496,7 +496,9 @@ class Scene(eqx.Module):
         """
         self.dust_free = bool(dust_free)
         self.star = star
-        self.planets = (planets,) if isinstance(planets, Planet) else tuple(planets)
+        self.planets = (
+            (planets,) if isinstance(planets, AbstractPlanet) else tuple(planets)
+        )
         self.dynamics = dynamics
         shape = dynamics.planets.mass_Msun.shape
         self.valid = (
@@ -677,7 +679,7 @@ class Scene(eqx.Module):
         Returns:
             The assembled scene.
         """
-        planets = (planets,) if isinstance(planets, Planet) else tuple(planets)
+        planets = (planets,) if isinstance(planets, AbstractPlanet) else tuple(planets)
         count = sum(p.n_planets for p in planets)
         for name, value in dict(
             planet_mass_Msun=planet_mass_Msun,
@@ -817,7 +819,7 @@ class Scene(eqx.Module):
             ValueError: The state shapes or permutation are invalid, or automatic
                 ordering encounters traced inputs or an unbound star-relative state.
         """
-        planets = (planets,) if isinstance(planets, Planet) else tuple(planets)
+        planets = (planets,) if isinstance(planets, AbstractPlanet) else tuple(planets)
         count = sum(p.n_planets for p in planets)
         expected = (count + 1, 3)
         if np.shape(position_AU) != expected or np.shape(velocity_AU_per_d) != expected:

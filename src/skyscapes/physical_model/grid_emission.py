@@ -18,7 +18,8 @@ class GridEmissionModel(AbstractPhysicalModel):
 
     The light at the observer is that of the surface times ``(Rp / d)^2``. The radius
     belongs to the ``Planet`` and the distance to the scene. Gravity comes from the
-    planet's mass and radius when the record does not state it.
+    planet's mass and radius when the record does not state it, and the temperature of a
+    ``CoolingPlanet`` from its mass and age.
 
     The spectrum is the same from every side and at every time. The light of the star
     that the planet reflects is another model, which ``SumPhysicalModel`` adds.
@@ -40,13 +41,13 @@ class GridEmissionModel(AbstractPhysicalModel):
         return self.atmosphere.grid.knots
 
     def at_geometry(self, geometry: Geometry) -> "GridEmissionModel":
-        """Take gravity from mass and radius unless it is stated.
+        """Take gravity and temperature from the planet unless they are stated.
 
         Args:
             geometry: The planets' geometry record from a ``Scene``.
 
         Returns:
-            The model with its gravity.
+            The model with both.
         """
         return GridEmissionModel(self.atmosphere.at_geometry(geometry))
 

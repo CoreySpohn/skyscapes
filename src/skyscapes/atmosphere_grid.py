@@ -214,7 +214,9 @@ class GridAtmosphere(eqx.Module):
         grid: The family of models.
         parameters: A value for each axis of the grid, by name. ``log_gravity_cgs`` may
             be left out for a planet in a ``Scene``, which takes it from its mass and
-            radius. A stated one has to agree with a mass that the planet has.
+            radius. A stated one has to agree with a mass that the planet has. So may
+            ``teff_K`` for a ``CoolingPlanet``, which takes it from its mass and age. A
+            stated one is kept, as the temperature of the light and not of the tracks.
     """
 
     grid: SpectralGrid
@@ -231,7 +233,7 @@ class GridAtmosphere(eqx.Module):
         self.parameters = {k: as_float_leaf(v) for k, v in parameters.items()}
         axes = {axis.name: axis for axis in grid.axes}
         unknown = set(parameters) - set(axes)
-        missing = set(axes) - set(parameters) - {GRAVITY}
+        missing = set(axes) - set(parameters) - {GRAVITY, TEFF}
         if unknown or missing:
             raise ValueError(
                 f"the grid has the axes {sorted(axes)}: missing {sorted(missing)}, "
@@ -248,25 +250,34 @@ class GridAtmosphere(eqx.Module):
                 )
 
     def at_geometry(self, geometry: Geometry) -> "GridAtmosphere":
-        """Take gravity from the planets' mass and radius unless it is stated.
+        """Take gravity and temperature from the planets unless they are stated.
 
         Args:
             geometry: The planets' geometry record from a ``Scene``.
 
         Returns:
-            The record with its gravity.
+            The record with a value for every axis.
 
         Raises:
             EquinoxRuntimeError: If a stated gravity is not that of the planet's mass
-                and radius.
+                and radius, or if no temperature is known.
         """
-        axis = next((a for a in self.grid.axes if a.name == GRAVITY), None)
-        if axis is None:
-            return self
-        gravity = log_gravity_cgs_at(geometry, self.parameters.get(GRAVITY))
+        found = {}
+        axes = {axis.name: axis for axis in self.grid.axes}
+        if GRAVITY in axes:
+            found[GRAVITY] = log_gravity_cgs_at(geometry, self.parameters.get(GRAVITY))
+        if TEFF in axes and TEFF not in self.parameters:
+            found[TEFF] = eqx.error_if(
+                geometry.teff_K,
+                jnp.any(geometry.present & jnp.isnan(geometry.teff_K)),
+                "no temperature is known: state teff_K, or give a CoolingPlanet",
+            )
         # An idle slot has no mass and must still stand inside the grid.
-        gravity = jnp.where(geometry.present, gravity, like(axis.values[0], gravity))
-        return GridAtmosphere(self.grid, **{**self.parameters, GRAVITY: gravity})
+        found = {
+            name: jnp.where(geometry.present, value, like(axes[name].values[0], value))
+            for name, value in found.items()
+        }
+        return GridAtmosphere(self.grid, **(self.parameters | found))
 
     def photon_flux_density(self, wavelength_nm: Array) -> Array:
         """Photon flux density that leaves the surface [ph/s/m^2/nm].
@@ -298,10 +309,11 @@ class GridAtmosphere(eqx.Module):
             Photon flux density [ph/s/m^2/nm], with the shape of the parameters and
             then that of the places.
         """
-        if any(axis.name not in self.parameters for axis in self.grid.axes):
+        missing = [a.name for a in self.grid.axes if a.name not in self.parameters]
+        if missing:
             raise ValueError(
-                f"state {GRAVITY}, or read the planet through a Scene, which knows its "
-                "mass and radius"
+                f"state {' and '.join(missing)}, or read the planet through a Scene, "
+                "which knows its mass and radius"
             )
         rows = jnp.arange(len(self.grid.knots) - 1) if rows is None else rows
 

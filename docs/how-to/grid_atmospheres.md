@@ -38,17 +38,24 @@ Sonora Elf Owl reaches down to 275 K, without clouds, and
 
 ## From mass and age
 
-A cooling track gives the temperature and the radius of an object from its mass and its
-age. Both can be fitted, and the slopes reach the spectrum.
+An object without hydrogen burning cools for ever, and a cooling track gives its temperature and radius from its mass and its
+age. {class}`~skyscapes.scene.CoolingPlanet` takes the place of `Planet` and has an age where that has a radius. The mass is that
+of the orbit in the scene. The atmosphere then states neither temperature nor gravity.
 
 ```python notest
 from skyscapes.io import read_sonora_tracks
+from skyscapes.scene import CoolingPlanet
 
 tracks = read_sonora_tracks("hybrid-grav_f2_m0.0_mass")
-body = tracks.at(mass_Msun=np.array([0.006]), age_Gyr=0.01)
-air = GridAtmosphere(cloudy, teff_K=body.teff_K)
-companion = Planet(body.radius_Rearth, GridEmissionModel(air))
+light = GridEmissionModel(GridAtmosphere(cloudy))
+companion = CoolingPlanet(age_Gyr=[0.01], tracks=tracks, physical_model=light)
 ```
+
+One mass now moves the star, the radius and the spectrum, and a fit of the orbit and the light together has one number for it.
+`planet_geometry(scene, time_s)` shows the radius and the temperature that were read. A temperature that the atmosphere does state is
+kept, so that a fit can ask whether the spectrum agrees with the tracks.
+
+To read the tracks without a scene, use `tracks.at(mass_Msun, age_Gyr)`.
 
 ## A star
 

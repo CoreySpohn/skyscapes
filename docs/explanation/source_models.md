@@ -327,6 +327,8 @@ plt.show()
 This is the per-planet-type batching convention. Planets whose physical models are different
 classes go into `Scene.planets` as a tuple of `Planet` instances, one per class.
 
+A `CoolingPlanet` has ages and cooling tracks where `Planet` has radii: see [from mass and age](../how-to/grid_atmospheres.md#from-mass-and-age).
+
 The printout is the whole planet group. How a `Planet` is placed on an orbit and read
 through a scene is on the [first scene tutorial](../tutorials/first_scene.md); the details
 of ordering and time conversion are in the reference section at the end of this page.

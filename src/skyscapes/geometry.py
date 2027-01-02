@@ -65,8 +65,9 @@ class Geometry(eqx.Module):
     from the original displacement: normalizing that first can change the last
     bit, and acos loses narrow crescents.
     Radii, masses and presence are (K,). Nonpositive or missing masses
-    appear as NaN here and count as zero in the orbital solve. Ignore finite
-    fills where present is false. The rows of epoch_axes (K,3,3) are the
+    appear as NaN here and count as zero in the orbital solve. An
+    effective temperature teff_K (K,) that the planet does not know is NaN.
+    Ignore finite fills where present is false. The rows of epoch_axes (K,3,3) are the
     Jacobi mean-longitude direction at the scene epoch, the direction a
     quarter turn ahead and the orbit normal, in sky coordinates. The spin is NaN for a
     planet that states none, and None if no planet states one.
@@ -85,6 +86,7 @@ class Geometry(eqx.Module):
     present: Array
     time_d: Array = eqx.field(converter=as_float_leaf)
     phase_rad: Array
+    teff_K: Array
     spin: Spin | None = None
 
     @classmethod
@@ -96,6 +98,7 @@ class Geometry(eqx.Module):
         *,
         dist_pc: Array = 10.0,
         mass_Msun: Array = jnp.nan,
+        teff_K: Array = jnp.nan,
         time_d: Array | None = None,
         spin: Spin | None = None,
     ) -> "Geometry":
@@ -110,6 +113,7 @@ class Geometry(eqx.Module):
             Rp_Rearth: Radii [Earth radii], shape (K,) or one number.
             dist_pc: Distance of the observer [pc].
             mass_Msun: Masses [solar masses], shape (K,) or one number; NaN if unknown.
+            teff_K: Effective temperatures [K], in the same way.
             time_d: Times [days], shape (T,), zero by default.
             spin: How the planets turn, to read a map. The axes of the orbit are east,
                 north and away here. An obliquity and an azimuth of ``pi / 2`` put the
@@ -125,9 +129,9 @@ class Geometry(eqx.Module):
                 "[[1.2]] for one planet at one time"
             )
         planets, times = phase.shape
-        distance, dist, radius, mass = (
+        distance, dist, radius, mass, teff = (
             like(x, phase)
-            for x in (star_planet_distance_AU, dist_pc, Rp_Rearth, mass_Msun)
+            for x in (star_planet_distance_AU, dist_pc, Rp_Rearth, mass_Msun, teff_K)
         )
         distance = jnp.broadcast_to(distance, phase.shape)
         zero = jnp.zeros_like(phase)
@@ -146,6 +150,7 @@ class Geometry(eqx.Module):
             present=jnp.ones(planets, bool),
             time_d=jnp.zeros(times, phase.dtype) if time_d is None else time_d,
             phase_rad=phase,
+            teff_K=jnp.broadcast_to(teff, (planets,)),
             spin=spin,
         )
 
@@ -197,6 +202,7 @@ class Geometry(eqx.Module):
             mass_Msun=self.mass_Msun[slots],
             present=self.present[slots],
             phase_rad=self.phase_rad[slots],
+            teff_K=self.teff_K[slots],
             spin=jax.tree.map(lambda x: x[slots], self.spin),
         )
 
@@ -226,10 +232,21 @@ def _joined_spins(planets):
         return None
 
     def stated(planet):
-        nothing = jnp.full_like(planet.Rp_Rearth, jnp.nan)
+        nothing = jnp.full_like(planet.flux_scale, jnp.nan)
         return planet.spin or Spin(*[nothing] * 4)
 
     return jax.tree.map(lambda *x: jnp.concatenate(x), *map(stated, planets))
+
+
+def _sizes(scene):
+    """Radii [Earth radii] and effective temperatures [K] of a scene's planets."""
+    if not scene.planets:
+        return (jnp.empty(0, dtype=scene.planet_mass_Msun.dtype),) * 2
+    first, found = 0, []
+    for planet in scene.planets:
+        slots = slice(first, first := first + planet.n_planets)
+        found.append(planet.size(scene.planet_mass_Msun[slots], scene.valid[slots]))
+    return tuple(jnp.concatenate(x) for x in zip(*found, strict=True))
 
 
 def _from_ephemeris(scene, time_d, eph):
@@ -237,11 +254,7 @@ def _from_ephemeris(scene, time_d, eph):
     indices = eph.scene_planet_indices
     distance, phase, offsets, star = _observables(eph, indices)
     mask = scene.valid
-    radius = (
-        jnp.concatenate([planet.Rp_Rearth for planet in scene.planets])
-        if scene.planets
-        else jnp.empty(0, dtype=distance.dtype)
-    )
+    radius, teff = _sizes(scene)
     dynamics = scene._masked_dynamics()
     orbit = dynamics.orbits
     # Orbix's first axis follows mean longitude at the elements' epoch.
@@ -264,6 +277,7 @@ def _from_ephemeris(scene, time_d, eph):
         present=mask,
         time_d=time_d,
         phase_rad=phase,
+        teff_K=teff,
         spin=_joined_spins(scene.planets),
     )
 

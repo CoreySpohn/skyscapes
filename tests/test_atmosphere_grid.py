@@ -22,6 +22,8 @@ from jax.test_util import check_grads
 from optixstuff.spectral import Band, Quadrature
 
 from skyscapes.atmosphere_grid import GridAtmosphere, GridAxis, SpectralGrid
+from skyscapes.cooling import CoolingTrack, CoolingTracks
+from skyscapes.geometry import planet_geometry
 from skyscapes.io import (
     mean_photon_flux,
     phoenix_surface_flux,
@@ -30,7 +32,7 @@ from skyscapes.io import (
     read_phoenix_grid,
 )
 from skyscapes.physical_model import GridEmissionModel
-from skyscapes.scene import GridStar, Planet, Scene
+from skyscapes.scene import BlackbodyStar, CoolingPlanet, GridStar, Planet, Scene
 
 TEFF = (900.0, 1000.0, 1200.0)
 GRAVITY = (3.5, 4.0, 4.5, 5.0)
@@ -131,8 +133,13 @@ def test_what_is_not_in_the_grid_is_refused(family):
     for teff, wave in ((1201.0, 3010.0), (899.0, 3010.0), (1000.0, 2990.0)):
         with pytest.raises(eqx.EquinoxRuntimeError, match=r"outside|extrapolate"):
             at(body, jnp.array(teff), jnp.array(wave))
+    clouds = SpectralGrid(
+        [GridAxis("f_sed", (1.0, 2.0))], [3e3, 3001.0], [[1.0], [2.0]]
+    )
     with pytest.raises(ValueError, match="missing"):
-        GridAtmosphere(family, log_gravity_cgs=4.0)
+        GridAtmosphere(clouds)
+    with pytest.raises(ValueError, match="state teff_K, or"):
+        GridAtmosphere(family, log_gravity_cgs=4.0).in_bins()
     with pytest.raises(ValueError, match="unknown"):
         GridAtmosphere(family, teff_K=1000.0, log_gravity_cgs=4.0, f_sed=2.0)
     with pytest.raises(ValueError, match="log_gravity_cgs"):
@@ -234,6 +241,84 @@ def test_a_planet_takes_its_gravity_from_mass_and_radius(family, precision):
     scene = one_scene(star, Planet(jnp.full(3, JUPITER), wrong), mass_kg / 1.98841e30)
     with pytest.raises(eqx.EquinoxRuntimeError, match="another gravity"):
         scene.sources(quadrature, scene.resolution(quadrature), jnp.zeros(1))
+
+
+def cooling_tracks():
+    """Made-up power laws for 3 to 20 Jupiter masses."""
+
+    def body(mass, age):
+        teff = 1000.0 * (mass / 0.008) ** 0.5 * age**-0.1
+        return teff, 0.1 * age**-0.02 * (mass / 0.008) ** -0.1
+
+    tracks = []
+    for mass in (0.003, 0.008, 0.02):
+        age = np.geomspace(0.1, 10.0, 9)
+        teff, radius = body(mass, age)
+        light = radius**2 * (teff / 5772.0) ** 4
+        tracks.append(CoolingTrack(mass, age, teff, radius, light))
+    return CoolingTracks(tracks)
+
+
+def first_bins(scene, count=5):
+    """Light of every planet in the first bins of the family, ``(K, bins)``."""
+    read = [scene.planet_flux_densities(nm, jnp.zeros(1)) for nm in MIDDLES[:count]]
+    return jnp.concatenate(read, 1)
+
+
+@pytest.mark.float64_only(reason="finite differences")
+def test_the_size_and_light_of_a_cooling_planet_follow_from_mass_and_age(family):
+    """Radius, temperature, gravity and light are those of the tracks, read by hand.
+
+    One mass moves all of them: its slope through the scene is the central difference,
+    1e-5. Fails if an idle slot, of no mass and an impossible age, changes the others or
+    breaks a slope, or if a planet of unknown mass shines.
+    """
+    tracks = cooling_tracks()
+    model = GridEmissionModel(GridAtmosphere(family))
+    star = BlackbodyStar(5800.0, 7e8)
+    mass, age = np.array([0.008, 0.0095]), np.array([1.0, 0.5])
+    scene = one_scene(star, CoolingPlanet(age, tracks, model), mass)
+    found = tracks.at(mass, age)
+    view = planet_geometry(scene, 0.0)
+    np.testing.assert_allclose(view.Rp_Rearth, found.radius_Rearth, rtol=1e-12)
+    np.testing.assert_allclose(view.teff_K, found.teff_K, rtol=1e-12)
+    by_hand = GridAtmosphere(
+        family, teff_K=found.teff_K, log_gravity_cgs=found.log_gravity_cgs
+    )
+    size = (found.radius_Rearth * Rearth2m / (DIST_PC * pc2m)) ** 2
+    want = by_hand.in_bins(np.arange(5)) * size[:, None]
+    np.testing.assert_allclose(first_bins(scene), want, rtol=1e-12)
+
+    def light(mass):
+        idle = jnp.append(mass, 0.0), np.append(age, 1e6)
+        planets = CoolingPlanet(idle[1], tracks, model)
+        valid = jnp.array([True, True, False])
+        return first_bins(one_scene(star, planets, idle[0], valid=valid))
+
+    np.testing.assert_allclose(light(mass)[:2], want, rtol=1e-12)
+    np.testing.assert_array_equal(light(mass)[2], 0.0)
+    slope = jax.jacfwd(light)(jnp.asarray(mass))
+    step = np.array([0.0, 1e-7])
+    want = (light(mass + step) - light(mass - step)) / 2e-7
+    np.testing.assert_allclose(slope[..., 1], want, rtol=1e-5)
+    back = jax.grad(lambda m: light(m).sum())(jnp.asarray(mass))
+    np.testing.assert_allclose(back, slope.sum((0, 1)), rtol=1e-10)
+    with pytest.raises(eqx.EquinoxRuntimeError, match="solar masses"):
+        first_bins(one_scene(star, CoolingPlanet(age, tracks, model), [0.008, 0.0]))
+
+
+def test_a_temperature_is_stated_or_follows(family):
+    """A stated one is kept, and a planet without one is refused."""
+    tracks, star = cooling_tracks(), BlackbodyStar(5800.0, 7e8)
+    stated = GridEmissionModel(GridAtmosphere(family, teff_K=[1100.0]))
+    scene = one_scene(star, CoolingPlanet([1.0], tracks, stated), 0.008)
+    model = scene.planets[0].physical_model.at_geometry(planet_geometry(scene, 0.0))
+    np.testing.assert_allclose(model.atmosphere.parameters["teff_K"], [1100.0])
+    unknown = Planet([JUPITER], GridEmissionModel(GridAtmosphere(family)))
+    with pytest.raises(eqx.EquinoxRuntimeError, match="no temperature is known"):
+        first_bins(one_scene(star, unknown, 0.008))
+    with pytest.raises(ValueError, match="one age per planet"):
+        CoolingPlanet(4.5, tracks, stated)
 
 
 @pytest.mark.float64_only(reason="band rules are built in float64")

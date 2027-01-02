@@ -17,6 +17,7 @@ from orbix.system import Body, SkyFrame, enclosed_mu, jacobi_to_barycentric
 from orbix.system import System as DynamicsSystem
 from orbix.system.frame_orbit import FrameOrbit
 
+from ..geometry import _sizes
 from ..physical_model import TypedPhysicalModel
 from ..scene import Planet, Scene
 from ..scene.scene import _mask_dynamics
@@ -681,7 +682,7 @@ class OccurrencePopulation(eqx.Module):
             )
             planet = scene.planets[0]
             label = jnp.where(scene.valid[0], planet.physical_model.type_index[0], 0)
-            radius = jnp.where(scene.valid[0], planet.Rp_Rearth[0], 0.0)
+            radius = jnp.where(scene.valid[0], _sizes(scene)[0][0], 0.0)
             return orbit, mass[0] / _MASS_RATIO, radius, label.astype(jnp.int32)
 
         read = one
@@ -757,8 +758,9 @@ class OccurrencePopulation(eqx.Module):
         """
         a_AU, eccentricity, mass, bound = _bound_orbits(scene)
         planet, table = scene.planets[0], self.occurrence
-        exists = bound & (planet.Rp_Rearth > 0)
-        radius = jnp.where(exists, planet.Rp_Rearth, 1.0)
+        radius = _sizes(scene)[0]
+        exists = bound & (radius > 0)
+        radius = jnp.where(exists, radius, 1.0)
         a_scaled = a_AU / jnp.sqrt(luminosity)
         ia, a_width, in_a = _cell_of(a_scaled, table.a_edges_AU)
         named, in_cell = _mass_radius_log_density(mass, radius)
@@ -925,8 +927,7 @@ class OccurrencePopulation(eqx.Module):
 
         def one(scene, luminosity):
             a_AU, _, _, bound = _bound_orbits(scene)
-            radius = jnp.concatenate([p.Rp_Rearth for p in scene.planets])
-            return bound & earth_like(a_AU, radius, luminosity)
+            return bound & earth_like(a_AU, _sizes(scene)[0], luminosity)
 
         return _per_system(one, system, stars.luminosity_Lsun)
 
