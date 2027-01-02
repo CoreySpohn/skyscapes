@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..._gravity import log_gravity_cgs_from_mass_radius
 from .clouds import AbstractClouds, Contribution, GrayCloud, MieCloud, NoCloud
-from .covers import AbstractCover, EpochCover, EvenCover
+from .covers import AbstractCover, AbstractEvenCover, EpochCover, EvenCover, MapCover
 from .gases import (
     AbstractGasProfile,
     AbstractShareProfile,
@@ -44,6 +44,7 @@ __all__ = [
     "MOLECULE_RECIPES",
     "AbstractClouds",
     "AbstractCover",
+    "AbstractEvenCover",
     "AbstractGasProfile",
     "AbstractOpacities",
     "AbstractShareProfile",
@@ -61,6 +62,7 @@ __all__ = [
     "GrayCloud",
     "LayeredPhysicalModel",
     "LineListOpacity",
+    "MapCover",
     "MieCloud",
     "MoleculeRecipe",
     "NoCloud",

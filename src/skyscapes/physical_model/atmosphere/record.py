@@ -159,19 +159,6 @@ class Atmosphere(eqx.Module):
             places.append((replace(own, gases=gases, **changes), same))
         return tuple(places)
 
-    def shares(self, time_d: Array) -> Array:
-        """Part of the face under every kind of place.
-
-        Args:
-            time_d: Times in days from the scene epoch, shape ``(T,)``.
-
-        Returns:
-            Parts that add up to one, shape ``(columns + 1, T)``.
-        """
-        if self.cover is None:
-            return jnp.ones((1, *jnp.shape(time_d)))
-        return self.cover.shares(time_d)
-
     def _of_kind(self, kind) -> dict:
         """The gases whose profile is of one kind."""
         return {n: g for n, g in self.gases.items() if isinstance(g, kind)}

@@ -182,6 +182,7 @@ flowchart LR
         GPM[GridPhysicalModel]
         TPM[TimeSeriesPhysicalModel]
         PPM[PrecomputedPhysicalModel]
+        TYP[TypedPhysicalModel]
         GEM[GridEmissionModel]
     end
 
@@ -462,7 +463,8 @@ without a scene, state `log_gravity_cgs`.
 
 **Two kinds of place.** `columns` lists what is different at each further kind of place: another cloud, another ground, other
 temperatures, less water. Everything else is as on the planet, and a fit holds each number once. `EvenCover` mixes them evenly over the
-globe, and `EpochCover` gives other parts from one date to the next.
+globe, and `EpochCover` gives other parts from one date to the next. `MapCover` puts each in its own places, such as land and sea, and the
+light then changes as the planet turns: see [a planet that turns](../how-to/planet_that_turns.md).
 
 **The ground moves.** The pressures `edges_bar` are fixed, and the ground may lie anywhere among them. The light and its slope stay
 smooth when a fit moves it from one layer into the next. Give edges down to the deepest ground that the fit may reach. Air that reaches
@@ -602,7 +604,8 @@ that turn with the planet.
 ### `PrecomputedPhysicalModel`
 
 Keeps what a `LayeredPhysicalModel` has solved. Use it when the air stays as it is and the orbit, the radius, the star or the
-telescope changes. The solve serves every phase angle and as many planets of one kind as you like, but one gravity.
+telescope changes. The solve serves every phase angle, any cover of its columns and as many planets of one kind as you like, but one
+gravity. So a fit of a map or of a spin solves the air once.
 
 ```python notest
 from skyscapes.physical_model import PrecomputedPhysicalModel
@@ -613,7 +616,27 @@ kept = PrecomputedPhysicalModel.load("earth.npz")
 contrast = kept.reflected_contrast(760.0, Geometry.at_phase([[1.0]], 1.0, 1.0))
 ```
 
-**Use for**: forward simulation, fits of the orbit, many targets.
+**Use for**: forward simulation, fits of the orbit or of a map, many targets.
+
+### `TypedPhysicalModel`
+
+Many planets that each are of one of a few kinds, as in a survey of hundreds of stars. Every kind is solved once, at a few phase
+angles, and a planet reads the table of its kind at the phase, the distance and the radius that it has at each date.
+
+```python notest
+from skyscapes.physical_model import TypedPhysicalModel
+
+many = TypedPhysicalModel.from_physical_models(
+    type_index=[0, 1, 1, 0],  # one for each planet
+    models=[clear, cloudy],  # each states log_gravity_cgs
+    phase_angle_deg=np.arange(0.0, 172.0, 3.0),
+)
+planets = Planet([1.0, 1.2, 0.8, 1.5], many)
+```
+
+The table holds the contrast over that of a matte ball with a geometric albedo of one. That ratio changes slowly with the phase angle,
+so steps of 3 degrees keep an Earth under a cloud within 0.1 percent of the solve up to 150 degrees. A table of one phase angle gives
+each kind the phase curve of a matte ball, as {mod}`skyscapes.population` does.
 
 ## Cost per call
 
@@ -621,6 +644,7 @@ The models differ by orders of magnitude in cost per planet and wavelength. In o
 
 - `LambertianPhysicalModel` is closed form.
 - `GridPhysicalModel` is one 2-D interpolation.
+- `TypedPhysicalModel` is two 1-D interpolations.
 - `PrecomputedPhysicalModel` interpolates in a kept solve. One with `directions` also integrates the disk at each call.
 - `LayeredPhysicalModel` with `"column"` sums the lines and solves two streams.
 - `LayeredPhysicalModel` with a number of `directions` is by far the slowest.

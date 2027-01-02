@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import HostGrid, as_float_leaf
-from jaxtyping import Array
+from hwoutils.leaves import HostGrid
 from optixstuff.spectral import Knots
 
 from .._tables import covered_wavelength, wavenumber_knots
@@ -17,11 +17,50 @@ from ._layers import AbstractResponse, EvenResponse, Response, read_response
 from .base import AbstractPhysicalModel
 
 if TYPE_CHECKING:
-    from .atmosphere import LayeredPhysicalModel
+    from .atmosphere import AbstractCover, LayeredPhysicalModel
 
 # Raise it when the arrays of a file change their meaning.
-CACHE_FORMAT_VERSION = 4
-_KINDS = {kind.__name__: kind for kind in (Response, EvenResponse)}
+CACHE_FORMAT_VERSION = 5
+_PARTS = ("response", "cover")
+
+
+def _written_part(name, part):
+    """The fields of the solve or of the cover, as a file holds them."""
+    if part is None:
+        return {}
+    kind = type(part).__name__
+    if kind not in _kinds():
+        raise ValueError(f"a file holds {sorted(_kinds())}, not {kind}")
+    fields = {
+        f"{name}.{field.name}": np.asarray(getattr(value, "values", value))
+        for field in dataclasses.fields(part)
+        if (value := getattr(part, field.name)) is not None
+    }
+    return {name: kind} | fields
+
+
+def _read_part(data, name):
+    """The solve or the cover of a file, or None without one."""
+    if name not in data:
+        return None
+    kind = _kinds()[str(data[name])]
+
+    def read(field):
+        value = data[f"{name}.{field.name}"]
+        if not field.metadata.get("static"):
+            return jnp.asarray(value)
+        return value if value.ndim else value.item()
+
+    fields = [f for f in dataclasses.fields(kind) if f"{name}.{f.name}" in data]
+    return kind(**{field.name: read(field) for field in fields})
+
+
+def _kinds():
+    """The classes that a file can name."""
+    from .atmosphere.covers import EpochCover, EvenCover, MapCover
+
+    kinds = Response, EvenResponse, EvenCover, EpochCover, MapCover
+    return {kind.__name__: kind for kind in kinds}
 
 
 class PrecomputedPhysicalModel(AbstractPhysicalModel):
@@ -31,18 +70,18 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
     times, the radius, the coronagraph, or many planets of one kind. A
     ``LayeredPhysicalModel`` solves its layers at every read, and this one never.
 
-    The solve holds for every phase angle, distance and radius, but for one gravity and
-    for one mix of its columns.
+    The solve holds for every phase angle, distance and radius, and for one gravity. It
+    holds for any mix of its columns too, so a fit may move the cover or the spin.
 
     Attributes:
         response: The solve: one of all directions, or of two streams.
         nu_grid: Its wavenumber grid [cm^-1], ascending. Static.
-        cover: Part of the face under each column of the solve, ``(columns,)``.
+        cover: Where the columns of the solve lie, or None for one column.
     """
 
     response: AbstractResponse
     nu_grid: HostGrid = eqx.field(static=True, converter=HostGrid)
-    cover: Array = eqx.field(converter=as_float_leaf)
+    cover: AbstractCover | None = None
 
     # The spectrum is points on the grid, a straight line in wavenumber between two.
     _knot_method: ClassVar[str] = "linear-in-wavenumber"
@@ -74,22 +113,12 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
 
         Args:
             model: The planet. Its atmosphere states its gravity, because there is no
-                planet here to take it from, and its cover does not change with time.
+                planet here to take it from.
 
         Returns:
             The planet, ready to be read.
-
-        Raises:
-            ValueError: If the cover changes with time.
         """
-        cover = model.atmosphere.cover
-        if cover is not None and not cover.steady:
-            raise ValueError(
-                f"a kept solve has one mix of its columns, and {type(cover).__name__} "
-                "changes with time"
-            )
-        shares = model.atmosphere.shares(jnp.zeros(1))[:, 0]
-        return cls(model.respond(), model.opacities.nu_grid, shares)
+        return cls(model.respond(), model.opacities.nu_grid, model.atmosphere.cover)
 
     @classmethod
     def load(cls, path: str | Path) -> PrecomputedPhysicalModel:
@@ -111,35 +140,35 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
                     f"{path} has the format version {version}, and this is "
                     f"{CACHE_FORMAT_VERSION}. Delete the file to build it again."
                 )
-            kind = _KINDS[str(data["kind"])]
-            names = kind.__dataclass_fields__
-            arrays = {n: jnp.asarray(data[n]) if n in data else None for n in names}
-            return cls(kind(**arrays), data["nu_grid"], data["cover"])
+            response, cover = (_read_part(data, name) for name in _PARTS)
+            return cls(response, data["nu_grid"], cover)
 
     def save(self, path: str | Path) -> None:
         """Write the planet to a file.
 
         Args:
             path: Path of the ``.npz`` file; missing folders are made.
+
+        Raises:
+            ValueError: If the cover is of a class that a file cannot name.
         """
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        kind = type(self.response)
-        arrays = {n: getattr(self.response, n) for n in kind.__dataclass_fields__}
+        arrays = {}
+        for name in _PARTS:
+            arrays |= _written_part(name, getattr(self, name))
         np.savez(
             path,
             cache_format_version=CACHE_FORMAT_VERSION,
-            kind=kind.__name__,
             nu_grid=self.nu_grid.values,
-            cover=np.asarray(self.cover),
-            **{n: np.asarray(x) for n, x in arrays.items() if x is not None},
+            **arrays,
         )
 
     def _read(self, wavelength_nm, geometry, lights):
         """Read the kept solve at the phases and wavelengths."""
         wave = covered_wavelength(wavelength_nm, self.nu_grid, type(self).__name__)
-        cover = self.cover[:, None] * jnp.ones(geometry.time_d.shape)
-        return read_response(self.response, self.nu_grid, wave, geometry, lights, cover)
+        solved, grid = self.response, self.nu_grid
+        return read_response(solved, grid, wave, geometry, lights, self.cover)
 
     def __repr__(self) -> str:
         """Range and lights of the kept solve.
@@ -148,8 +177,9 @@ class PrecomputedPhysicalModel(AbstractPhysicalModel):
             One-line summary string.
         """
         nm = self.knots.nm
+        columns = 1 if self.cover is None else self.cover.columns + 1
         return (
             f"PrecomputedPhysicalModel({nm[0]:.0f} to {nm[-1]:.0f} nm, "
-            f"{len(self.nu_grid)} points, {self.cover.size} columns, "
+            f"{len(self.nu_grid)} points, {columns} columns, "
             f"lights={' and '.join(sorted(self.lights))})"
         )

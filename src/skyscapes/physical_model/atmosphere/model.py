@@ -190,10 +190,9 @@ class LayeredPhysicalModel(AbstractPhysicalModel):
         wave = covered_wavelength(
             wavelength_nm, self.opacities.nu_grid, type(self).__name__
         )
-        cover = self.atmosphere.shares(geometry.time_d)
-        return read_response(
-            self.respond(lights), self.opacities.nu_grid, wave, geometry, lights, cover
-        )
+        solved, grid = self.respond(lights), self.opacities.nu_grid
+        cover = self.atmosphere.cover
+        return read_response(solved, grid, wave, geometry, lights, cover)
 
     def left_out(self) -> dict[str, str]:
         """What the light of this model lacks, with its size where one is known.

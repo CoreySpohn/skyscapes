@@ -9,7 +9,7 @@ import pytest
 from hwoutils.constants import Rearth2AU
 from hwoutils.testing import ulps
 
-from skyscapes.geometry import Geometry
+from skyscapes.geometry import Geometry, Spin
 from skyscapes.physical_model import (
     EvenResponse,
     PrecomputedPhysicalModel,
@@ -19,6 +19,7 @@ from skyscapes.physical_model.atmosphere import (
     Column,
     EpochCover,
     EvenCover,
+    MapCover,
     NoCloud,
 )
 from skyscapes.scene import FlatStar
@@ -32,7 +33,7 @@ GRID = np.array([10000.0, 15000.0, 25000.0])
 def _table(values, nu=GRID, dtype=None):
     """One planet that reflects a share of even light at each point of a grid."""
     share = jnp.asarray(values, dtype)[None]
-    return PrecomputedPhysicalModel(EvenResponse(share, None), nu, jnp.ones(1, dtype))
+    return PrecomputedPhysicalModel(EvenResponse(share, None), nu)
 
 
 @pytest.mark.float64_only(reason="the solve with directions is in float64")
@@ -87,12 +88,29 @@ def test_many_planets_of_one_kind_share_a_solve():
         )
 
 
-def test_a_kept_planet_has_one_sky():
-    """A cover that changes with time is refused, and so is a missing gravity."""
+@pytest.mark.parametrize(
+    "cover",
+    [
+        EpochCover([[0.1], [0.9]], [0.0, 5.0]),
+        MapCover(np.linspace(0, 1, 8).reshape(1, 2, 4), places=5),
+    ],
+    ids=["epochs", "map"],
+)
+def test_a_kept_planet_keeps_its_cover(cover, tmp_path):
+    """Two skies that change, or that lie in their places, also from a file."""
     sky = Column(clouds=NoCloud())
-    weather = air(columns=(sky,), cover=EpochCover([[0.1], [0.9]], [0.0, 5.0]))
-    with pytest.raises(ValueError, match="EpochCover changes with time"):
-        PrecomputedPhysicalModel.from_physical_model(layered("column", weather))
+    live = layered("column", air(columns=(sky,), cover=cover))
+    PrecomputedPhysicalModel.from_physical_model(live).save(tmp_path / "planet.npz")
+    read = PrecomputedPhysicalModel.load(tmp_path / "planet.npz")
+    spin = Spin([86164.0], [0.4], [0.2], [1.0])
+    view = seen((0.1, 1.2, 2.5), time_d=[0, 5, 9], spin=spin)
+    for name in ("reflected_contrast", "own_flux_density"):
+        got, want = (getattr(model, name)(600.0, view) for model in (read, live))
+        np.testing.assert_allclose(got, want, rtol=1e-12)
+
+
+def test_a_kept_planet_states_its_gravity():
+    """There is no planet to take it from."""
     with pytest.raises(ValueError, match="state log_gravity_cgs"):
         PrecomputedPhysicalModel.from_physical_model(
             layered("column", air(log_gravity_cgs=None))

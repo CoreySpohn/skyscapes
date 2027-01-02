@@ -96,6 +96,7 @@ how-to/standard_star
 how-to/thermal_emission
 how-to/grid_atmospheres
 how-to/reflected_light
+how-to/planet_that_turns
 ```
 
 ```{toctree}

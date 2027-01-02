@@ -13,7 +13,7 @@ from hwoutils.leaves import as_float_leaf
 from hwoutils.testing import ulps
 from jax import Array
 
-from skyscapes.geometry import Geometry, planet_geometry
+from skyscapes.geometry import Geometry, Spin, planet_geometry
 from skyscapes.light import sources
 from skyscapes.physical_model import AbstractPhysicalModel, lambert_phase
 from skyscapes.scene import Scene
@@ -138,13 +138,10 @@ class _TwoTonePhysicalModel(AbstractPhysicalModel):
         """
 
         def body(direction):
-            return geometry.body_direction(
-                direction,
-                period_s=self.period_s,
-                obliquity_rad=self.obliquity_rad,
-                azimuth_rad=self.azimuth_rad,
-                longitude_rad=self.longitude_rad,
+            spin = Spin(
+                self.period_s, self.obliquity_rad, self.azimuth_rad, self.longitude_rad
             )
+            return geometry.body_direction(direction, spin)
 
         pole = jnp.array([1.0, 0.0, 1.0]) / jnp.sqrt(2.0)
         observer = jnp.broadcast_to(

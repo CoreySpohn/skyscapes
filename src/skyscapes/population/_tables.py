@@ -328,14 +328,10 @@ class PlanetTypes(eqx.Module):
         require_index("type_index", type_index, len(self.names))
         if jnp.ndim(wavelength_nm):
             raise ValueError("wavelength_nm is a single wavelength; map over several")
-        return _type_albedo(type_index, wavelength_nm, self.wavelength_nm, self.albedo)
-
-
-def _type_albedo(type_index, wavelength_nm, wavelengths_nm, spectrum):
-    """Shared indexed spectrum interpolation for tables and scene reflectors."""
-    wave = checked_wavelength(wavelength_nm, wavelengths_nm, "PlanetTypes")
-    spectra = interp_linear(wave, wavelengths_nm.nm, spectrum, axis=1, tail="clamp")
-    return spectra[jnp.asarray(type_index, jnp.int32)]
+        knots = self.wavelength_nm
+        wave = checked_wavelength(wavelength_nm, knots, type(self).__name__)
+        spectra = interp_linear(wave, knots.nm, self.albedo, axis=1, tail="clamp")
+        return spectra[jnp.asarray(type_index, jnp.int32)]
 
 
 def load_planet_types():

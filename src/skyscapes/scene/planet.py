@@ -1,6 +1,7 @@
 """Photometric planets: radii and spectral physics."""
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import as_float_leaf, is_traced
@@ -8,6 +9,7 @@ from jaxtyping import Array
 
 from .._flux_scale import check_flux_scale
 from .._repr import fmt_scalar_or_array, indent
+from ..geometry import Spin
 from ..physical_model import AbstractPhysicalModel
 
 
@@ -24,13 +26,16 @@ class Planet(eqx.Module):
             and a physical model never sees it. It is linear, and exactly
             degenerate with the radius squared and the albedo. It is checked
             finite, not positive.
+        spin: How the planets turn about their axes, each number of shape
+            ``B + (K,)``, or None. Only a planet with a map needs it.
     """
 
     Rp_Rearth: Array = eqx.field(converter=as_float_leaf)
     physical_model: AbstractPhysicalModel
     flux_scale: Array = eqx.field(converter=as_float_leaf)
+    spin: Spin | None
 
-    def __init__(self, Rp_Rearth, physical_model, flux_scale=1.0):
+    def __init__(self, Rp_Rearth, physical_model, flux_scale=1.0, spin=None):
         """Store radii and model; a scalar ``flux_scale`` broadcasts to the radii.
 
         Args:
@@ -38,12 +43,17 @@ class Planet(eqx.Module):
             physical_model: Spectral physics (reflectivity / emission).
             flux_scale: Dimensionless factor per planet on its contrast and
                 flux; a scalar broadcasts to the shape of ``Rp_Rearth``.
+            spin: A :class:`~skyscapes.geometry.Spin`, or None. A scalar in it
+                broadcasts to the shape of ``Rp_Rearth``.
         """
         self.Rp_Rearth = as_float_leaf(Rp_Rearth)
         self.physical_model = physical_model
         self.flux_scale = jnp.broadcast_to(
             jnp.asarray(flux_scale, dtype=self.Rp_Rearth.dtype),
             jnp.shape(self.Rp_Rearth),
+        )
+        self.spin = jax.tree.map(
+            lambda x: jnp.broadcast_to(x, self.Rp_Rearth.shape), spin
         )
 
     def __check_init__(self):

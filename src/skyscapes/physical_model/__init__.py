@@ -15,6 +15,7 @@ from .grid_emission import GridEmissionModel
 from .lambertian import LambertianPhysicalModel, lambert_phase, reflected_contrast
 from .sum import SumPhysicalModel
 from .time_series import TimeSeriesPhysicalModel
+from .typed import TypedPhysicalModel
 
 if TYPE_CHECKING:
     from .atmosphere import LayeredPhysicalModel
@@ -34,6 +35,7 @@ __all__ = [
     "Response",
     "SumPhysicalModel",
     "TimeSeriesPhysicalModel",
+    "TypedPhysicalModel",
     "lambert_phase",
     "reflected_contrast",
     "respond",

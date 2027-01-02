@@ -32,6 +32,7 @@ and the contrast of a planet is ``(Rp / a)^2 / pi`` times the integral of
 from __future__ import annotations
 
 from abc import abstractmethod
+from functools import partial
 from math import factorial
 
 import equinox as eqx
@@ -340,28 +341,51 @@ def _heat_unscattered(depth, share, moments, ground, heat, ground_heat, n):
     )
 
 
-def _disk(phase_angle_rad):
+def _lit_places(phase_angle_rad, count):
     """Places on the lit and seen part of the disk (Horak 1950).
 
-    Returns ``mu``, ``mu0``, the cosine of the azimuth between the ways to the
-    star and to the observer, and the solid angle of each place.
+    The equator here is the great circle through the places under the star and under the
+    observer. Returns the longitude from the observer toward the star, the sine of the
+    latitude on one half of the planet, and the solid angle of both halves, each of
+    shape ``(count ** 2,)``.
     """
-    x, wx = np.polynomial.legendre.leggauss(_PLACES)
-    # Sine of latitude, one half of the planet.
-    y, wy = gauss_legendre_rule(0, 1, _PLACES)
+    x, wx = np.polynomial.legendre.leggauss(count)
+    y, wy = gauss_legendre_rule(0, 1, count)
     x, y = (a.ravel() for a in np.meshgrid(x, y, indexing="ij"))
     weight = 2 * np.outer(wx, wy).ravel()
     dtype = phase_angle_rad.dtype
     x, y, weight = (jnp.asarray(a, dtype) for a in (x, y, weight))
     # Longitude from the place under the observer.
     half = (jnp.pi - phase_angle_rad) / 2
-    longitude = phase_angle_rad / 2 + half * x
+    return phase_angle_rad / 2 + half * x, y, half * weight
+
+
+def _disk(phase_angle_rad, count):
+    """Directions at the places of :func:`_lit_places`.
+
+    Returns ``mu``, ``mu0``, the cosine of the azimuth between the ways to the
+    star and to the observer, and the solid angle of each place.
+    """
+    longitude, y, solid = _lit_places(phase_angle_rad, count)
     c = jnp.sqrt(1 - y * y)
     mu = c * jnp.cos(longitude)
     mu0 = c * jnp.cos(longitude - phase_angle_rad)
     across = jnp.sqrt((1 - mu**2) * (1 - mu0**2))
     cos_azimuth = jnp.clip((jnp.cos(phase_angle_rad) - mu * mu0) / across, -1.0, 1.0)
-    return mu, mu0, cos_azimuth, half * weight
+    return mu, mu0, cos_azimuth, solid
+
+
+def _before_new(phase_angle_rad):
+    """Keep off new phase, where the lit disk has no width."""
+    limit = jnp.pi - jnp.sqrt(jnp.finfo(phase_angle_rad.dtype).eps)
+    return jnp.clip(phase_angle_rad, 0.0, limit)
+
+
+def _per_place(cover, phase_angle_rad):
+    """Whether a cover has parts for every place of the disk, and how many on a side."""
+    if cover is None or jnp.ndim(cover) < phase_angle_rad.ndim + 2:
+        return None
+    return round(cover.shape[-1] ** 0.5)
 
 
 def _interpolation(nodes, at):
@@ -428,7 +452,8 @@ class AbstractResponse(eqx.Module):
         Args:
             phase_angle_rad: Star-planet-observer phase angles [rad], any shape.
             cover: Part of each column, shape ``(C,)``, or ``(C,)`` and the shape of
-                the phase angles if it changes. None gives every column by itself.
+                the phase angles if it changes. A last axis beside these has the parts
+                at every place of the disk. None gives every column by itself.
 
         Returns:
             Shape ``(C,) + phase_angle_rad.shape + (waves,)``, and without ``C`` if a
@@ -440,12 +465,17 @@ class AbstractResponse(eqx.Module):
     def _flux(self) -> Array:
         """Heat flux of every column, shape ``(C, waves)``."""
 
+    @abstractmethod
+    def _toward(self, mu) -> Array:
+        """Radiance toward ``mu`` times pi, shape ``(C, waves)`` and that of ``mu``."""
+
     def heat_flux(self, cover=None) -> Array:
         """Heat that leaves a unit of the surface into the half space above it.
 
         Args:
-            cover: Part of each column, shape ``(C,)`` or ``(C, times)``, or None for
-                every column by itself.
+            cover: Part of each column, shape ``(C,)`` or ``(C, times)``. A third axis
+                has the parts in rings of the disk round the observer, at Gauss nodes of
+                the cosine. None gives every column by itself.
 
         Returns:
             Flux in the unit of the radiance times steradian, ``pi B`` for a black
@@ -454,7 +484,12 @@ class AbstractResponse(eqx.Module):
         flux = self._flux()
         if cover is None:
             return flux
-        return jnp.einsum("c...,cw->...w", jnp.asarray(cover, flux.dtype), flux)
+        cover = jnp.asarray(cover, flux.dtype)
+        if cover.ndim < 3:
+            return jnp.einsum("c...,cw->...w", cover, flux)
+        mu, w = gauss_legendre_rule(0, 1, cover.shape[-1])
+        part = cover * jnp.asarray(2 * mu * w, flux.dtype)
+        return jnp.einsum("ctr,cwr->tw", part, self._toward(jnp.asarray(mu)))
 
 
 def _solved_lights(reflected, own):
@@ -560,7 +595,8 @@ class Response(AbstractResponse):
         Args:
             phase_angle_rad: Star-planet-observer phase angles [rad], any shape.
             cover: Part of each column, shape ``(C,)``, or ``(C,)`` and the shape of
-                the phase angles if it changes. None gives every column by itself.
+                the phase angles if it changes. A last axis beside these has the parts
+                at every place of the disk. None gives every column by itself.
 
         Returns:
             Shape ``(C,) + phase_angle_rad.shape + (waves,)``, and without ``C`` if a
@@ -569,17 +605,21 @@ class Response(AbstractResponse):
         """
         solved = self._solved()
         angle = jnp.asarray(phase_angle_rad, self.matrices.dtype)
-        # At new phase the lit disk has no width, and its places no direction.
-        limit = jnp.pi - jnp.sqrt(jnp.finfo(angle.dtype).eps)
-        flat = jnp.clip(angle.reshape(-1), 0.0, limit)
+        flat = _before_new(angle.reshape(-1))
         n = self.matrices.shape[-1]
         nodes = gauss_legendre_rule(0, 1, n)[0]
-        mu, mu0, cos_azimuth, solid = jax.vmap(_disk)(flat)  # (phases, places)
+        count = _per_place(cover, angle)
+        disk = partial(_disk, count=count or _PLACES)
+        mu, mu0, cos_azimuth, solid = jax.vmap(disk)(flat)  # (phases, places)
         weight = solid * mu * mu0 / jnp.pi
+        # A column weighs at every place as much as the cover has of it there.
+        here = jnp.ones(()) if count is None else jnp.asarray(cover, angle.dtype)
+        here = here.reshape(-1, *weight.shape) if count else here
+        weights = jnp.broadcast_to(weight * here, (len(self.matrices), *weight.shape))
         # The disk integral is linear in the matrices: integrate the geometry once.
         kernel = jnp.einsum(
-            "pq,pqm,pqi,pqj->pmij",
-            weight,
+            "cpq,pqm,pqi,pqj->cpmij",
+            weights,
             _azimuth_basis(cos_azimuth, n),
             _interpolation(nodes, mu),
             _interpolation(nodes, mu0),
@@ -588,10 +628,10 @@ class Response(AbstractResponse):
         legendre = _legendre(-jnp.cos(flat), self.moments.shape[1])
         # Each wavelength holds phases x places x layers: fewer at a time for
         # many phases.
-        batch = max(1, _BATCH * 12 // max(flat.size, 12))
+        batch = max(1, _BATCH * 12 // max(weight.size // _PLACES**2, 12))
 
         def of_column(column):
-            matrices, depth, keep, share, moments = column
+            (matrices, depth, keep, share, moments), weight, kernel = column
 
             # The reverse slope reads a batch again, and keeps nothing of its places.
             @jax.checkpoint
@@ -604,7 +644,8 @@ class Response(AbstractResponse):
             curve = jax.lax.map(at_wave, jnp.arange(len(depth)), batch_size=batch)
             return curve.T.reshape((*angle.shape, -1))
 
-        return _mix(jax.lax.map(of_column, solved), cover)
+        curves = jax.lax.map(of_column, (solved, weights, kernel))
+        return curves.sum(0) if count else _mix(curves, cover)
 
     def radiance(self, mu, cover=None) -> Array:
         """Heat that a place sends toward the observer.
@@ -617,10 +658,15 @@ class Response(AbstractResponse):
             Radiance in the unit that was given, shape ``(C, places, waves)``, and
             without ``C`` if a cover is given.
         """
+        toward = self._toward(jnp.atleast_1d(jnp.asarray(mu))) / jnp.pi
+        return _mix(toward.swapaxes(1, 2), cover)
+
+    def _toward(self, mu) -> Array:
+        """The heat between its direction nodes."""
         heat = self._heat()
         nodes = gauss_legendre_rule(0, 1, heat.shape[-1])[0]
-        weights = _interpolation(nodes, jnp.atleast_1d(jnp.asarray(mu, heat.dtype)))
-        return _mix(jnp.einsum("pn,cwn->cpw", weights, heat), cover)
+        weights = _interpolation(nodes, mu.astype(heat.dtype))
+        return jnp.pi * jnp.einsum("pn,cwn->cwp", weights, heat)
 
     def _flux(self) -> Array:
         """Integral of the radiance over the directions."""
@@ -1030,7 +1076,15 @@ class EvenResponse(AbstractResponse):
             raise ValueError(_NO_STARLIGHT)
         # A plane layer in even light is a spherical albedo (Seager 2010, Eq. 3.36).
         albedo = spherical_to_geometric_albedo(self.reflectivity)
-        phase = lambert_phase(jnp.asarray(phase_angle_rad, albedo.dtype))
+        angle = jnp.asarray(phase_angle_rad, albedo.dtype)
+        phase = lambert_phase(angle)
+        count = _per_place(cover, angle)
+        if count:
+            # Every place is matte, so its part of the light is its mu mu0.
+            disk = partial(_disk, count=count)
+            mu, mu0, _, solid = jax.vmap(disk)(_before_new(angle.reshape(-1)))
+            weight = (solid * mu * mu0).reshape(cover.shape[1:])
+            cover = jnp.sum(cover * weight, -1) / jnp.sum(weight, -1)
         waves = (slice(None), *(None,) * phase.ndim)
         return _mix(albedo[waves] * phase[..., None], cover)
 
@@ -1039,6 +1093,10 @@ class EvenResponse(AbstractResponse):
         if self.flux is None:
             raise ValueError(_NO_HEAT)
         return self.flux
+
+    def _toward(self, mu) -> Array:
+        """The same toward every direction."""
+        return jnp.broadcast_to(self._flux()[..., None], (*self.flux.shape, *mu.shape))
 
 
 def _two_streams(depth, albedo, g):
@@ -1181,6 +1239,51 @@ def respond_evenly(
     return EvenResponse(*(None if x is None else x.T for x in solved))
 
 
+def _unit(x):
+    """Vectors of length one along the last axis."""
+    return x / jnp.linalg.norm(x, axis=-1, keepdims=True)
+
+
+def _frame(geometry):
+    """Axes in the turning planet, each ``(K, T, 1, 3)``.
+
+    The first points at the observer, the second away from it in the plane that holds
+    the star, and the third completes them.
+    """
+    observer = geometry.body_direction(geometry.observer_direction)
+    star = geometry.body_direction(geometry.star_direction)
+    across = star - jnp.sum(star * observer, -1, keepdims=True) * observer
+    # With the star behind the observer or the planet every direction across will do.
+    size = jnp.sum(across**2, -1, keepdims=True)
+    some = size > jnp.finfo(size.dtype).eps
+    least = jnp.eye(3, dtype=size.dtype)[jnp.argmin(jnp.abs(observer), -1)]
+    across = _unit(jnp.where(some, across, jnp.cross(observer, least)))
+    axes = observer, across, jnp.cross(observer, across)
+    return tuple(axis[:, :, None] for axis in axes)
+
+
+def _lit_cover(cover, geometry):
+    """Parts of a map at the places of the lit disk, ``(columns, K, T, places)``."""
+    ahead, across, up = _frame(geometry)
+    flat = _before_new(geometry.phase_rad.reshape(-1))
+    places = jax.vmap(partial(_lit_places, count=cover.places))(flat)
+    shape = *geometry.phase_rad.shape, -1, 1
+    longitude, y = (x.reshape(shape) for x in places[:2])
+    flat = jnp.cos(longitude) * ahead + jnp.sin(longitude) * across
+    flat = jnp.sqrt(1 - y**2) * flat
+    return (cover.at(flat + y * up) + cover.at(flat - y * up)) / 2
+
+
+def _seen_cover(cover, geometry):
+    """Mean parts of a map in rings of the seen disk, ``(columns, K, T, rings)``."""
+    ahead, across, up = _frame(geometry)
+    mu = jnp.asarray(gauss_legendre_rule(0, 1, cover.places)[0])[:, None, None]
+    turns = 4 * cover.places
+    angle = jnp.asarray(2 * np.pi * np.arange(turns) / turns)[:, None]
+    ring = jnp.cos(angle) * across[..., None, :] + jnp.sin(angle) * up[..., None, :]
+    return cover.at(mu * ahead[..., None, :] + jnp.sqrt(1 - mu**2) * ring).mean(-1)
+
+
 def read_response(response, nu_grid, wavelength_nm, geometry, lights, cover):
     """Read a solve at the wavelengths, phases and times of some planets.
 
@@ -1190,12 +1293,18 @@ def read_response(response, nu_grid, wavelength_nm, geometry, lights, cover):
         wavelength_nm: Wavelengths [nm], ``(W,)``.
         geometry: Geometry of the ``K`` planets at ``T`` times.
         lights: The lights that are wanted.
-        cover: Part of every column at every time, ``(columns, T)``.
+        cover: The cover of the columns, or None for one column.
 
     Returns:
         Contrast and photon flux density [ph/s/m^2/nm], each ``(W, K, T)`` or None.
     """
     radius = geometry.Rp_Rearth[:, None] * Rearth2AU
+    shape = geometry.phase_rad.shape
+    even = None
+    if cover is None:
+        even = jnp.ones((1, shape[1]))
+    elif cover.even:
+        even = cover.shares(geometry.time_d)
 
     def read(spectra, scale):
         values = read_wavenumbers(spectra, nu_grid.values, wavelength_nm, spectra.dtype)
@@ -1203,14 +1312,21 @@ def read_response(response, nu_grid, wavelength_nm, geometry, lights, cover):
 
     contrast, flux = None, None
     if "reflected" in lights:
-        shape = len(cover), *geometry.phase_rad.shape
-        planets = jnp.broadcast_to(cover[:, None], shape)
+        if even is None:
+            parts = _lit_cover(cover, geometry)
+        else:
+            parts = jnp.broadcast_to(even[:, None], (len(even), *shape))
         contrast = read(
-            response.contrast_curve(geometry.phase_rad, planets),
+            response.contrast_curve(geometry.phase_rad, parts),
             (radius / geometry.star_planet_distance_AU) ** 2,
         )
     if "own" in lights:
-        spectra = response.heat_flux(cover)[None]  # one planet of each kind
+        if even is None:
+            parts = _seen_cover(cover, geometry)
+            flat = parts.reshape(len(parts), -1, parts.shape[-1])
+            spectra = response.heat_flux(flat).reshape(*shape, -1)
+        else:
+            spectra = response.heat_flux(even)[None]  # one planet of each kind
         flux = read(
             jnp.broadcast_to(spectra, (len(radius), *spectra.shape[1:])),
             (radius / (geometry.dist_pc * pc2AU)) ** 2,
