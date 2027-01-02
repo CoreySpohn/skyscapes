@@ -128,8 +128,7 @@ def test_half_a_black_planet_sends_half_the_light(directions):
 def test_an_even_map_is_an_even_cover(directions):
     """One part everywhere is a cover without places, and like columns are one column.
 
-    Both within 1e-12 for the light of the star and 1e-6 for the heat. The map has the 8
-    points across the disk that a planet without one has.
+    Both within 1e-12 for the light of the star and 1e-6 for the heat.
     """
     rng = np.random.default_rng(0)
     clear, same = Column(clouds=NoCloud()), Column(clouds=air().clouds)
@@ -143,8 +142,8 @@ def test_an_even_map_is_an_even_cover(directions):
 
     even, rough = np.full((1, 4, 8), 0.3), rng.uniform(size=(1, 4, 8))
     pairs = (
-        (lights(clear, MapCover(even, 8)), lights(clear, EvenCover([0.3]))),
-        (lights(same, MapCover(rough, 8)), lights()),
+        (lights(clear, MapCover(even)), lights(clear, EvenCover([0.3]))),
+        (lights(same, MapCover(rough)), lights()),
     )
     for got, want in pairs:
         np.testing.assert_allclose(got[0], want[0], rtol=1e-12)
@@ -199,7 +198,11 @@ def test_a_map_needs_a_spin():
 
 
 def test_slopes_of_a_map_and_of_a_spin():
-    """Reverse slopes against central differences, 1e-5."""
+    """Reverse slopes against central differences, 1e-5.
+
+    The slope of a map jumps where a place of the disk passes the middle of a cell, so
+    the steps are short.
+    """
     rng = np.random.default_rng(1)
     solve = grounds(3, (0.1, 0.9))
 
@@ -214,11 +217,11 @@ def test_slopes_of_a_map_and_of_a_spin():
     slope = jax.grad(light)(jax.tree.map(jnp.asarray, at))
     for leaf, place in ((0, (0, 2, 3)), (1, (1,)), (1, (2,)), (1, (3,))):
         ends = []
-        for step in (1e-5, -1e-5):
+        for step in (1e-7, -1e-7):
             moved = [x.copy() for x in at]
             moved[leaf][place] += step
             ends.append(float(light(jax.tree.map(jnp.asarray, tuple(moved)))))
-        want = (ends[0] - ends[1]) / 2e-5
+        want = (ends[0] - ends[1]) / 2e-7
         np.testing.assert_allclose(slope[leaf][place], want, rtol=1e-5)
 
 

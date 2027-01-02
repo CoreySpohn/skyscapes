@@ -334,7 +334,17 @@ def _wavenumber_cell(nu_grid, wavelength_nm, dtype):
 
 
 def read_wavenumbers(spectrum, nu_grid, wavelength_nm, dtype):
-    """Read a spectrum ``(..., n_nu)`` at wavelengths, linear in wavenumber."""
+    """Read a spectrum at wavelengths, linear in wavenumber.
+
+    Args:
+        spectrum: Shape ``(..., n_nu)``.
+        nu_grid: Its wavenumbers [cm^-1], ascending.
+        wavelength_nm: Wavelengths [nm], shape ``(W,)``.
+        dtype: Precision of the read.
+
+    Returns:
+        Shape ``(..., W)``.
+    """
     spectrum = jnp.asarray(spectrum, dtype=dtype)
     if len(nu_grid) == 1:
         shape = (*spectrum.shape[:-1], np.size(wavelength_nm))

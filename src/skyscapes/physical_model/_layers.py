@@ -51,8 +51,10 @@ from scipy.special import lpmv
 from .._tables import read_wavenumbers
 from .lambertian import lambert_phase
 
-# Places on the lit and seen part of the disk: along longitude and along latitude.
-_PLACES = 8
+# Places on the lit and seen part of the disk, along longitude and along latitude, for
+# light scattered once. The rest is summed over twice as many each way, which costs
+# nothing for each wavelength: the sum is one of geometry alone.
+_PLACES = 16
 # Wavelengths solved at a time; bounds the memory of a solve and of its slope.
 _BATCH = 100
 # The same for two streams, whose solve is light.
@@ -381,13 +383,6 @@ def _before_new(phase_angle_rad):
     return jnp.clip(phase_angle_rad, 0.0, limit)
 
 
-def _per_place(cover, phase_angle_rad):
-    """Whether a cover has parts for every place of the disk, and how many on a side."""
-    if cover is None or jnp.ndim(cover) < phase_angle_rad.ndim + 2:
-        return None
-    return round(cover.shape[-1] ** 0.5)
-
-
 def _interpolation(nodes, at):
     """Lagrange weights of the direction nodes at ``at``, shape at + (n,)."""
     others = ~np.eye(len(nodes), dtype=bool)
@@ -452,8 +447,9 @@ class AbstractResponse(eqx.Module):
         Args:
             phase_angle_rad: Star-planet-observer phase angles [rad], any shape.
             cover: Part of each column, shape ``(C,)``, or ``(C,)`` and the shape of
-                the phase angles if it changes. A last axis beside these has the parts
-                at every place of the disk. None gives every column by itself.
+                the phase angles if it changes. For a map a pair of arrays with a
+                last axis beside these, for the places of the disk: ``n ** 2`` of them,
+                and then ``4 n ** 2``. None gives every column by itself.
 
         Returns:
             Shape ``(C,) + phase_angle_rad.shape + (waves,)``, and without ``C`` if a
@@ -595,8 +591,9 @@ class Response(AbstractResponse):
         Args:
             phase_angle_rad: Star-planet-observer phase angles [rad], any shape.
             cover: Part of each column, shape ``(C,)``, or ``(C,)`` and the shape of
-                the phase angles if it changes. A last axis beside these has the parts
-                at every place of the disk. None gives every column by itself.
+                the phase angles if it changes. For a map a pair of arrays with a
+                last axis beside these, for the places of the disk: ``n ** 2`` of them,
+                and then ``4 n ** 2``. None gives every column by itself.
 
         Returns:
             Shape ``(C,) + phase_angle_rad.shape + (waves,)``, and without ``C`` if a
@@ -608,27 +605,47 @@ class Response(AbstractResponse):
         flat = _before_new(angle.reshape(-1))
         n = self.matrices.shape[-1]
         nodes = gauss_legendre_rule(0, 1, n)[0]
-        count = _per_place(cover, angle)
-        disk = partial(_disk, count=count or _PLACES)
-        mu, mu0, cos_azimuth, solid = jax.vmap(disk)(flat)  # (phases, places)
-        weight = solid * mu * mu0 / jnp.pi
+        mapped = isinstance(cover, tuple)
+        count = round(cover[0].shape[-1] ** 0.5) if mapped else _PLACES
+        shape = len(self.matrices), flat.size, -1
         # A column weighs at every place as much as the cover has of it there.
-        here = jnp.ones(()) if count is None else jnp.asarray(cover, angle.dtype)
-        here = here.reshape(-1, *weight.shape) if count else here
-        weights = jnp.broadcast_to(weight * here, (len(self.matrices), *weight.shape))
-        # The disk integral is linear in the matrices: integrate the geometry once.
-        kernel = jnp.einsum(
-            "cpq,pqm,pqi,pqj->cpmij",
-            weights,
-            _azimuth_basis(cos_azimuth, n),
-            _interpolation(nodes, mu),
-            _interpolation(nodes, mu0),
+        whole = jnp.ones((*shape[:2], 1), angle.dtype)
+        here, finely = (
+            (jnp.asarray(part, angle.dtype).reshape(shape) for part in cover)
+            if mapped
+            else (whole, whole)
         )
+
+        def integrated(at_phase):
+            """Integrate over the disk what is linear in the matrices.
+
+            Args:
+                at_phase: A phase angle, and the parts ``(C, places)`` there.
+
+            Returns:
+                Shape ``(C, n, n, n)``.
+            """
+            phase, part = at_phase
+            mu, mu0, cos_azimuth, solid = _disk(phase, 2 * count)
+            return jnp.einsum(
+                "cq,qm,qi,qj->cmij",
+                part * solid * mu * mu0 / jnp.pi,
+                _azimuth_basis(cos_azimuth, n),
+                _interpolation(nodes, mu),
+                _interpolation(nodes, mu0),
+            )
+
+        kernel = jax.lax.map(integrated, (flat, finely.swapaxes(0, 1)), batch_size=16)
+        kernel = kernel.swapaxes(0, 1)  # (C, phases, n, n, n)
+        disk = partial(_disk, count=count)
+        mu, mu0, _, solid = jax.vmap(disk)(flat)  # (phases, places)
+        weight = solid * mu * mu0 / jnp.pi
+        weights = weight * here
         # The scattering angle is the same at every place of the disk.
         legendre = _legendre(-jnp.cos(flat), self.moments.shape[1])
         # Each wavelength holds phases x places x layers: fewer at a time for
         # many phases.
-        batch = max(1, _BATCH * 12 // max(weight.size // _PLACES**2, 12))
+        batch = max(1, _BATCH * 12 // max(weight.size // 64, 12))
 
         def of_column(column):
             (matrices, depth, keep, share, moments), weight, kernel = column
@@ -645,7 +662,7 @@ class Response(AbstractResponse):
             return curve.T.reshape((*angle.shape, -1))
 
         curves = jax.lax.map(of_column, (solved, weights, kernel))
-        return curves.sum(0) if count else _mix(curves, cover)
+        return curves.sum(0) if mapped else _mix(curves, cover)
 
     def radiance(self, mu, cover=None) -> Array:
         """Heat that a place sends toward the observer.
@@ -698,17 +715,32 @@ class _Column(eqx.Module):
     """The layers of one or of all columns, wavelengths before layers.
 
     The shapes are those of one column. The heat is None if none is asked for.
+
+    Attributes:
+        depth: ``(waves, layers)``.
+        share: ``(waves, kinds, layers)``.
+        moments: ``(order, kinds, waves or 1)``.
+        ground: ``(waves,)``.
+        heat: ``(waves, layers)``.
+        ground_heat: ``(waves,)``.
     """
 
-    depth: Array  # (waves, layers)
-    share: Array  # (waves, kinds, layers)
-    moments: Array  # (order, kinds, waves or 1)
-    ground: Array  # (waves,)
-    heat: Array | None  # (waves, layers)
-    ground_heat: Array | None  # (waves,)
+    depth: Array
+    share: Array
+    moments: Array
+    ground: Array
+    heat: Array | None
+    ground_heat: Array | None
 
     def at(self, i):
-        """The values of wavelength ``i``."""
+        """Give the values of one wavelength.
+
+        Args:
+            i: Its index.
+
+        Returns:
+            Depth, share, moments and ground, and the heat of both if there is any.
+        """
         k = i if self.moments.shape[-1] > 1 else 0
         own = () if self.heat is None else (self.heat[i], self.ground_heat[i])
         return self.depth[i], self.share[i], self.moments[..., k], self.ground[i], *own
@@ -1078,10 +1110,10 @@ class EvenResponse(AbstractResponse):
         albedo = spherical_to_geometric_albedo(self.reflectivity)
         angle = jnp.asarray(phase_angle_rad, albedo.dtype)
         phase = lambert_phase(angle)
-        count = _per_place(cover, angle)
-        if count:
+        if isinstance(cover, tuple):
             # Every place is matte, so its part of the light is its mu mu0.
-            disk = partial(_disk, count=count)
+            cover = cover[1]
+            disk = partial(_disk, count=round(cover.shape[-1] ** 0.5))
             mu, mu0, _, solid = jax.vmap(disk)(_before_new(angle.reshape(-1)))
             weight = (solid * mu * mu0).reshape(cover.shape[1:])
             cover = jnp.sum(cover * weight, -1) / jnp.sum(weight, -1)
@@ -1248,7 +1280,8 @@ def _frame(geometry):
     """Axes in the turning planet, each ``(K, T, 1, 3)``.
 
     The first points at the observer, the second away from it in the plane that holds
-    the star, and the third completes them.
+    the star, and the third completes them. Exactly at full and at new phase the second
+    is any, and the light of a map has no slope there that one can trust.
     """
     observer = geometry.body_direction(geometry.observer_direction)
     star = geometry.body_direction(geometry.star_direction)
@@ -1262,11 +1295,11 @@ def _frame(geometry):
     return tuple(axis[:, :, None] for axis in axes)
 
 
-def _lit_cover(cover, geometry):
-    """Parts of a map at the places of the lit disk, ``(columns, K, T, places)``."""
+def _lit_cover(cover, geometry, count):
+    """Parts of a map at the places of the lit disk, ``(columns, K, T, count ** 2)``."""
     ahead, across, up = _frame(geometry)
     flat = _before_new(geometry.phase_rad.reshape(-1))
-    places = jax.vmap(partial(_lit_places, count=cover.places))(flat)
+    places = jax.vmap(partial(_lit_places, count=count))(flat)
     shape = *geometry.phase_rad.shape, -1, 1
     longitude, y = (x.reshape(shape) for x in places[:2])
     flat = jnp.cos(longitude) * ahead + jnp.sin(longitude) * across
@@ -1313,7 +1346,8 @@ def read_response(response, nu_grid, wavelength_nm, geometry, lights, cover):
     contrast, flux = None, None
     if "reflected" in lights:
         if even is None:
-            parts = _lit_cover(cover, geometry)
+            counts = cover.places, 2 * cover.places
+            parts = tuple(_lit_cover(cover, geometry, n) for n in counts)
         else:
             parts = jnp.broadcast_to(even[:, None], (len(even), *shape))
         contrast = read(

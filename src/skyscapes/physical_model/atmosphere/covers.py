@@ -150,8 +150,9 @@ class MapCover(AbstractCover):
             latitudes, longitudes)``. The cells have equal steps in degrees. Latitudes
             go from south to north, longitudes from -180 to 180 deg, east of the prime
             meridian.
-        places: Gauss points across the disk each way, static. Sixteen give a map as
-            smooth as one wave round the globe to 0.1 percent. Take more for continents.
+        places: Gauss points across the disk each way, static, for light scattered
+            once, and twice as many for the rest. Sixteen give a map as smooth as one
+            wave round the globe to 0.1 percent. Take more for continents.
         even: False.
     """
 

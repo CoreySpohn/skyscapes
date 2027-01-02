@@ -56,7 +56,8 @@ planet = Atmosphere(
 print(land.mean().round(3))
 ```
 
-The map is read at Gauss points of the disk, 16 across each way unless `places` says another number. A continent with a sharp coast
+The map is read at Gauss points of the disk, 16 across each way for light scattered once, unless `places` says another number, and twice
+as many for the rest. A continent with a sharp coast
 needs more.
 
 ## Solve the air once
